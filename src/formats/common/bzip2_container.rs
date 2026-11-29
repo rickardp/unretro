@@ -1,5 +1,8 @@
 //! Bzip2 compressed file support.
 
+#[cfg(feature = "std")]
+pub(crate) mod edit;
+
 use crate::compat::{String, Vec, format};
 use crate::error::Result;
 use crate::format::ContainerFormat;

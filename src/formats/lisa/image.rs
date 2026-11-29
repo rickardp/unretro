@@ -274,7 +274,7 @@ pub(super) struct BlockMap<'a> {
 }
 
 impl BlockMap<'_> {
-    fn raw_tag(&self, logical: usize) -> Option<&[u8]> {
+    pub(super) fn raw_tag(&self, logical: usize) -> Option<&[u8]> {
         if self.tag_len == 0 || logical >= self.blocks {
             return None;
         }
@@ -507,10 +507,10 @@ const DART_BEST: u8 = 1;
 const DART_STORED: u8 = 2;
 
 /// A DART image whose header passed detection.
-pub(super) struct Dart<'a> {
+pub(crate) struct Dart<'a> {
     input: &'a [u8],
     compression: u8,
-    chunks: usize,
+    pub(crate) chunks: usize,
     // Offset of the first stored chunk.
     payload: usize,
     // Whether the disk kind carries tags.
@@ -519,7 +519,7 @@ pub(super) struct Dart<'a> {
 
 impl<'a> Dart<'a> {
     // Section 5.8, decision D17.
-    fn recognise(data: &'a [u8]) -> Option<Self> {
+    pub(crate) fn recognise(data: &'a [u8]) -> Option<Self> {
         if data.len() < 84 || data[0] > DART_STORED {
             return None;
         }
@@ -585,6 +585,21 @@ impl<'a> Dart<'a> {
         budget.charge(chunks * DART_BLOCKS_PER_CHUNK * TAG_SIZE, "DART")?;
         let mut data = reserve(chunks * DART_CHUNK_DATA)?;
         let mut tags = reserve(chunks * DART_BLOCKS_PER_CHUNK * TAG_SIZE)?;
+        self.visit_chunks(chunks, |_, chunk| {
+            data.extend_from_slice(&chunk[..DART_CHUNK_DATA]);
+            for tag in chunk[DART_CHUNK_DATA..].chunks_exact(FLOPPY_TAG_SIZE) {
+                tags.extend_from_slice(&widen_tag(tag));
+            }
+            Ok(())
+        })?;
+        Ok(TaggedImage { data, tags })
+    }
+
+    pub(crate) fn visit_chunks(
+        &self,
+        chunks: usize,
+        mut visit: impl FnMut(core::ops::Range<usize>, &[u8]) -> Result<()>,
+    ) -> Result<()> {
         let mut chunk = reserve(DART_CHUNK)?;
 
         let mut at = self.payload;
@@ -604,12 +619,9 @@ impl<'a> Dart<'a> {
             if chunk.len() != DART_CHUNK {
                 return Err(corrupt("DART: chunk has the wrong size"));
             }
-            data.extend_from_slice(&chunk[..DART_CHUNK_DATA]);
-            for tag in chunk[DART_CHUNK_DATA..].chunks_exact(FLOPPY_TAG_SIZE) {
-                tags.extend_from_slice(&widen_tag(tag));
-            }
+            visit(at - stored.len()..at, &chunk)?;
         }
-        Ok(TaggedImage { data, tags })
+        Ok(())
     }
 
     /// Enough leading blocks to look for a volume header, without decoding

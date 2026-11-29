@@ -91,6 +91,11 @@ impl OutputBudget {
         }
     }
 
+    #[cfg(all(feature = "std", feature = "game"))]
+    pub(crate) fn cap(&mut self, limit: u64) {
+        self.remaining = self.remaining.min(limit);
+    }
+
     pub(crate) const fn remaining(&self) -> u64 {
         self.remaining
     }

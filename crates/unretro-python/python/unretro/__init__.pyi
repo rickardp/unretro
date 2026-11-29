@@ -211,6 +211,60 @@ class ArchiveIterator:
     def __iter__(self) -> Iterator[Entry]: ...
     def __next__(self) -> Entry: ...
 
+class EditError(RuntimeError):
+    """A structured Rust Error::Edit. Other root errors can raise OSError or ValueError."""
+    kind: str
+    path: str
+    containers: List[str]
+
+class EditLimits:
+    def __init__(self, *, max_input_bytes: int = ..., max_retained_bytes: int = ...,
+                 max_members: int = ..., max_name_bytes: int = ..., max_output_bytes: int = ...) -> None: ...
+    @property
+    def max_input_bytes(self) -> int: ...
+    @property
+    def max_retained_bytes(self) -> int: ...
+    @property
+    def max_members(self) -> int: ...
+    @property
+    def max_name_bytes(self) -> int: ...
+    @property
+    def max_output_bytes(self) -> int: ...
+
+class EditContainer:
+    """A view of one archive in a transaction. Paths are relative to it."""
+
+    def container(self, path: str) -> EditContainer:
+        """Open a child archive in the same transaction."""
+        ...
+
+    def read(self, path: str) -> bytes:
+        """Read a whole member, including staged edits."""
+        ...
+
+    def add(self, path: str, data: bytes) -> None:
+        """Stage a new file."""
+        ...
+
+    def replace(self, path: str, data: bytes) -> None:
+        """Stage replacement of an existing file."""
+        ...
+
+    def delete(self, path: str) -> None:
+        """Stage deletion of an existing file."""
+        ...
+
+class EditTransaction(EditContainer):
+    """A root archive and its staged edits. Created by Loader.edit()."""
+
+    def commit_bytes(self) -> bytes:
+        """Consume the transaction and return the complete archive."""
+        ...
+
+    def commit(self) -> None:
+        """Atomically publish to the source path (Linux only)."""
+        ...
+
 class Loader:
     """
     Loader for container archives.
@@ -238,6 +292,18 @@ class Loader:
             path: Path to the archive file or virtual path.
             data: Raw archive data as bytes.
             name: Name/filename when loading from bytes (required with data).
+        """
+        ...
+
+    def edit(self, limits: Optional[EditLimits] = None) -> EditTransaction:
+        """
+        Start a transaction covering the root and its nested archives.
+
+        Raises:
+            ValueError: For a filtered loader (including a virtual path into
+                an archive) or an unsupported format.
+            OSError: If the source cannot be read.
+            EditError: If the archive cannot be opened for editing.
         """
         ...
 

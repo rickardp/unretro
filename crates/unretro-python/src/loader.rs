@@ -119,6 +119,46 @@ impl PyLoader {
         })
     }
 
+    /// Start a transaction covering the root and its nested archives.
+    #[pyo3(signature = (limits=None))]
+    fn edit(
+        &self,
+        py: Python<'_>,
+        limits: Option<&crate::edit::PyEditLimits>,
+    ) -> PyResult<Py<crate::edit::PyEditTransaction>> {
+        if self.filter.path_prefix.is_some() || self.filter.extensions.is_some() {
+            return Err(PyValueError::new_err(
+                "editing requires an unfiltered loader",
+            ));
+        }
+        let limits = limits.map(|v| v.0).unwrap_or_default();
+        if let LoaderSource::Bytes { data, name } = &self.source {
+            if data.len() as u64 > limits.max_input_bytes {
+                return Err(crate::error::edit_error(
+                    format!("{name}: archive exceeds the input byte limit"),
+                    unretro::EditErrorKind::ResourceLimit,
+                    name.clone(),
+                    Vec::new(),
+                ));
+            }
+        }
+        let root = py
+            .allow_threads(|| {
+                let loader = match &self.source {
+                    LoaderSource::Path(path) => Loader::from_virtual_path(path),
+                    LoaderSource::Bytes { data, name } => {
+                        Loader::from_bytes(data.as_ref().clone(), name)
+                    }
+                };
+                loader
+                    .with_max_depth(self.max_depth)
+                    .with_numeric_identifiers(self.numeric_identifiers)
+                    .edit_with_limits(limits)
+            })
+            .map_err(crate::error::to_py_err)?;
+        crate::edit::PyEditTransaction::create(py, root)
+    }
+
     /// Set maximum recursion depth for nested containers.
     ///
     /// Args:

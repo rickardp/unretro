@@ -18,6 +18,9 @@
 //! Reference: ScummVM `engines/scumm/sound.cpp` (the `MonsterSoundFile`
 //! handling around `MKTAG('V','C','T','L')`).
 
+#[cfg(feature = "std")]
+pub(crate) mod edit;
+
 use crate::compat::{FastMap, String, Vec, format};
 use crate::error::{Error, Result};
 use crate::format::ContainerFormat;
@@ -137,6 +140,10 @@ fn parse_pair(data: &[u8], pos: usize) -> Result<(usize, usize)> {
 /// terminator). If the stream runs to EOF without a terminator, the entire
 /// remaining buffer is treated as the VOC payload.
 fn parse_voc_length(buf: &[u8]) -> Result<usize> {
+    voc_extent(buf).map(|(size, _)| size)
+}
+
+fn voc_extent(buf: &[u8]) -> Result<(usize, bool)> {
     if buf.len() < VOC_HEADER_SIZE || &buf[0..20] != VOC_MAGIC {
         return Err(Error::invalid_format(
             "SCUMM speech: expected Creative Voice File header",
@@ -154,7 +161,7 @@ fn parse_voc_length(buf: &[u8]) -> Result<usize> {
         pos += 1;
         if block_type == 0 {
             // Type-0 terminator is a single byte and ends the VOC stream.
-            return Ok(pos);
+            return Ok((pos, true));
         }
         if pos + 3 > buf.len() {
             return Err(Error::invalid_format("SCUMM speech: VOC block truncated"));
@@ -173,7 +180,7 @@ fn parse_voc_length(buf: &[u8]) -> Result<usize> {
         pos = end;
     }
     // No terminator — VOCs in some games omit it for the final clip.
-    Ok(pos)
+    Ok((pos, false))
 }
 
 impl Container for ScummSpeechContainer {

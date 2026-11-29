@@ -5,6 +5,9 @@ use crate::limits::{checked_output_size, zeroed_buffer};
 use crate::sanitize_archive_path;
 use crate::{Container, ContainerInfo, Entry, Metadata, Timestamp};
 
+#[cfg(feature = "std")]
+pub(crate) mod edit;
+
 const BLOCK: usize = 512;
 
 // Header layout shared by V7, ustar, pax and GNU archives (POSIX pax,
@@ -83,6 +86,25 @@ pub fn could_be_legacy_tar(data: &[u8]) -> bool {
     }
 
     checksum_matches(header) && parse_number(field(header, SIZE)).is_some()
+}
+
+fn is_extension_record(flag: u8) -> bool {
+    matches!(flag, b'x' | b'X' | b'g' | b'L' | b'K')
+}
+
+fn has_member_data(flag: u8, pax_seen: bool) -> bool {
+    // POSIX links, directories, devices and FIFOs have no data, even with a size
+    // field. A pax hard link can carry data.
+    match flag {
+        b'1' => pax_seen,
+        b'2'..=b'6' => false,
+        _ => true,
+    }
+}
+
+fn body_extent(start: usize, size: u64) -> Option<(usize, usize)> {
+    let end = start.checked_add(usize::try_from(size).ok()?)?;
+    Some((end, end.checked_next_multiple_of(BLOCK)?))
 }
 
 struct TarEntry {
@@ -537,12 +559,8 @@ impl<'a> Reader<'a> {
     // Member data of `size` bytes at `start` and the offset of the block
     // after its padding. The padding of the last member may be missing.
     fn body(&self, start: usize, size: u64) -> Option<(&'a [u8], usize)> {
-        let end = start.checked_add(usize::try_from(size).ok()?)?;
-        let body = self.data.get(start..end)?;
-        Some((
-            body,
-            end.checked_next_multiple_of(BLOCK).unwrap_or(usize::MAX),
-        ))
+        let (end, next) = body_extent(start, size)?;
+        Some((self.data.get(start..end)?, next))
     }
 
     fn next_member(&mut self) -> Result<Flow> {
@@ -576,7 +594,7 @@ impl<'a> Reader<'a> {
         let typeflag = block.get(TYPEFLAG).copied().unwrap_or(0);
         let header_size = parse_number(field(block, SIZE));
 
-        if matches!(typeflag, b'x' | b'X' | b'g' | b'L' | b'K') {
+        if is_extension_record(typeflag) {
             let Some(size) = header_size.filter(|&size| size <= MAX_EXTENSION_SIZE) else {
                 return Ok(Flow::Damaged(malformed("oversized extension record")));
             };
@@ -600,15 +618,7 @@ impl<'a> Reader<'a> {
         let mut local = core::mem::take(&mut self.local);
         let long_name = self.long_name.take();
 
-        // POSIX stores no data for links, devices, directories and FIFOs
-        // whatever their size field says; only the pax format allows a hard
-        // link to carry the file's data.
-        let has_data = match typeflag {
-            b'1' => self.pax_seen,
-            b'2'..=b'6' => false,
-            _ => true,
-        };
-        let size = if has_data {
+        let size = if has_member_data(typeflag, self.pax_seen) {
             match local.size.or(self.global.size) {
                 Some(PaxSize::Value(size)) => Some(size),
                 Some(PaxSize::Unreadable) => None,

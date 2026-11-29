@@ -23,6 +23,12 @@ pub(crate) struct Unxz {
     pub consumed: usize,
 }
 
+#[cfg(all(
+    feature = "std",
+    any(feature = "xz", feature = "common", feature = "macintosh")
+))]
+pub(crate) mod encode;
+
 const HEADER_MAGIC: [u8; 6] = [0xFD, b'7', b'z', b'X', b'Z', 0x00];
 const FOOTER_MAGIC: [u8; 2] = *b"YZ";
 const STREAM_HEADER_SIZE: usize = 12;

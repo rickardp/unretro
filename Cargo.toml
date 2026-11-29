@@ -29,7 +29,7 @@ log = "0.4"
 
 [package]
 name = "unretro"
-description = "Forward-only access to retro container formats for emulators and retro gaming"
+description = "Traverse and edit retro containers, disk images and game data files"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -42,6 +42,7 @@ categories = ["parser-implementations", "compression", "game-development"]
 exclude = [
     ".github/**",
     "AGENTS.md",
+    "release.toml",
     "scripts/**",
     "testdata/**",
 ]
@@ -71,6 +72,12 @@ std = [
     "dep:xattr",
     "dep:libc",
     "dep:cap-std",
+    "dep:tempfile",
+    "dep:flate2",
+    "dep:fatfs",
+    "dep:bzip2",
+    "dep:lzma-rust2",
+    "dep:rustix",
 ]
 no_std = []
 
@@ -96,17 +103,26 @@ all = ["full"]
 wasm = ["common", "xz", "amiga", "macintosh", "dos", "next", "beos", "lisa"]
 
 [dependencies]
+fatfs = { version = "0.3.6", default-features = false, features = ["std", "alloc"], optional = true }
+flate2 = { version = "1.0", optional = true }
+bzip2 = { version = "0.6.1", optional = true }
+lzma-rust2 = { version = "0.13", default-features = false, features = ["std", "encoder", "xz"], optional = true }
+
 # Error handling
 thiserror = { version = "2.0", default-features = false }
 
 # Memory mapping
 memmap2 = { version = "0.9", optional = true }
+tempfile = { version = "3.24", default-features = false, optional = true }
 cap-std = { version = "3.4.6", optional = true }
 
 # Platform-specific
 [target.'cfg(unix)'.dependencies]
 xattr = { version = "1", optional = true }
 libc = { version = "0.2", optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1.1", features = ["fs"], optional = true }
 
 [profile.release]
 lto = "thin"
@@ -117,6 +133,7 @@ strip = true
 opt-level = 1
 
 [dev-dependencies]
+serde_json = "1"
 criterion = { version = "0.5", features = ["html_reports"] }
 # Fixture generator for tests only; the ZIP reader itself is native.
 zip = { version = "2.2", default-features = false, features = ["deflate"] }

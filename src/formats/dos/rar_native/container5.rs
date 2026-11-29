@@ -6,6 +6,9 @@
 //! packed data; [`read_stored`], [`verify_pieces`] and [`Verifier`] cover what
 //! the container layer owes at extraction. Deciphering is out of scope.
 
+#[cfg(feature = "std")]
+pub(crate) mod edit;
+
 use crate::compat::{FastMap, String, Vec, format};
 use crate::error::{Error, Result};
 #[cfg(test)]
@@ -765,6 +768,10 @@ struct FileHeader<'a> {
 }
 
 fn parse_file_header(body: &[u8]) -> Option<FileHeader<'_>> {
+    parse_file_header_fields(body, false)
+}
+
+fn parse_file_header_fields(body: &[u8], strict: bool) -> Option<FileHeader<'_>> {
     let mut fields = Fields::new(body);
     let flags = fields.vint()?;
     let unpacked_size = fields.vint()?;
@@ -782,7 +789,11 @@ fn parse_file_header(body: &[u8]) -> Option<FileHeader<'_>> {
     let compression = fields.vint()?;
     let host_os = fields.vint()?;
     let name_len = fields.vint()?;
-    let name = cut_at_zero(fields.bytes(name_len)?);
+    let raw_name = fields.bytes(name_len)?;
+    if strict && (fields.remaining() != 0 || raw_name.contains(&0)) {
+        return None;
+    }
+    let name = cut_at_zero(raw_name);
     Some(FileHeader {
         flags,
         unpacked_size,

@@ -17,8 +17,14 @@ pub mod apm;
 pub mod apple_double;
 pub mod binhex;
 pub mod compactpro;
+#[cfg(feature = "std")]
+mod edit_forks;
+#[cfg(feature = "std")]
+mod encode_matches;
 pub mod encoding;
 pub mod hfs;
+#[cfg(feature = "std")]
+pub(crate) mod image_encode;
 // HFS Plus/HFSX reader written from TN1150; opened through `hfs`.
 mod hfsplus;
 pub mod macbinary;

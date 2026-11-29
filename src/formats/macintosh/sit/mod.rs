@@ -19,6 +19,8 @@ use crate::compat::{String, Vec, format};
 use crate::error::{Error, Result};
 use crate::limits::{OutputBudget, max_decompressed_size};
 
+#[cfg(feature = "std")]
+pub(crate) use crc::{crc16, crc16_update};
 pub(crate) use names::safe_component;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +51,7 @@ pub(crate) struct ForkInfo {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SitEntry {
+    pub record_offset: u32,
     // Decoded name, one path component, stored as is.
     pub name: String,
     // Index of the enclosing folder's entry, always lower than the entry's

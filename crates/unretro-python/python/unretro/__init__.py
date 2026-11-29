@@ -1,7 +1,7 @@
 """
 unretro: Python bindings for retro container formats.
 
-Open and iterate through files in classic archive formats:
+Open, iterate through and edit files in classic archive formats:
 - ZIP, TAR, GZIP, BZIP2, XZ
 - LHA/LZH (Amiga)
 - HFS disk images, StuffIt, BinHex, MacBinary (Classic Mac)
@@ -34,6 +34,11 @@ Example:
     ...     if entry.name.endswith(".json"):
     ...         config = json.load(entry)
 
+    # Edit an existing archive and get the updated bytes
+    >>> tx = unretro.Loader(path="release.zip").edit()
+    >>> tx.container("assets.tar").replace("readme.txt", b"v2")
+    >>> updated = tx.commit_bytes()
+
     # Filter by extension
     >>> loader = unretro.Loader(path="disk.img").filter_extension(["mod", "xm"])
     >>> for entry in loader:
@@ -43,6 +48,10 @@ Example:
 from unretro._unretro import (
     ArchiveIterator,
     ContainerFormat,
+    EditContainer,
+    EditError,
+    EditLimits,
+    EditTransaction,
     Entry,
     Loader,
     Metadata,
@@ -58,6 +67,10 @@ from unretro._unretro import (
 __all__ = [
     # Classes
     "Loader",
+    "EditContainer",
+    "EditError",
+    "EditLimits",
+    "EditTransaction",
     "ArchiveIterator",
     "Entry",
     "Metadata",

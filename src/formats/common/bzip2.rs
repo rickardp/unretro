@@ -2,9 +2,12 @@ use crate::compat::Vec;
 use crate::error::{Error, Result};
 use crate::limits::prealloc_hint;
 
+#[cfg(feature = "std")]
+pub(crate) mod encode;
+
 pub(crate) struct Bunzipped {
     pub data: Vec<u8>,
-    // Length of the streams decoded; no caller reads past them yet.
+    // Byte length through the last stream, excluding trailing data.
     #[allow(dead_code)]
     pub consumed: usize,
 }
@@ -731,18 +734,30 @@ impl Decoder {
 // start with a stream header are left unconsumed. `size_hint` is an
 // untrusted declared output size.
 pub(crate) fn bunzip2(input: &[u8], size_hint: u64, max_output: u64) -> Result<Bunzipped> {
+    decode_streams(input, size_hint, max_output, |_, _| Ok(()))
+}
+
+fn decode_streams(
+    input: &[u8],
+    size_hint: u64,
+    max_output: u64,
+    mut on_stream: impl FnMut(u8, usize) -> Result<()>,
+) -> Result<Bunzipped> {
     let limit = usize::try_from(max_output).unwrap_or(usize::MAX);
     let mut out = Vec::new();
     out.try_reserve_exact(prealloc_hint(size_hint).min(limit))
         .map_err(|_| out_of_memory())?;
 
     let mut decoder = Decoder::new();
-    let mut consumed = decoder.stream(input, &mut out, limit)?;
-    while let Some(rest) = input.get(consumed..) {
+    let mut consumed = 0;
+    loop {
+        let stream = &input[consumed..];
+        consumed += decoder.stream(stream, &mut out, limit)?;
+        on_stream(stream[3] - b'0', out.len())?;
+        let rest = &input[consumed..];
         if !matches!(rest, [b'B', b'Z', b'h', b'1'..=b'9', ..]) {
             break;
         }
-        consumed += decoder.stream(rest, &mut out, limit)?;
     }
 
     Ok(Bunzipped {

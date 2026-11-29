@@ -1,3 +1,6 @@
+#[cfg(feature = "std")]
+pub(crate) mod edit;
+
 use crate::compat::{String, ToString, Vec, format};
 use crate::error::{Error, Result};
 use crate::format::ContainerFormat;
@@ -46,7 +49,7 @@ pub fn is_macbinary_file(data: &[u8]) -> bool {
 
     // MacBinary II: CRC check
     let stored_crc = u16::from_be_bytes([header[124], header[125]]);
-    if stored_crc == calc_macbinary_crc(&header[..124]) && stored_crc != 0 {
+    if stored_crc == calc_macbinary_crc(&header[..124]) && (stored_crc != 0 || header[122] == 129) {
         return true;
     }
 
@@ -308,13 +311,7 @@ fn parse_apple_single(data: &[u8]) -> Result<AppleSingleParts> {
         }
     }
 
-    let filename = if raw_name.is_empty() {
-        "untitled".to_string()
-    } else {
-        // Classic writers store Mac OS Roman, Mac OS X writes UTF-8.
-        core::str::from_utf8(raw_name)
-            .map_or_else(|_| decode_mac_roman(raw_name), ToString::to_string)
-    };
+    let filename = apple_single_filename(raw_name);
 
     Ok((
         filename,
@@ -324,6 +321,16 @@ fn parse_apple_single(data: &[u8]) -> Result<AppleSingleParts> {
         creator,
         modified,
     ))
+}
+
+fn apple_single_filename(raw_name: &[u8]) -> String {
+    if raw_name.is_empty() {
+        "untitled".to_string()
+    } else {
+        // Classic writers store Mac OS Roman, Mac OS X writes UTF-8.
+        core::str::from_utf8(raw_name)
+            .map_or_else(|_| decode_mac_roman(raw_name), ToString::to_string)
+    }
 }
 
 pub struct AppleSingleContainer {

@@ -3,6 +3,9 @@
 //! Container glue over the reader in `lzh`, which is written from the format
 //! specification in `docs/lha/`.
 
+#[cfg(feature = "std")]
+pub(crate) mod edit;
+
 use crate::compat::{FastMap, String, ToString, Vec, format};
 use crate::error::{Error, Result};
 use crate::format::ContainerFormat;

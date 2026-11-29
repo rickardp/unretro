@@ -1,8 +1,16 @@
 # unretro
 
-Forward-only access to retro container formats for emulators and retro gaming.
+Traverse and edit retro containers, disk images and game data files.
 
 `unretro` is a Rust library and CLI for traversing classic archives, disk images, and game data files with a single visitor-based API.
+
+Rust and Python transactions also edit existing archives:
+
+- Add, replace and delete files across nested archives in one commit, where the format allows it.
+- Replacements retain the original compression method on supported entries.
+- Linux publishes a changed file or flat directory atomically; elsewhere, `commit_bytes()` returns the edited file.
+
+The CLI only lists and extracts. See [writable formats and limits](docs/USAGE.md#editing-archives).
 
 ## Documentation Map
 

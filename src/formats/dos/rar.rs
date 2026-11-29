@@ -2,6 +2,11 @@
 //! containers and all decoders by the clean-room modules of `rar_native`
 //! (`docs/rar/`).
 
+#[cfg(feature = "std")]
+pub(crate) mod edit;
+#[cfg(feature = "std")]
+mod encode;
+
 use crate::compat::{Cow, FastMap, String, ToString, Vec, format, vec};
 use crate::error::{Error, Result};
 use crate::format::ContainerFormat;
@@ -113,7 +118,7 @@ impl Ratio {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Layout {
+pub(crate) enum Layout {
     // RAR 1.3/1.4, "RE~^".
     Old,
     // RAR 1.50 to 4.x.
@@ -195,6 +200,8 @@ pub fn is_rar_archive(data: &[u8]) -> bool {
 }
 
 struct RarEntry {
+    #[cfg(feature = "std")]
+    starts_with_ppmd: bool,
     path: String,
     data: Vec<u8>,
     metadata: Option<Metadata>,
@@ -723,6 +730,8 @@ impl Output {
                 };
                 self.remaining = remaining;
                 self.entries.push(RarEntry {
+                    #[cfg(feature = "std")]
+                    starts_with_ppmd: false,
                     path: name.to_string(),
                     data,
                     metadata,
@@ -1285,6 +1294,8 @@ struct Rar4Run<'a, 'v> {
     rar15: Rar15Decoder,
     rar20: Rar20Decoder,
     rar29: Option<rar29::Decoder>,
+    #[cfg(feature = "std")]
+    starts_with_ppmd: bool,
     // By member: nothing can continue from the decoder state it left.
     unusable: Vec<bool>,
     last_decoded: Option<usize>,
@@ -1319,6 +1330,8 @@ fn read_rar4_run(out: &mut Output, volumes: &[&[u8]], base: usize, parsed: Parse
         rar15: Rar15Decoder::new(),
         rar20: Rar20Decoder::new(),
         rar29: None,
+        #[cfg(feature = "std")]
+        starts_with_ppmd: false,
         unusable: vec![false; archive.members.len()],
         last_decoded: None,
     };
@@ -1374,6 +1387,10 @@ impl Rar4Run<'_, '_> {
     fn member(&mut self, out: &mut Output, index: usize, member: &container4::Member) {
         use container4::{Content, Note, SkipReason};
 
+        #[cfg(feature = "std")]
+        {
+            self.starts_with_ppmd = false;
+        }
         let name = member.path();
         let size = member.unpacked_size;
         let result = match member.content {
@@ -1444,7 +1461,11 @@ impl Rar4Run<'_, '_> {
             member.method.wrapping_sub(RAR4_METHOD_STORE),
             member.modified.and_then(rar4_modified),
         );
-        out.deliver(&name, metadata, result);
+        let _entry = out.deliver(&name, metadata, result);
+        #[cfg(feature = "std")]
+        if let Some(i) = _entry {
+            out.entries[i].starts_with_ppmd = self.starts_with_ppmd;
+        }
     }
 
     fn stored(&self, member: &container4::Member) -> core::result::Result<Vec<u8>, String> {
@@ -1513,6 +1534,10 @@ impl Rar4Run<'_, '_> {
             }
             DecoderKind::Rar29 => {
                 let decoder = self.rar29.get_or_insert_with(rar29::Decoder::new);
+                #[cfg(feature = "std")]
+                {
+                    self.starts_with_ppmd = decoder.starts_with_ppmd(&packed, continues);
+                }
                 let decoded = decoder
                     .decode_member_with_fuel(
                         &packed,

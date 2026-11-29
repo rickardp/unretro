@@ -3,6 +3,15 @@
 //! Container glue over the reader in `sit`, which is written from the format
 //! specification in `docs/stuffit/`.
 
+#[cfg(feature = "std")]
+pub(crate) mod edit;
+#[cfg(feature = "std")]
+pub(crate) mod encode;
+#[cfg(feature = "std")]
+mod pack;
+#[cfg(feature = "std")]
+mod records;
+
 use crate::compat::{String, ToString, Vec, format};
 use crate::error::{Error, Result};
 use crate::format::ContainerFormat;
@@ -870,6 +879,7 @@ mod tests {
             ..ForkInfo::default()
         };
         SitEntry {
+            record_offset: 0,
             name: "f".to_string(),
             parent: None,
             is_folder: false,

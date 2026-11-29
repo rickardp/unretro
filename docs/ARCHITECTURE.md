@@ -331,6 +331,16 @@ When adding formats, preserve core contracts:
 
 ## Non-Goals
 
-- Random-access mutable archive editing.
-- Write/create archive support.
+- In-place modification of archive bytes or a writable mounted view. Edits are transactions that serialize a new copy ([Archive editing](#archive-editing)).
+- Creating an archive from scratch through the public API.
 - Format-specific APIs in the top-level Rust/Python user interface.
+
+## Archive editing
+
+`Loader::edit()` selects a format backend using the loader’s content detection. The transaction indexes names per container and tracks replacements and deletions by original member index. Backends serialize surviving records with corrected counts and offsets. Reads resolve staged files or serialize a changed child without publishing the transaction. Python child views resolve their archive path against the same root transaction. Untouched stored members reference a shared source snapshot. Entering a compressed ZIP member decodes it on demand. RAR solid groups carry decoder state between files. The editor retains their original decoded contents under the transaction budget so a replacement can rebuild dependent members ([requirements](specs/features/archive-authoring.md)). At commit, each edited child is serialized once into a seekable temporary payload. Encoders receive its length and can stream the payload or request bytes for a codec that needs random access. One shared transaction budget covers indexed members, name bytes and retained payloads across the tree. The commit also limits total serialized bytes across levels. The root is written directly to the destination buffer or unnamed staging file. The iMUSE writer reserves space for the bundle directory and unchanged tracks, then spools compressed replacements one block at a time within the remaining output allowance. Opening the bundle applies the same aggregate block-table scan limit as traversal.
+
+Single-file compression wrappers share the same member indexing and transaction machinery. Wrappers derive their payload names with the traversal naming rules. Concatenated BZIP2 and XZ streams share a logical file. Their writers divide the edited bytes among the original streams and retain each stream’s encoding settings. XZ and ZIP method 95 share a block writer that reads the original filter chains and rebuilds the block checks, index and footer.
+
+TAR retains unchanged records, ZIP copies unchanged local records, streams Deflate replacements with a data descriptor, and adjusts central-directory offsets, and PAK retains original name fields. The shared Linux publisher syncs the completed root before linking and renaming it. [Publication decision](adrs/002-linux-archive-replacement.md)
+
+Linux directory transactions snapshot members of one flat directory and use the same archive nodes for nested edits. They stage each output as a complete file and exchange the directory in one operation. After exchange, a sync failure consumes the transaction and leaves the previous generation available for recovery. [Directory publication decision](adrs/003-linux-directory-exchange.md)

@@ -385,3 +385,29 @@ Keep comments terse and high-signal.
 - Do not add comments that restate what the code already shows.
 - Put architecture and operational explanations in markdown docs (`docs/ARCHITECTURE.md`, `docs/USAGE.md`), not long source comments.
 - Keep `SAFETY:` comments explicit and local to each `unsafe` block.
+
+## Archive editing
+
+Run for any writer change:
+
+```bash
+cargo test --test common_edit --test pak_edit
+cargo test --all-features --test gzip_edit --test compress_edit --test wrapper_edit -- --include-ignored
+```
+
+The second command needs system `gzip`, `tar`, `uncompress`, `bzip2` and `xz`.
+
+Each writer has format-specific tests for its admitted layouts. A writer rejects what it cannot preserve. Keep the [writable format matrix](docs/USAGE.md#editing-archives) current.
+
+| Change | Also check |
+|---|---|
+| Transactions | Mixed add, replace and delete across archive boundaries; staged reads and the committed result |
+| Resource limits or name handling | A nested case |
+| Compression | The [method-preservation audit](docs/COMPRESSION-ROUNDTRIPS.md#reproduce) (recorded method and recovered bytes) |
+| Concatenated streams | Per-stream settings; independent extraction of the complete logical file |
+| UDIF | Compressed run types and the recovered volume |
+| Filesystem writers | Changed bytes with an independent tool; the allocation map |
+| Publication (Linux) | Access-control preservation, clean commits, atomic publication |
+| Directory publication | `cargo test --all-features --test directory_edit --test optical_track_edit` on a filesystem with unnamed temporary files and directory exchange; post-exchange sync failures in the Linux unit tests |
+
+New codecs are clean-room: write them from prose specifications, interface descriptions and binary vectors, not from other implementations' source, and use independent executables as black boxes for interoperability checks.

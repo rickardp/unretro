@@ -3,6 +3,7 @@
 //! This crate provides Python bindings using PyO3, exposing the unretro
 //! container library functionality to Python with a generator-based API.
 
+mod edit;
 mod entry;
 mod error;
 mod format;
@@ -40,6 +41,10 @@ fn detect_format(path: &str) -> Option<PyContainerFormat> {
 fn _unretro(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // Classes
     m.add_class::<PyLoader>()?;
+    m.add_class::<edit::PyEditLimits>()?;
+    m.add("EditError", m.py().get_type::<error::EditError>())?;
+    m.add_class::<edit::PyEditContainer>()?;
+    m.add_class::<edit::PyEditTransaction>()?;
     m.add_class::<PyArchiveIterator>()?;
     m.add_class::<PyEntry>()?;
     m.add_class::<PyMetadata>()?;

@@ -1,4 +1,4 @@
-//! Forward-only traversal for retro container formats.
+//! Traverse and edit retro containers, disk images and game data files.
 //!
 //! See `README.md` for supported formats and quick start examples.
 //! See `docs/USAGE.md` and `docs/ARCHITECTURE.md` for detailed behavior.
@@ -12,6 +12,36 @@ extern crate alloc;
 use core::fmt;
 
 mod compat;
+#[cfg(all(
+    feature = "std",
+    any(
+        feature = "common",
+        feature = "game",
+        feature = "xz",
+        feature = "amiga",
+        feature = "dos",
+        feature = "macintosh",
+        feature = "next",
+        feature = "beos",
+        feature = "lisa"
+    )
+))]
+mod edit;
+#[cfg(all(
+    feature = "std",
+    any(
+        feature = "common",
+        feature = "game",
+        feature = "xz",
+        feature = "amiga",
+        feature = "dos",
+        feature = "macintosh",
+        feature = "next",
+        feature = "beos",
+        feature = "lisa"
+    )
+))]
+pub use edit::{CommitError, EditContainer, EditError, EditErrorKind, EditLimits, EditTransaction};
 mod error;
 mod format;
 #[cfg(feature = "std")]
@@ -45,6 +75,8 @@ pub mod attributes;
 mod path_utils;
 #[cfg(any(
     feature = "common",
+    feature = "xz",
+    feature = "macintosh",
     feature = "amiga",
     feature = "game",
     feature = "dos",

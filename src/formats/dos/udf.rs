@@ -1,7 +1,10 @@
-//! UDF volumes (ECMA-167 as profiled by OSTA UDF 1.02 to 2.60), read-only.
+//! UDF volumes (ECMA-167 as profiled by OSTA UDF 1.02 to 2.60).
 //!
 //! Physical, virtual (VAT), sparable and metadata partitions, in cooked
 //! images and raw 2352-byte sector dumps.
+
+#[cfg(feature = "std")]
+pub(crate) mod edit;
 
 use crate::compat::{Cow, FastMap, String, Vec, format};
 use crate::error::{Error, Result};

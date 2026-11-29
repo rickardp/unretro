@@ -203,6 +203,34 @@ impl Container for MbrContainer {
 // Tests
 // =============================================================================
 
+#[cfg(feature = "std")]
+pub(crate) fn editor(
+    bytes: &[u8],
+    budget: &mut crate::edit::budget::Budget,
+) -> Result<crate::edit::fixed::FixedEditor> {
+    let mut editor = crate::edit::fixed::FixedEditor::new(0);
+    let mut parts = Vec::new();
+    for (i, slot) in bytes[446..510].chunks_exact(16).enumerate() {
+        if slot[4] == 0 {
+            continue;
+        }
+        if matches!(slot[4], 0x05 | 0x0f | 0x85 | 0xee) {
+            return Err(Error::unsupported("extended or protective MBR"));
+        }
+        let start = u32::from_le_bytes(slot[8..12].try_into().unwrap()) as u64 * 512;
+        let size = u32::from_le_bytes(slot[12..16].try_into().unwrap()) as u64 * 512;
+        if start == 0 || size == 0 || start + size > bytes.len() as u64 {
+            return Err(Error::invalid_format("invalid MBR partition range"));
+        }
+        parts.push((start as usize, (start + size) as usize, i));
+    }
+    parts.sort_unstable();
+    for (start, end, i) in parts {
+        editor.push(format!("p{i}.img"), start..end, budget)?;
+    }
+    Ok(editor)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

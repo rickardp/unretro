@@ -4,6 +4,9 @@ use crate::format::ContainerFormat;
 use crate::sanitize_path_component;
 use crate::{Container, ContainerInfo, Entry};
 
+#[cfg(feature = "std")]
+pub(crate) mod edit;
+
 const SCUMM_XOR_KEY: u8 = 0x69;
 
 #[must_use]

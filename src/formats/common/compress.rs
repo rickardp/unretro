@@ -8,6 +8,9 @@ use crate::format::ContainerFormat;
 use crate::sanitize_path_component;
 use crate::{Container, ContainerInfo, Entry, Metadata};
 
+#[cfg(feature = "std")]
+pub(crate) mod edit;
+
 const MAGIC: [u8; 2] = [0x1F, 0x9D];
 const HEADER_LEN: usize = 3;
 
@@ -195,9 +198,13 @@ fn decode(data: &[u8], max_output: u64) -> Result<Vec<u8>> {
     // stream that exceeds the limit from claiming the whole limit in memory
     // before it is refused, and sizes the buffer of every other one exactly.
     let size = output_size(data, max_output)?;
+    decode_measured(data, size)
+}
+
+fn decode_measured(data: &[u8], size: u64) -> Result<Vec<u8>> {
     let mut writer = Writer {
         out: Vec::new(),
-        max_output,
+        max_output: size,
     };
     let exact = usize::try_from(size).unwrap_or(usize::MAX);
     // Running out of memory says nothing about the file.

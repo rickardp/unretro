@@ -329,6 +329,66 @@ impl Container for NextDisklabelContainer {
 // Tests
 // =============================================================================
 
+#[cfg(feature = "std")]
+pub(crate) fn editor(
+    bytes: &[u8],
+    budget: &mut crate::edit::budget::Budget,
+) -> Result<crate::edit::fixed::FixedEditor> {
+    let mut layout = None;
+    let mut copies = Vec::new();
+    for &at in &CANDIDATE_OFFSETS {
+        let Some(label) = parse_at(bytes, at) else {
+            continue;
+        };
+        let h = &bytes[at..];
+        let sector = be32(h, OFF_SECSIZE) as u64;
+        let n = h[OFF_PARTITIONS..OFF_PARTITIONS + PARTITIONS * PARTITION_SIZE]
+            .chunks_exact(PARTITION_SIZE)
+            .filter(|e| be32s(e, 0) >= 0 && be32s(e, 4) > 0)
+            .count();
+        if label.overlapping != 0
+            || n != label.partitions.len()
+            || label.partitions.iter().any(|p| {
+                p.len as u64
+                    != sector * u64::from(be32(h, OFF_PARTITIONS + p.index * PARTITION_SIZE + 4))
+            })
+        {
+            return Err(Error::unsupported(
+                "incomplete or overlapping NeXT partitions",
+            ));
+        }
+        copies.push(
+            at..at
+                + if h.starts_with(VERSION_3) {
+                    V3_CHECKSUM + 2
+                } else {
+                    V12_CHECKSUM + 2
+                },
+        );
+        if layout.as_ref().is_some_and(|old| old != &label.partitions) {
+            return Err(Error::unsupported("conflicting NeXT disk labels"));
+        }
+        layout = Some(label.partitions);
+    }
+    let mut parts = layout.ok_or_else(|| Error::invalid_format("invalid NeXT disk label"))?;
+    parts.sort_unstable_by_key(|p| p.start);
+    let mut editor = crate::edit::fixed::FixedEditor::new(0);
+    for p in parts {
+        if copies
+            .iter()
+            .any(|c| c.start < p.start + p.len && p.start < c.end)
+        {
+            return Err(Error::unsupported("partition intersects a label copy"));
+        }
+        editor.push(
+            format!("p{}.img", p.index),
+            p.start..p.start + p.len,
+            budget,
+        )?;
+    }
+    Ok(editor)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

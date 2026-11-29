@@ -1,3 +1,6 @@
+#[cfg(feature = "std")]
+pub(crate) mod edit;
+
 use crate::compat::{FastMap, String, ToString, Vec, format};
 use crate::error::{Error, Result};
 use crate::format::ContainerFormat;
@@ -1340,6 +1343,22 @@ mod tests {
         let data = archive(&[dir, label, chapter, text]);
         assert_eq!(paths(&data), vec!["t.arj/NOTE.TXT"]);
         assert_eq!(skipped(&data), "");
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn transaction_read_rejects_garbled_stored_members() {
+        let mut item = File::stored("SECRET", b"payload");
+        item.flags = FLAG_GARBLED;
+        let tx = crate::Loader::from_bytes(archive(&[item]), "root.arj")
+            .edit()
+            .unwrap();
+        assert!(
+            tx.read("SECRET")
+                .unwrap_err()
+                .to_string()
+                .contains("encrypted")
+        );
     }
 
     #[test]

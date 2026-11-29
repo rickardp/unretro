@@ -1,3 +1,6 @@
+#[cfg(feature = "std")]
+pub(crate) mod edit;
+
 use crate::compat::{FastMap, String, Vec, format};
 use crate::error::{Error, Result};
 use crate::format::ContainerFormat;

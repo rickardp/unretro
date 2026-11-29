@@ -1,3 +1,6 @@
+#[cfg(feature = "std")]
+pub(crate) mod edit;
+
 use crate::compat::{Cow, String, ToString, Vec, format, vec};
 use crate::error::{Error, Result};
 use crate::format::ContainerFormat;
@@ -68,9 +71,10 @@ pub fn is_compactpro_archive(data: &[u8]) -> bool {
     let entries = get2(&hdr2[4..6]);
     let comment_size = hdr2[6] as usize;
 
-    // Must have at least one entry
     if entries == 0 {
-        return false;
+        return offset == CPTHDRSIZE
+            && hdr2.len() == CPTHDR2SIZE + comment_size
+            && get4(hdr2) == crc32_update(u32::MAX, &hdr2[4..]);
     }
 
     // Entry count should be reasonable (not garbage)
@@ -257,7 +261,7 @@ impl CompactProContainer {
     }
 
     fn entry_path(&self, name: &str) -> String {
-        format!("{}/{}", self.prefix, sanitize_path_component(name))
+        format!("{}/{name}", self.prefix)
     }
 }
 
@@ -632,10 +636,10 @@ fn parse_and_extract(
     let mut entries = Vec::new();
     let mut index_pos = index_start;
     let mut parent_path = String::new();
-    let mut folders: Vec<(usize, u16)> = Vec::new();
+    let mut folders: Vec<(usize, usize)> = Vec::new();
     let mut path_budget = OutputBudget::for_input(data.len().saturating_sub(index_start), 16);
 
-    for _ in 0..header.entries {
+    for row in 0..usize::from(header.entries) {
         if index_pos + 1 > data.len() {
             break;
         }
@@ -689,19 +693,25 @@ fn parse_and_extract(
 
         let file_hdr = parse_file_header(&hdr_data)?;
 
-        // Update path stack for folders
-        while let Some((start, remaining)) = folders.last_mut() {
-            if *remaining > 0 {
-                *remaining -= 1;
+        // A folder counts all following records in its subtree.
+        while let Some(&(start, end)) = folders.last() {
+            if row < end {
                 break;
             }
-            parent_path.truncate(*start);
+            parent_path.truncate(start);
             folders.pop();
         }
-
         let name = sanitize_path_component(&file_hdr.name);
         if file_hdr.is_folder {
-            folders.push((parent_path.len(), file_hdr.folder_size));
+            let end = row + 1 + usize::from(file_hdr.folder_size);
+            if end
+                > folders
+                    .last()
+                    .map_or(usize::from(header.entries), |&(_, end)| end)
+            {
+                return Err(Error::invalid_format("invalid CompactPro folder extent"));
+            }
+            folders.push((parent_path.len(), end));
             parent_path.push_str(&name);
             parent_path.push('/');
             continue;
@@ -774,17 +784,17 @@ enum RleState {
     Esc2Seen,
 }
 
-struct RleOutput {
-    output: Vec<u8>,
+struct RleOutput<F> {
+    emit: F,
     state: RleState,
     save_char: u8,
     remaining: usize,
 }
 
-impl RleOutput {
-    fn new(capacity: usize) -> Self {
+impl<F: FnMut(u8)> RleOutput<F> {
+    fn new(capacity: usize, emit: F) -> Self {
         Self {
-            output: Vec::with_capacity(crate::limits::prealloc_hint(capacity as u64)),
+            emit,
             state: RleState::None,
             save_char: 0,
             remaining: capacity,
@@ -802,7 +812,7 @@ impl RleOutput {
                     self.state = RleState::Esc1Seen;
                 } else {
                     self.save_char = ch;
-                    self.output.push(ch);
+                    (self.emit)(ch);
                     self.remaining -= 1;
                 }
             }
@@ -811,7 +821,7 @@ impl RleOutput {
                     self.state = RleState::Esc2Seen;
                 } else {
                     self.save_char = ESC1;
-                    self.output.push(ESC1);
+                    (self.emit)(ESC1);
                     self.remaining -= 1;
                     if self.remaining == 0 {
                         return;
@@ -821,7 +831,7 @@ impl RleOutput {
                     }
                     self.state = RleState::None;
                     self.save_char = ch;
-                    self.output.push(ch);
+                    (self.emit)(ch);
                     self.remaining -= 1;
                 }
             }
@@ -830,32 +840,33 @@ impl RleOutput {
                 if ch != 0 {
                     let mut count = ch as usize - 1;
                     while count > 0 && self.remaining > 0 {
-                        self.output.push(self.save_char);
+                        (self.emit)(self.save_char);
                         self.remaining -= 1;
                         count -= 1;
                     }
                 } else {
-                    self.output.push(ESC1);
+                    (self.emit)(ESC1);
                     self.remaining -= 1;
                     if self.remaining == 0 {
                         return;
                     }
                     self.save_char = ESC2;
-                    self.output.push(ESC2);
+                    (self.emit)(ESC2);
                     self.remaining -= 1;
                 }
             }
         }
     }
-
-    fn into_vec(self) -> Vec<u8> {
-        self.output
-    }
 }
 
 fn decompress_rle(input: &[u8], output_len: usize) -> Vec<u8> {
-    let mut rle = RleOutput::new(output_len);
+    let mut bytes = Vec::with_capacity(crate::limits::prealloc_hint(output_len as u64));
+    rle_to(input, output_len, |byte| bytes.push(byte));
+    bytes
+}
 
+fn rle_to(input: &[u8], output_len: usize, emit: impl FnMut(u8)) -> usize {
+    let mut rle = RleOutput::new(output_len, emit);
     for &byte in input {
         rle.output_char(byte);
         if rle.remaining == 0 {
@@ -863,7 +874,7 @@ fn decompress_rle(input: &[u8], output_len: usize) -> Vec<u8> {
         }
     }
 
-    rle.into_vec()
+    rle.remaining
 }
 
 fn truncated() -> Error {
@@ -977,7 +988,13 @@ impl PrefixCode {
 // LZSS over an 8 KiB window with three prefix codes per block; the result is
 // run-length coded. Layout cross-checked against archives made by Compact Pro.
 fn decompress_rle_lzh(input: &[u8], output_len: usize) -> Result<Vec<u8>> {
-    let mut rle = RleOutput::new(output_len);
+    let mut bytes = Vec::with_capacity(crate::limits::prealloc_hint(output_len as u64));
+    lzh_to(input, output_len, |byte| bytes.push(byte))?;
+    Ok(bytes)
+}
+
+fn lzh_to(input: &[u8], output_len: usize, emit: impl FnMut(u8)) -> Result<()> {
+    let mut rle = RleOutput::new(output_len, emit);
     let mut window = [0u8; CIRCSIZE];
     let mut at = 0usize;
     let mut reader = BitReader {
@@ -1027,7 +1044,7 @@ fn decompress_rle_lzh(input: &[u8], output_len: usize) -> Result<Vec<u8>> {
         };
     }
 
-    Ok(rle.into_vec())
+    Ok(())
 }
 
 #[cfg(test)]

@@ -38,8 +38,8 @@ pub(crate) fn adler32(data: &[u8]) -> u32 {
 }
 
 // Decodes a stream whose output must fill `out` exactly. Bytes after the
-// checksum are ignored.
-pub(crate) fn zlib_decode_exact(stream: &[u8], out: &mut [u8]) -> Result<()> {
+// checksum are left unconsumed.
+pub(crate) fn zlib_decode_exact(stream: &[u8], out: &mut [u8]) -> Result<usize> {
     let (&cmf, &flags) = match stream {
         [cmf, flags, ..] => (cmf, flags),
         _ => return Err(malformed("truncated header")),
@@ -84,7 +84,7 @@ pub(crate) fn zlib_decode_exact(stream: &[u8], out: &mut [u8]) -> Result<()> {
     }
 
     out.copy_from_slice(&inflated.data);
-    Ok(())
+    Ok(HEADER_LEN + inflated.consumed + TRAILER_LEN)
 }
 
 #[cfg(test)]
@@ -187,7 +187,7 @@ mod tests {
         // Sentinel fill shows that a failed decode leaves `out` untouched.
         let mut out = vec![0xA5; len];
         match zlib_decode_exact(stream, &mut out) {
-            Ok(()) => Ok(out),
+            Ok(_) => Ok(out),
             Err(err) => {
                 assert!(out.iter().all(|&b| b == 0xA5), "output written on error");
                 Err(err)

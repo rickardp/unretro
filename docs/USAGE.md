@@ -11,6 +11,8 @@ See also:
 
 ## Rust Library Usage
 
+The format sections describe reading. For editing, see the [writable format matrix](#editing-archives).
+
 ### Create a Loader
 
 #### Filesystem path
@@ -233,7 +235,7 @@ Notes:
 
 ## StuffIt Archives
 
-Read-only, `macintosh` feature (`ContainerFormat::StuffIt`). Decoded natively, also in
+Requires the `macintosh` feature (`ContainerFormat::StuffIt`). Decoded natively, also in
 `no_std` and `wasm32` builds; the reader was written from the format specification in
 [docs/stuffit/](stuffit/README.md).
 
@@ -263,7 +265,7 @@ Read-only, `macintosh` feature (`ContainerFormat::StuffIt`). Decoded natively, a
 
 ## CompactPro Archives
 
-Read-only, `macintosh` feature (`ContainerFormat::CompactPro`). Decoded natively, also
+Requires the `macintosh` feature (`ContainerFormat::CompactPro`). Decoded natively, also
 in `no_std` and `wasm32` builds.
 
 - Detected at offset 0 by structural checks (the marker byte, a directory offset inside
@@ -299,7 +301,7 @@ in `no_std` and `wasm32` builds.
 
 ## HFS Plus and HFSX Volumes
 
-Read-only, `macintosh` feature. HFS Plus and HFSX open as `ContainerFormat::Hfs`, like
+Requires the `macintosh` feature. HFS Plus and HFSX open as `ContainerFormat::Hfs`, like
 HFS and MFS; there is no separate format value.
 
 - Detected by the volume header signature and version at byte 1024 of the volume: `H+`
@@ -310,7 +312,7 @@ HFS and MFS; there is no separate format value.
   embedded volume is presented, not the wrapper's own stub files.
 - UDIF images (`.dmg`) may be unpartitioned or carry an Apple Partition Map or a GUID
   partition table; the first HFS/HFS Plus partition is presented. Stored, zero-fill, ADC,
-  zlib, bzip2 and LZMA chunks are decoded. A GUID-partitioned image without the UDIF trailer
+  zlib, bzip2 and LZMA chunks are decoded. An unpartitioned image can also contain an MFS volume. A GUID-partitioned image without the UDIF trailer
   opens as `ContainerFormat::Gpt` (`dos` feature) with the volume as a partition entry.
 - DiskCopy 4.2 images (HFS, MFS and HFS Plus alike) are recognised by the whole header,
   not by its `01 00` magic alone: a name length of at most 63, a data size that is a
@@ -366,7 +368,7 @@ HFS and MFS; there is no separate format value.
 
 ## Apple Partition Map Disk Images
 
-Read-only, `macintosh` feature (`ContainerFormat::Apm`).
+Requires the `macintosh` feature (`ContainerFormat::Apm`).
 
 - Detected by the `ER` driver descriptor at byte 0 and a `PM` partition map with at
   least one listed partition that starts inside the image. The map is read with
@@ -400,7 +402,7 @@ Read-only, `macintosh` feature (`ContainerFormat::Apm`).
 
 ## ISO 9660 CD-ROM Images
 
-Read-only, `dos` feature (`ContainerFormat::Iso9660`).
+Requires the `dos` feature (`ContainerFormat::Iso9660`).
 
 - Detected by a `CD001` primary volume descriptor at sector 16, in cooked 2048-byte
   images and in raw 2352-byte sector dumps (MODE1 and MODE2/XA `.bin`/`.img`). Images
@@ -471,7 +473,7 @@ Read-only, `dos` feature (`ContainerFormat::Iso9660`).
 
 ## UDF Disc Images
 
-Read-only, `dos` feature (`ContainerFormat::Udf`, extension `.udf`).
+Requires the `dos` feature (`ContainerFormat::Udf`, extension `.udf`).
 
 - Detected by an `NSR02` or `NSR03` descriptor in the volume recognition sequence at
   byte 32768, an anchor volume descriptor pointer at sector 256, N-1, N-257 or 512,
@@ -521,7 +523,7 @@ Read-only, `dos` feature (`ContainerFormat::Udf`, extension `.udf`).
 
 ## CUE/BIN CD Images
 
-Read-only, `dos` feature (`ContainerFormat::CueBin`). Read natively, also in `no_std`
+Requires the `dos` feature (`ContainerFormat::CueBin`). Read natively, also in `no_std`
 and `wasm32` builds; the reader was written from the format specification in
 [docs/cue/](cue/README.md).
 
@@ -595,7 +597,7 @@ and `wasm32` builds; the reader was written from the format specification in
 
 ## Nero NRG Images
 
-Read-only, `dos` feature (`ContainerFormat::Nrg`). Read natively, also in `no_std` and
+Requires the `dos` feature (`ContainerFormat::Nrg`). Read natively, also in `no_std` and
 `wasm32` builds; the reader was written from the format specification in
 [docs/nrg/](nrg/README.md).
 
@@ -716,7 +718,7 @@ the measurements behind this section, are in [docs/toast/](toast/README.md).
 
 ## ARJ Archives
 
-Read-only, `dos` feature (`ContainerFormat::Arj`), decoded natively (also in `no_std`
+Requires the `dos` feature (`ContainerFormat::Arj`), decoded natively (also in `no_std`
 and `wasm32` builds).
 
 - Detected by the `60 EA` header id at offset 0 followed by a main header of plausible
@@ -752,7 +754,7 @@ and `wasm32` builds).
 
 ## RAR Archives
 
-Read-only, `dos` feature (`ContainerFormat::Rar`). Read and decoded natively, also in
+Requires the `dos` feature (`ContainerFormat::Rar`). Read and decoded natively, also in
 `no_std` and `wasm32` builds; the reader was written from the format specifications in
 [docs/rar/](rar/README.md). Directories are not listed.
 
@@ -830,7 +832,7 @@ Read-only, `dos` feature (`ContainerFormat::Rar`). Read and decoded natively, al
 
 ## LHA / LZH Archives
 
-Read-only, `amiga` feature (`ContainerFormat::Lha`). Decoded natively, also in `no_std`
+Requires the `amiga` feature (`ContainerFormat::Lha`). Decoded natively, also in `no_std`
 and `wasm32` builds; the reader was written from the format specification in
 [docs/lha/](lha/README.md).
 
@@ -866,7 +868,7 @@ and `wasm32` builds; the reader was written from the format specification in
 
 ## Amiga Disk Images (ADF)
 
-Read-only, `amiga` feature (`ContainerFormat::Adf`).
+Requires the `amiga` feature (`ContainerFormat::Adf`).
 
 - Detected by a `DOS\0`–`DOS\7` boot block plus a checksum-valid root block; DD, HD and
   other sizes with 512-byte blocks. Gzip-wrapped images (`.adz`, `.adf.gz`) work through
@@ -881,7 +883,7 @@ Read-only, `amiga` feature (`ContainerFormat::Adf`).
 
 ## NeXT Disk Labels
 
-Read-only, `next` feature (`ContainerFormat::NextDisklabel`). Read natively, also in
+Requires the `next` feature (`ContainerFormat::NextDisklabel`). Read natively, also in
 `no_std` and `wasm32` builds; the reader was written from the format specification in
 [docs/ufs/](ufs/README.md). The partition table of NeXTSTEP, OPENSTEP and Rhapsody
 floppies, hard disks and CD-ROMs.
@@ -924,7 +926,7 @@ floppies, hard disks and CD-ROMs.
 
 ## UFS Volumes
 
-Read-only, `next` feature (`ContainerFormat::Ufs`, extension `.ufs`). Read natively,
+Requires the `next` feature (`ContainerFormat::Ufs`, extension `.ufs`). Read natively,
 also in `no_std` and `wasm32` builds; the reader was written from the format
 specification in [docs/ufs/](ufs/README.md). UFS1, the Berkeley Fast File System, as
 written by NeXTSTEP, OPENSTEP and Rhapsody and by 4.2BSD, 4.3BSD, 4.4BSD and NetBSD.
@@ -974,7 +976,7 @@ written by NeXTSTEP, OPENSTEP and Rhapsody and by 4.2BSD, 4.3BSD, 4.4BSD and Net
 
 ## BeOS Volumes (BFS)
 
-Read-only, `beos` feature (`ContainerFormat::Bfs`, extension `.bfs`). Read natively,
+Requires the `beos` feature (`ContainerFormat::Bfs`, extension `.bfs`). Read natively,
 also in `no_std` and `wasm32` builds; the reader was written from the format
 specification in [docs/bfs/](bfs/README.md).
 
@@ -1034,7 +1036,7 @@ specification in [docs/bfs/](bfs/README.md).
 
 ## Apple Lisa Disk Images
 
-Read-only, `lisa` feature (`ContainerFormat::LisaFs`, extension `.dc42`). Read natively,
+Requires the `lisa` feature (`ContainerFormat::LisaFs`, extension `.dc42`). Read natively,
 also in `no_std` and `wasm32` builds; the reader was written from the format
 specification in [docs/lisa/](lisa/README.md).
 
@@ -1320,3 +1322,86 @@ Behavior notes:
 - Architecture details: [ARCHITECTURE.md](ARCHITECTURE.md)
 - Contribution workflow: [../CONTRIBUTING.md](../CONTRIBUTING.md)
 - Python package details: [../crates/unretro-python/README.md](../crates/unretro-python/README.md)
+
+## Editing archives
+
+For which compression methods replacements are verified to retain, see [compression round trips](COMPRESSION-ROUNDTRIPS.md).
+
+Use `Loader::edit()` with `std` and the Cargo feature for each format in the transaction. One transaction can edit files in several nested archives. Use `container()` for one archive boundary or `container_at(&["outer.tar", "inner.zip"])` for several. Each nested view shares its root transaction. Slashes in member names refer to directories within that archive.
+
+```rust,no_run
+use unretro::Loader;
+
+# fn main() -> unretro::Result<()> {
+let mut tx = Loader::from_path("release.zip").edit()?;
+tx.replace("README.txt", b"New instructions")?;
+let mut assets = tx.container("bundles/assets.tar")?;
+assets.replace("maps/start.bsp", std::fs::read("start.bsp")?)?;
+assets.add("maps/bonus.bsp", std::fs::read("bonus.bsp")?)?;
+assets.delete("maps/retired.bsp")?;
+assert_eq!(tx.read("README.txt")?, b"New instructions");
+tx.commit()?;
+# Ok(())
+# }
+```
+
+`read` returns the current member bytes, including additions, replacements and edits inside a child archive. A deleted member is immediately absent from reads. Each existing member accepts one mutation per transaction. Conflicting edits to a whole member and its descendants are rejected before publication. A staged addition reserves its name until commit.
+
+Regular-file deletion is supported in TAR, ZIP, LHA, ARJ, RAR, StuffIt, CompactPro, PAK, WAD, iMUSE, FAT and flat Linux directory transactions, subject to each writer’s format restrictions. A Macintosh resource map supports deletion by type and ID. Single-payload wrappers keep their required payload. Fixed-layout images and externally indexed game formats retain their existing slot and extent restrictions. See the [Python transaction example](../crates/unretro-python/README.md#editing-archives).
+
+| Format | Editable members and lookup | Output |
+| --- | --- | --- |
+| TAR | Regular files in V7, ustar, and supported GNU/pax archives. Case-sensitive names. | Copies untouched records verbatim. Replacement updates the size, checksum, and padding. Long new paths use pax when they exceed ustar limits. |
+| ZIP | Regular files in single-disk classic ZIP. Case-sensitive names. | Replacements keep Stored, Deflate, BZIP2, LZMA or XZ. New files use Stored. Untouched records retain their compressed bytes and metadata. |
+| LHA/LZH and ARJ | Regular files in supported LHA level 0–3 headers and single-volume ARJ archives. | Replacements keep the LHA header level and method (LH0, LH1, LH4–7, LZ4, LZ5 or LZS), or ARJ method 0–4. When a size change would exceed the reader’s whole-archive expansion limit, the writer may recompress a highly compressed sibling with its original method. New entries use storage mode. |
+| WAD | Unique lump names, with additions appended. | Preserves directory order, duplicate names and markers. |
+| iMUSE | Add raw iMUS tracks. Replace or delete existing supported tracks in LB83/LB23, including COMP tracks with block codecs 0–3. | Replacements retain the block codecs. The editor updates lengths and offsets when a track grows or shrinks. |
+| SCUMM, SCUMM speech and Wolf3D VSWAP | Exact-size replacement of indexed chunks, complete VOC clips, or supported pages. | Preserves external offsets and ordinal IDs. |
+| MacBinary I–III, AppleSingle, standalone AppleDouble and BinHex | Replace an existing fork or delete its resource fork. AppleSingle and standalone AppleDouble can also add missing fork descriptors. | Preserves the other fork and supported Finder metadata. Use `name/..namedfork/rsrc` for the resource fork, or `..namedfork/rsrc` in a standalone AppleDouble. |
+| Resource fork | Add, replace or delete by type and signed ID, for example `TEXT/#128`. | Retains names, IDs and map attributes. |
+| StuffIt and CompactPro | Add files at the root or in existing folders in classic StuffIt, StuffIt 5 and CompactPro. Replace individual forks, delete a resource fork, or delete a file with both forks. | StuffIt retains fork methods 0, 1, 2, 3, 13, 15, and the verified raw-Deflate variant of method 14. CompactPro retains RLE or RLE+LZH. |
+| MBR, GPT, Apple Partition Map, NeXT disk labels | Replace a partition with exactly as many bytes, or enter its filesystem. | Use zero-based slot names such as `p0.img`. Partition tables remain in place. GPT requires consistent primary and backup tables. |
+| FAT12/16/32 | Add, delete or resize regular files in supported writable directories. | Retains the disk size and updates allocation metadata. |
+| ADF, UFS1, BFS and Lisa FS | Same-size replacements on supported layouts. | For Lisa FS, the writable layouts are tagged DiskCopy and direct raw dumps. |
+| HFS, HFS Plus, HFSX and MFS | Same-size replacement of supported contiguous forks. | The editor preserves the volume layout. Supported compressed wrappers include standalone DART data forks (with the `lisa` feature) and single-segment, single-table whole-volume UDIF with raw, ADC, zlib, bzip2 or LZMA (XZ) runs and CRC32 checksums. When recompression would exceed the reader’s expansion limit, the writer adds whitespace to the image’s XML property list. |
+| RAR | Regular files in supported old-format, classic and RAR5 single-volume archives. | Replacement retains the compression method. The editor reconstructs dependent solid members and regenerates their checksums. Supported profiles include RAR 1.5, 2.0, 2.9 LZ and PPMd, and RAR5 algorithms 0 and 1. Encrypted, split, active recovery and quick-open layouts are outside this profile. |
+| ISO 9660 and UDF | Same-size replacements on plain cooked, single-session ISO or closed single physical-partition UDF with supported extents. | Preserves directory and allocation metadata. Optical bridges, bootable ISO, packet writing, and multisession layouts are outside the writable profiles. A Toast sector dump uses the writer for the volume it contains. |
+| Nero NRG and CUE/BIN | Replace supported cooked data or audio tracks with the same byte length. | Preserves track boundaries and pregaps. For CUE, enter the sheet in the enclosing archive or flat Linux directory; the transaction applies track changes to its single sibling BIN. |
+| Quake PAK | Case-insensitive names. New paths can be up to 55 UTF-8 bytes. | Keeps original name fields and member order. |
+
+For GZIP, BZIP2 and Unix compress (`common`), or XZ and legacy LZMA (`xz`), use `replace` on the sole payload or enter it with `container`. For example, `tx.container("release.tar")?.add("notes.txt", b"updated")?` edits the TAR inside `release.tgz`. Concatenated BZIP2 and XZ streams expose one logical payload. Replacements keep the stream count, each BZIP2 stream’s block-size setting, and each XZ stream’s checksum and padding. XZ retains the original filter chains and dictionary declarations when rewriting blocks. GZIP with extra fields and concatenated GZIP members remain outside the writable subset.
+
+The TAR editor rejects sparse archives and unsupported global pax attributes. It copies members with set-ID bits, extended attributes, a local pax size override, or unknown payload-dependent attributes unchanged. The ZIP editor rejects ZIP64, split, prefixed, and aligned archives. Method 95 replacements preserve concatenated XZ streams and their per-stream settings. Encrypted, special, and set-ID members and members with unrecognized extra fields retain their original records unless explicitly deleted.
+
+Use a normalized relative path with `add`. Existing spellings such as `./notes` reserve the same name as `notes`. The editor reserves implicit directories and rejects file/directory conflicts, ambiguous targets, and overlapping edits. When an unflagged ZIP name has different UTF-8 and code page 437 spellings, both are reserved. Path-addressed edits require an unambiguous stored identity. Traversal includes empty PAK files.
+
+`Loader::edit_with_limits(EditLimits { .. })` accepts transaction-wide limits for the root snapshot, retained decoded and staged data, member count, member names, and bytes emitted during a commit. Edited child archives can spill to temporary storage. Dropping the transaction discards staged changes. For a single-file root, `commit_bytes()` returns the complete edited file on every platform.
+
+### Publishing a file
+
+For a regular file on Linux, `commit()` stages a changed root in an unnamed file on the destination filesystem, checks access controls, syncs the staged file, then links and immediately renames it over the original. A clean path transaction leaves the original inode intact. For changed files, other hard links still refer to the old inode. The publisher preserves ownership, permissions, POSIX access ACLs, supported security labels and user extended attributes. It refuses unsupported visible metadata and special mode bits before publication.
+
+Use a trusted parent directory and coordinate all writers. Unretro editors take an advisory lock. After a process forks, only the process that opened the transaction can publish it. The source identity, size and timestamps are checked before publication, but an independent writer can still change the file between the check and rename. The caller controls directory syncing for crash durability. A crash between link and rename can leave a complete temporary archive.
+
+A failed file commit returns the staged transaction. This also applies when atomic file publication is unavailable on the platform or filesystem. For example, a caller can export the edited bytes after inspecting the error:
+
+```rust,no_run
+# fn example(tx: unretro::EditTransaction) -> unretro::Result<()> {
+if let Err(failure) = tx.commit() {
+    let (cause, tx) = failure.into_parts();
+    let Some(tx) = tx else { return Err(cause) };
+    eprintln!("Could not publish archive: {cause}");
+    let edited = tx.commit_bytes()?;
+    // Hand the complete archive to the caller's chosen destination.
+    # drop(edited);
+}
+# Ok(()) }
+```
+
+Member operations return `Error::Edit` for edit-specific failures. Its `kind` distinguishes a missing member, a conflicting edit, an ambiguous path, and a resource limit. Its `containers` and `path` identify the failing member without parsing an error message. Python accepts `loader.edit(limits=unretro.EditLimits(...))` and exposes these fields on `unretro.EditError`.
+
+### Editing a directory of related files on Linux
+
+Open the named directory with `Loader::from_path(directory).edit()?` to add, replace or delete sibling files in one publication. This works for loose pairs such as a data file and its AppleDouble sidecar, or prebuilt segments of an archive. Use a dedicated flat directory containing only regular files with a single hard link. The caller must control the directory and its parent and coordinate writers. The directory and its files acquire new inodes on a changed commit. Existing files keep their ownership, permissions and supported attributes. New files are owned by the publishing process with mode `0600`.
+
+The filesystem must support unnamed temporary files and atomic directory exchange. The publisher stages and syncs the complete set, exchanges directories, and attempts to sync both parent directories before removing the previous generation. If either sync fails, the new directory is already visible. The error kind is `PublishedDurabilityUnknown`, the previous generation is retained, and `into_parts()` returns `None` for the transaction. Replaying the edits would apply them twice. A crash may leave a hidden sibling staging directory. `commit_bytes()` applies to single-file sources. [Directory publication decision](adrs/003-linux-directory-exchange.md)

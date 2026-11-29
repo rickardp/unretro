@@ -2,6 +2,9 @@
 //!
 //! Format notes are in `docs/ufs/ufs.md`.
 
+#[cfg(feature = "std")]
+pub(crate) mod edit;
+
 #[cfg(test)]
 use crate::compat::vec;
 use crate::compat::{FastMap, String, Vec, format};

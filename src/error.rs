@@ -14,6 +14,23 @@ pub type Result<T> = core::result::Result<T, Error>;
 #[derive(Error, Debug)]
 #[non_exhaustive]
 pub enum Error {
+    /// Archive editing failed. Inspect the kind and archive chain to handle the failure.
+    #[cfg(all(
+        feature = "std",
+        any(
+            feature = "common",
+            feature = "game",
+            feature = "xz",
+            feature = "amiga",
+            feature = "dos",
+            feature = "macintosh",
+            feature = "next",
+            feature = "beos",
+            feature = "lisa"
+        )
+    ))]
+    #[error(transparent)]
+    Edit(Box<crate::EditError>),
     /// I/O error.
     #[cfg(not(all(feature = "no_std", not(feature = "std"))))]
     #[error("I/O error: {0}")]
@@ -77,11 +94,26 @@ impl Error {
 
     /// Extract the path associated with this error, if any.
     ///
-    /// Returns `Some` for `EntryNotFound`, `None` for other variants.
+    /// Returns the member or source path for lookup and edit failures.
     #[must_use]
     pub fn path(&self) -> Option<&str> {
         match self {
             Self::EntryNotFound { path } => Some(path),
+            #[cfg(all(
+                feature = "std",
+                any(
+                    feature = "common",
+                    feature = "game",
+                    feature = "xz",
+                    feature = "amiga",
+                    feature = "dos",
+                    feature = "macintosh",
+                    feature = "next",
+                    feature = "beos",
+                    feature = "lisa"
+                )
+            ))]
+            Self::Edit(e) => Some(&e.path),
             _ => None,
         }
     }
@@ -94,6 +126,21 @@ impl Error {
         match self {
             #[cfg(not(all(feature = "no_std", not(feature = "std"))))]
             Self::Io(_) => None,
+            #[cfg(all(
+                feature = "std",
+                any(
+                    feature = "common",
+                    feature = "game",
+                    feature = "xz",
+                    feature = "amiga",
+                    feature = "dos",
+                    feature = "macintosh",
+                    feature = "next",
+                    feature = "beos",
+                    feature = "lisa"
+                )
+            ))]
+            Self::Edit(e) => Some(e.detail()),
             Self::InvalidFormat { message } => Some(message),
             Self::EntryNotFound { path } => Some(path),
             Self::MaxDepthExceeded => None,

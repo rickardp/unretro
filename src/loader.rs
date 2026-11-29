@@ -409,6 +409,54 @@ enum PathFilter {
 }
 
 impl Loader {
+    /// Stage whole-file edits to a supported archive or, on Linux, a flat directory.
+    #[cfg(all(
+        feature = "std",
+        any(
+            feature = "common",
+            feature = "game",
+            feature = "xz",
+            feature = "amiga",
+            feature = "dos",
+            feature = "macintosh",
+            feature = "next",
+            feature = "beos",
+            feature = "lisa"
+        )
+    ))]
+    pub fn edit(self) -> Result<crate::EditTransaction> {
+        self.edit_with_limits(crate::EditLimits::default())
+    }
+
+    /// Stage edits with explicit transaction-wide resource limits.
+    #[cfg(all(
+        feature = "std",
+        any(
+            feature = "common",
+            feature = "game",
+            feature = "xz",
+            feature = "amiga",
+            feature = "dos",
+            feature = "macintosh",
+            feature = "next",
+            feature = "beos",
+            feature = "lisa"
+        )
+    ))]
+    pub fn edit_with_limits(self, limits: crate::EditLimits) -> Result<crate::EditTransaction> {
+        if !matches!(self.path_filter, PathFilter::None) {
+            return Err(Error::unsupported("editing a filtered loader"));
+        }
+        match self.source {
+            LoaderSource::Path(path) => {
+                crate::EditTransaction::from_path(path, self.max_depth, limits)
+            }
+            LoaderSource::Bytes { data, name } => {
+                crate::EditTransaction::from_bytes(data, &name, self.max_depth, limits)
+            }
+        }
+    }
+
     /// Create a loader from a filesystem path.
     ///
     /// The file is not read until [`visit`](Self::visit) is called (lazy loading).
@@ -1236,6 +1284,8 @@ where
                 report,
             )
         {
+            // Without `dos`, `cue` is a literal `None`.
+            #[cfg_attr(not(feature = "dos"), allow(clippy::unnecessary_literal_unwrap))]
             let open_result = {
                 // Only used inside the matching cfg-gated block of the closure
                 // below — omit the binding entirely when the feature is off so
@@ -1603,15 +1653,13 @@ fn path_file_stem(path: &str) -> Option<&str> {
     }
 }
 
-// Name of the payload of a single-file compressed wrapper. `.tgz`, `.txz`,
-// `.tlz` and `.tbz2`/`.tbz`/`.tb2` are shorthand for `.tar.gz`, `.tar.xz`,
-// `.tar.lzma` and `.tar.bz2`, so the payload keeps a `.tar` name.
+// A compressed tar shorthand keeps the inner .tar extension.
 #[cfg(any(feature = "common", feature = "xz"))]
-fn decompressed_name(path: &str) -> String {
+pub(crate) fn decompressed_name(path: &str) -> String {
     let stem = path_file_stem(path).unwrap_or("unknown");
     match path_extension(path) {
         Some(ext)
-            if ["tgz", "txz", "tlz", "tbz2", "tbz", "tb2"]
+            if ["tgz", "txz", "tlz", "tbz2", "tbz", "tb2", "taz"]
                 .iter()
                 .any(|short| ext.eq_ignore_ascii_case(short)) =>
         {
@@ -1717,11 +1765,7 @@ fn open_container_internal(
         }
         #[cfg(feature = "common")]
         Some(ContainerFormat::Compress) => {
-            let mut inner_name = decompressed_name(path);
-            // `.taz` is shorthand for `.tar.Z`.
-            if path_extension(path).is_some_and(|ext| ext.eq_ignore_ascii_case("taz")) {
-                inner_name.push_str(".tar");
-            }
+            let inner_name = decompressed_name(path);
             Ok(Box::new(CompressContainer::from_bytes(
                 data,
                 prefix.to_string(),
@@ -2241,6 +2285,8 @@ fn with_iso_side(primary: Box<dyn Container>, _data: &[u8], _depth: u32) -> Box<
 /// bytes. Without that suffix a resource fork is recognized only when it passes
 /// strict structural validation.
 #[must_use]
+// With one format enabled, a hint arm is the only arm.
+#[allow(clippy::collapsible_match)]
 pub fn detect_format(path: &str, data: Option<&[u8]>) -> Option<ContainerFormat> {
     // Check for resource fork path FIRST (contextual detection)
     // Resource forks have no magic bytes, so we detect them by path suffix only
@@ -2897,7 +2943,7 @@ mod tests {
         assert_eq!(decompressed_name("a.zip.TGZ"), "a.zip.tar");
         assert_eq!(decompressed_name("a.txz"), "a.tar");
         assert_eq!(decompressed_name("dir/a.txt.bz2"), "a.txt");
-        for short in ["a.tbz2", "a.tbz", "a.tb2", "a.TBZ2"] {
+        for short in ["a.tbz2", "a.tbz", "a.tb2", "a.TBZ2", "a.TAZ"] {
             assert_eq!(decompressed_name(short), "a.tar");
         }
         assert_eq!(decompressed_name("noext"), "noext");

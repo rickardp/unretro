@@ -5,7 +5,7 @@ build-backend = "maturin"
 [project]
 name = "unretro"
 dynamic = ["version"]
-description = "Python bindings for retro container formats (ZIP, LHA, HFS, StuffIt, etc.)"
+description = "Python bindings to traverse and edit retro containers, disk images and game data files"
 readme = "README.md"
 license = { text = "MIT OR Apache-2.0" }
 requires-python = ">=3.9"

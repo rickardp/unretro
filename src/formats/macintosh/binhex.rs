@@ -1,3 +1,6 @@
+#[cfg(feature = "std")]
+pub(crate) mod edit;
+
 use crate::compat::{String, Vec, format};
 use crate::error::{Error, Result};
 use crate::format::ContainerFormat;
@@ -444,6 +447,99 @@ mod tests {
         stream.extend(with_crc(data));
         stream.extend(with_crc(resource));
         file(&stream)
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn writer_replaces_both_forks_and_preserves_finder_info() {
+        use std::{io::Write, process::Command};
+        let mut tx = crate::Loader::from_bytes(REFERENCE.to_vec(), "bundle.hqx")
+            .edit()
+            .unwrap();
+        let owner = "Résumé ƒ";
+        let data = [vec![0x90; 300], (0..=255u8).collect()].concat();
+        tx.replace(owner, data.clone()).unwrap();
+        tx.replace(&format!("{owner}/..namedfork/rsrc"), b"other fork")
+            .unwrap();
+        let encoded = tx.commit_bytes().unwrap();
+        let decoded = decode(&encoded).unwrap();
+        assert_eq!(decoded.data_fork, data);
+        assert_eq!(decoded.resource_fork, b"other fork");
+        assert_eq!(decoded.creator, *b"ttxt");
+        assert_eq!(decoded.file_type, *b"TEXT");
+
+        // Python <= 3.11 ships an independent BinHex implementation.
+        if let Ok(python) = std::env::var("UNRETRO_BINHEX_PYTHON") {
+            let mut file = tempfile::NamedTempFile::new().unwrap();
+            file.write_all(&encoded).unwrap();
+            let script = "import binhex,sys; f=binhex.HexBin(sys.argv[1]); assert f.read()==b'\\x90'*300+bytes(range(256)); assert f.read_rsrc()==b'other fork'; assert f.FInfo.Type==b'TEXT' and f.FInfo.Creator==b'ttxt'; f.close()";
+            let result = Command::new(python)
+                .args(["-c", script])
+                .arg(file.path())
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+        }
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn writer_keeps_untouched_fork_and_rejects_bad_envelopes() {
+        let orig = plain_file(b"file", b"original", b"keep resource");
+        let mut tx = crate::Loader::from_bytes(orig.clone(), "a.hqx")
+            .edit()
+            .unwrap();
+        tx.replace("file", []).unwrap();
+        let changed = decode(&tx.commit_bytes().unwrap()).unwrap();
+        assert!(changed.data_fork.is_empty());
+        assert_eq!(changed.resource_fork, b"keep resource");
+
+        for invalid in [
+            orig[..orig.iter().rposition(|b| *b == b':').unwrap()].to_vec(),
+            [orig.as_slice(), b"extra"].concat(),
+        ] {
+            assert!(crate::Loader::from_bytes(invalid, "a.hqx").edit().is_err());
+        }
+        let limited =
+            crate::Loader::from_bytes(orig, "a.hqx").edit_with_limits(crate::EditLimits {
+                max_retained_bytes: 1,
+                ..Default::default()
+            });
+        assert!(
+            matches!(limited,Err(Error::Edit(e)) if e.kind==crate::EditErrorKind::ResourceLimit)
+        );
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn corpus_writer_keeps_the_fork_and_original_mail_preamble() {
+        let Some(root) = std::env::var_os("UNRETRO_SAMPLES") else {
+            return;
+        };
+        let path = std::path::PathBuf::from(root).join("game/wolfenstein-threed-101.hqx");
+        if !path.exists() {
+            return;
+        }
+        let source = std::fs::read(path).unwrap();
+        let before = decode(&source).unwrap();
+        let start = find_binhex_start(&source).unwrap();
+        let before_marker = source[..start].to_vec();
+        let mut tx = crate::Loader::from_bytes(source, "wolf.hqx")
+            .edit()
+            .unwrap();
+        tx.replace(&before.filename, b"replaced whole fork")
+            .unwrap();
+        let result = tx.commit_bytes().unwrap();
+        assert!(result.starts_with(&before_marker));
+        let after = decode(&result).unwrap();
+        assert_eq!(after.data_fork, b"replaced whole fork");
+        assert_eq!(after.resource_fork, before.resource_fork);
+        assert_eq!(after.file_type, before.file_type);
+        assert_eq!(after.creator, before.creator);
     }
 
     #[test]

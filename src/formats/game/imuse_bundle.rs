@@ -11,6 +11,9 @@
 //! Format reference: ScummVM's `engines/scumm/imuse_digi/dimuse_bndmgr.cpp`
 //! and `dimuse_codecs.cpp`.
 
+#[cfg(feature = "std")]
+pub(crate) mod edit;
+
 use crate::compat::{FastMap, String, ToString, Vec, format};
 use crate::error::{Error, Result};
 use crate::format::ContainerFormat;
@@ -62,57 +65,13 @@ impl ImuseBundleContainer {
             return Err(Error::invalid_format("Not an iMUSE bundle"));
         }
 
-        let is_lb23 = &data[0..4] == MAGIC_LB23;
-        let dir_offset = u32::from_be_bytes(data[4..8].try_into().unwrap()) as usize;
-        let num_files = u32::from_be_bytes(data[8..12].try_into().unwrap()) as usize;
-
-        let entry_size = if is_lb23 {
-            LB23_ENTRY_SIZE
-        } else {
-            LB83_ENTRY_SIZE
-        };
-        let dir_end = dir_offset
-            .checked_add(
-                num_files
-                    .checked_mul(entry_size)
-                    .ok_or_else(|| Error::invalid_format("iMUSE bundle directory overflow"))?,
-            )
-            .ok_or_else(|| Error::invalid_format("iMUSE bundle directory overflow"))?;
-        if dir_end > data.len() {
-            return Err(Error::invalid_format(format!(
-                "iMUSE bundle directory extends past end of file (dir_end={}, file_size={})",
-                dir_end,
-                data.len()
-            )));
-        }
-
+        let (dir_offset, num_files, entry_size) = directory_geometry(data)?;
         let mut budget = OutputBudget::for_input(data.len(), MAX_BUNDLE_EXPANSION);
         let mut table_bytes_left = data.len();
         let mut entries = Vec::new();
         for i in 0..num_files {
             let off = dir_offset + i * entry_size;
-            let (name, track_off, track_size) = if is_lb23 {
-                let name = parse_cstr(&data[off..off + LB23_NAME_SIZE]);
-                let track_off =
-                    u32::from_be_bytes(data[off + 24..off + 28].try_into().unwrap()) as usize;
-                let track_size =
-                    u32::from_be_bytes(data[off + 28..off + 32].try_into().unwrap()) as usize;
-                (name, track_off, track_size)
-            } else {
-                let stem = parse_cstr(&data[off..off + 8]);
-                let ext = parse_cstr(&data[off + 8..off + 12]);
-                let name = if ext.is_empty() {
-                    stem
-                } else {
-                    format!("{stem}.{ext}")
-                };
-                let track_off =
-                    u32::from_be_bytes(data[off + 12..off + 16].try_into().unwrap()) as usize;
-                let track_size =
-                    u32::from_be_bytes(data[off + 16..off + 20].try_into().unwrap()) as usize;
-                (name, track_off, track_size)
-            };
-
+            let (name, track_off, track_size) = directory_record(data, off, entry_size);
             if track_size == 0 {
                 continue;
             }
@@ -152,9 +111,64 @@ impl ImuseBundleContainer {
     }
 }
 
+fn directory_geometry(data: &[u8]) -> Result<(usize, usize, usize)> {
+    let is_lb23 = &data[0..4] == MAGIC_LB23;
+    let dir_offset = u32::from_be_bytes(data[4..8].try_into().unwrap()) as usize;
+    let num_files = u32::from_be_bytes(data[8..12].try_into().unwrap()) as usize;
+
+    let entry_size = if is_lb23 {
+        LB23_ENTRY_SIZE
+    } else {
+        LB83_ENTRY_SIZE
+    };
+    let dir_end = dir_offset
+        .checked_add(
+            num_files
+                .checked_mul(entry_size)
+                .ok_or_else(|| Error::invalid_format("iMUSE bundle directory overflow"))?,
+        )
+        .ok_or_else(|| Error::invalid_format("iMUSE bundle directory overflow"))?;
+    if dir_end > data.len() {
+        return Err(Error::invalid_format(format!(
+            "iMUSE bundle directory extends past end of file (dir_end={}, file_size={})",
+            dir_end,
+            data.len()
+        )));
+    }
+
+    Ok((dir_offset, num_files, entry_size))
+}
+
+fn directory_record(data: &[u8], off: usize, entry_size: usize) -> (String, usize, usize) {
+    if entry_size == LB23_ENTRY_SIZE {
+        let name = parse_cstr(&data[off..off + LB23_NAME_SIZE]);
+        let track_off = u32::from_be_bytes(data[off + 24..off + 28].try_into().unwrap()) as usize;
+        let track_size = u32::from_be_bytes(data[off + 28..off + 32].try_into().unwrap()) as usize;
+        (name, track_off, track_size)
+    } else {
+        let stem = parse_cstr(&data[off..off + 8]);
+        let ext = parse_cstr(&data[off + 8..off + 12]);
+        let name = if ext.is_empty() {
+            stem
+        } else {
+            format!("{stem}.{ext}")
+        };
+        let track_off = u32::from_be_bytes(data[off + 12..off + 16].try_into().unwrap()) as usize;
+        let track_size = u32::from_be_bytes(data[off + 16..off + 20].try_into().unwrap()) as usize;
+        (name, track_off, track_size)
+    }
+}
+
 fn parse_cstr(bytes: &[u8]) -> String {
     let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
     String::from_utf8_lossy(&bytes[..end]).to_string()
+}
+
+fn charge_table_entry(left: &mut usize) -> Result<()> {
+    *left = left
+        .checked_sub(COMP_BLOCK_ENTRY_SIZE)
+        .ok_or_else(|| Error::invalid_format("iMUSE COMP block tables exceed the bundle size"))?;
+    Ok(())
 }
 
 fn extract_track(
@@ -204,11 +218,7 @@ fn extract_track(
         })
     };
     for (b_off, b_size, b_codec) in blocks() {
-        *table_bytes_left = table_bytes_left
-            .checked_sub(COMP_BLOCK_ENTRY_SIZE)
-            .ok_or_else(|| {
-                Error::invalid_format("iMUSE COMP block tables exceed the bundle size")
-            })?;
+        charge_table_entry(table_bytes_left)?;
         if !is_supported_codec(b_codec) {
             return Ok(EntryData::Raw { offset: off, size });
         }

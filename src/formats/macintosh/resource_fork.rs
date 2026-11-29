@@ -6,6 +6,9 @@ use crate::limits::OutputBudget;
 use crate::sanitize_path_component;
 use crate::{Container, ContainerInfo, Entry};
 
+#[cfg(feature = "std")]
+pub(crate) mod edit;
+
 pub const RESOURCE_FORK_SUFFIX: &str = "/..namedfork/rsrc";
 
 const HEADER_SIZE: usize = 16;
@@ -106,7 +109,7 @@ fn validate_resource_fork(data: &[u8]) -> Option<()> {
                 }
             }
             let res_offset = be32(map, reference + 4) & 0x00FF_FFFF;
-            if res_offset + 4 > data_len {
+            if res_offset.checked_add(4).is_none_or(|end| end > data_len) {
                 return None;
             }
             let res_len = be32(data, data_offset + res_offset);

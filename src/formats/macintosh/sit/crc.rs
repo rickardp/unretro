@@ -46,13 +46,13 @@ static CRC32_TABLE: [u32; 256] = crc32_table();
 
 // Continues a CRC-16 from `crc` (0 to start); lets a header be summed in
 // pieces with its checksum field replaced by zeros.
-pub(super) fn crc16_update(crc: u16, data: &[u8]) -> u16 {
+pub(crate) fn crc16_update(crc: u16, data: &[u8]) -> u16 {
     data.iter().fold(crc, |reg, &byte| {
         (reg >> 8) ^ CRC16_TABLE[usize::from((reg as u8) ^ byte)]
     })
 }
 
-pub(super) fn crc16(data: &[u8]) -> u16 {
+pub(crate) fn crc16(data: &[u8]) -> u16 {
     crc16_update(0, data)
 }
 

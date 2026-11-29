@@ -50,6 +50,7 @@ Choose checks based on change scope:
 - Rust core changes: run relevant `cargo test` targets and `cargo clippy --all-targets --all-features`.
 - Formatting-sensitive changes: run `cargo fmt --all -- --check`.
 - Python binding changes: run `maturin develop --release` and `pytest tests/ -v` in `crates/unretro-python`.
+- Archive writer changes: follow "Archive editing" in `CONTRIBUTING.md`. Test staged reads, reopened output, rejected layouts and resource limits, and verify output with an independent tool where one exists.
 - Sample-data expectation changes: use `UNRETRO_SAMPLES` with `cargo test --test sample_data` and `scripts/update-expect.sh`.
 
 ## Documentation Sync Triggers
@@ -73,9 +74,15 @@ Add `docs/ARCHITECTURE.md` when behavior is architectural (module boundaries, tr
 
 ## Non-Goals for Agents
 
-- Do not introduce archive write/edit functionality unless explicitly requested.
+- Do not add writers or widen writable profiles unless explicitly requested.
 - Do not add format-specific top-level APIs that bypass core loader abstractions without explicit design approval.
 - Do not silently change feature gating or CI policy without updating docs and rationale.
+
+## Archive Writer Rules
+
+- Writers go through the shared edit transaction (`src/edit/`); no separate write or publication paths.
+- Preserve what the format stores or reject the edit; never drop or rewrite unsupported data silently.
+- A writer change includes its tests and the writable format matrix in `docs/USAGE.md`.
 
 ## Contribution Hygiene
 

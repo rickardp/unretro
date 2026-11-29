@@ -1,5 +1,8 @@
 //! Gzip compressed file support.
 
+#[cfg(feature = "std")]
+pub(crate) mod edit;
+
 use crate::compat::{String, Vec, format};
 use crate::error::{Error, Result};
 use crate::format::ContainerFormat;

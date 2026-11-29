@@ -6,7 +6,7 @@
 //! `rar4_archive` and `rar5_archive` put the minimal container around them
 //! that the document says its tools were shown (`rar4-container.md` 18.1 A1,
 //! `rar5-container.md` 15.1 C1).
-#![cfg(feature = "full")]
+#![cfg(all(feature = "dos", feature = "common", feature = "std"))]
 
 use std::io::Write;
 
@@ -462,6 +462,23 @@ const RAR5_G1: &[u8] = &[
     0x74, 0x78, 0x74, 0x61, 0x5e, 0x06, 0xad, 0x1b, 0x02, 0x02, 0x86, 0x00, 0x06, 0x9e, 0x00, 0xa4,
     0x83, 0x02, 0x95, 0x4f, 0x0d, 0x5e, 0x5a, 0xb6, 0x40, 0x41, 0xc0, 0x1b, 0x01, 0x05, 0x63, 0x2e,
     0x74, 0x78, 0x74, 0x40, 0x19, 0x03, 0x9b, 0xd8, 0x00, 0x1d, 0x77, 0x56, 0x51, 0x03, 0x05, 0x04,
+    0x00,
+];
+
+// Solid RAR5 G3 has a stored member between two dependent compressed members.
+const RAR5_G3: &[u8] = &[
+    0x52, 0x61, 0x72, 0x21, 0x1a, 0x07, 0x01, 0x00, 0xd8, 0x1b, 0x32, 0x51, 0x03, 0x01, 0x04, 0x04,
+    0xf9, 0x9c, 0xd6, 0x04, 0x1b, 0x02, 0x02, 0xa5, 0x00, 0x06, 0xae, 0x00, 0xa4, 0x83, 0x02, 0x95,
+    0x4f, 0x0d, 0x5e, 0x9c, 0x14, 0x5e, 0x06, 0x80, 0x1b, 0x01, 0x05, 0x61, 0x2e, 0x74, 0x78, 0x74,
+    0xc2, 0xba, 0x22, 0x35, 0x45, 0x1f, 0xb3, 0x3b, 0xd8, 0x53, 0x35, 0xfa, 0x10, 0xa0, 0x91, 0x43,
+    0x7f, 0xb0, 0xc0, 0x18, 0xbf, 0x4e, 0x9e, 0xda, 0x04, 0xdc, 0x03, 0x46, 0xc0, 0x6e, 0x2a, 0xb6,
+    0xab, 0x4f, 0x7f, 0x8c, 0x40, 0xc4, 0x8f, 0x9a, 0x63, 0x1c, 0x02, 0x02, 0x91, 0x00, 0x06, 0x91,
+    0x00, 0xa4, 0x83, 0x02, 0x95, 0x4f, 0x0d, 0x5e, 0x3c, 0x6b, 0xc1, 0x79, 0xc0, 0x00, 0x01, 0x06,
+    0x73, 0x74, 0x2e, 0x62, 0x69, 0x6e, 0x73, 0x74, 0x6f, 0x72, 0x65, 0x64, 0x20, 0x72, 0x61, 0x77,
+    0x20, 0x62, 0x79, 0x74, 0x65, 0x73, 0x0a, 0x78, 0x12, 0xc3, 0xdb, 0x1b, 0x02, 0x02, 0x92, 0x00,
+    0x06, 0xb4, 0x00, 0xa4, 0x83, 0x02, 0x95, 0x4f, 0x0d, 0x5e, 0x5a, 0xbb, 0x3a, 0x87, 0xc0, 0x1b,
+    0x01, 0x05, 0x62, 0x2e, 0x74, 0x78, 0x74, 0xc7, 0x92, 0x0f, 0x32, 0x3f, 0xd2, 0x27, 0xfb, 0xfd,
+    0xc7, 0xa4, 0x8c, 0x18, 0x95, 0x18, 0x97, 0x07, 0xda, 0x1d, 0x77, 0x56, 0x51, 0x03, 0x05, 0x04,
     0x00,
 ];
 
@@ -1188,4 +1205,468 @@ fn duplicate_continuation_names_keep_distinct_member_contents() {
         "{:?}",
         outcome.entries
     );
+}
+
+fn edit_vectors() -> Vec<(&'static str, Vec<u8>, &'static str)> {
+    vec![
+        ("RAR4 stored", RAR4_A1.to_vec(), "A.TXT"),
+        ("RAR5 stored", RAR5_C1.to_vec(), "a.txt"),
+        ("old RAR solid", OLD_SOLID_PAIR.to_vec(), "A.TXT"),
+        ("RAR 1.5 solid", RAR15_SOLID_PAIR.to_vec(), "A.TXT"),
+        (
+            "RAR 2.0",
+            rar4_archive(20, &[member("file", RAR20_V1, b"abcabc")]),
+            "file",
+        ),
+        (
+            "RAR 2.9 LZ",
+            rar4_archive(29, &[member("file", RAR29_V1, b"abcabc")]),
+            "file",
+        ),
+        (
+            "RAR 2.9 PPMd",
+            rar4_archive(29, &[member("file", PPMD_V1, b"abcabdxbeabe")]),
+            "file",
+        ),
+        (
+            "RAR5 non-solid",
+            rar5_archive(0, &[member("file", RAR5_V10_M1, b"01234567893456934")]),
+            "file",
+        ),
+        ("RAR5 solid", RAR5_G1.to_vec(), "a.txt"),
+        (
+            "RAR7 algorithm",
+            rar5_archive(
+                1,
+                &[member(
+                    "file",
+                    RAR7_V11,
+                    b"0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVW56789:;<!",
+                )],
+            ),
+            "file",
+        ),
+    ]
+}
+
+fn replace_and_verify(bytes: &[u8], member: &str, replacement: &[u8]) -> (Vec<u8>, Listing) {
+    let mut expected = read(bytes, "test.rar").entries;
+    expected
+        .iter_mut()
+        .find(|(name, _)| name == member)
+        .unwrap()
+        .1 = replacement.to_vec();
+    let mut edit = Loader::from_bytes(bytes.to_vec(), "test.rar")
+        .edit()
+        .unwrap_or_else(|e| panic!("open {member}, {} bytes: {e}", bytes.len()));
+    edit.replace(member, replacement).unwrap();
+    let output = edit.commit_bytes().unwrap();
+    let outcome = read(&output, "test.rar");
+    assert!(
+        outcome.diagnostics.is_empty(),
+        "{member}: {:?}",
+        outcome.diagnostics
+    );
+    assert_eq!(outcome.entries, expected, "{member}");
+    (output, expected)
+}
+
+#[test]
+fn replace_all_readable_rar_methods_preserves_members() {
+    for (label, data, member) in edit_vectors() {
+        let replacement = b"new archive-authoring payload\0\xff\x81\x82".repeat(17);
+        let (output, _) = replace_and_verify(&data, member, &replacement);
+        if matches!(label, "RAR 2.9 LZ" | "RAR 2.9 PPMd") {
+            // For a fresh RAR29 member, bit 7 of the first packed byte selects the block type.
+            let start = 20 + u16::from_le_bytes(output[25..27].try_into().unwrap()) as usize;
+            assert_eq!(output[start] & 0x80 != 0, label == "RAR 2.9 PPMd");
+        }
+    }
+}
+
+#[test]
+fn replacement_inside_a_solid_group_replays_original_predecessors_and_successors() {
+    for (archive, name) in [
+        (OLD_SOLID_PAIR, "B.TXT"),
+        (RAR15_SOLID_PAIR, "B.TXT"),
+        (RAR5_G1, "b.txt"),
+        (RAR5_G1, "e.txt"),
+        (RAR5_G4, "a.txt"),
+    ] {
+        replace_and_verify(archive, name, b"replacement");
+    }
+    let group = rar4_archive(
+        29,
+        &[
+            member("m1", RAR29_V5_M1, SOLID_1),
+            solid("m2", RAR29_V5_M2, SOLID_2),
+            solid("m3", &[0xd5], b""),
+            solid("m4", RAR29_V5_M4, SOLID_4),
+        ],
+    );
+    let (edited, _) = replace_and_verify(&group, "m2", b"replacement");
+    let mut at = 20;
+    for _ in 0..4 {
+        let header = &edited[at..];
+        let start = u16::from_le_bytes(header[5..7].try_into().unwrap()) as usize;
+        assert_eq!(header[start] & 0x80, 0, "retained LZ tables must stay LZ");
+        at += start + u32::from_le_bytes(header[7..11].try_into().unwrap()) as usize;
+    }
+}
+
+#[test]
+fn rar20_and_26_solid_replacements_keep_continuation_tables() {
+    // RAR20 specification section 11.4, two files sharing tables and history.
+    let first = &[
+        0x0c, 0xc0, 0x0c, 0, 0, 0, 0, 0, 0x0c, 0xce, 0xd6, 0x4e, 0xbf, 0xe8, 0x44, 0xa8, 0x14,
+        0x15, 0x20, 0x60, 0x35, 0x01, 0xa3, 0x80, 0x48, 0xd1, 0x60,
+    ];
+    for version in [20, 26] {
+        let archive = rar4_archive(
+            version,
+            &[
+                member("a", first, b"abcdefdef"),
+                solid("b", &[0x67, 0x4f, 0x50], b"defdefdefdeff"),
+            ],
+        );
+        for name in ["a", "b"] {
+            replace_and_verify(&archive, name, b"new payload");
+        }
+    }
+}
+
+#[test]
+fn rar7_dictionary_layout_can_select_the_rar5_algorithm() {
+    // Version 1, fraction 0, bit 20 set selects the RAR5.0 stream language.
+    let mut archive = rar5_archive(1, &[member("a", RAR5_V10_M1, b"01234567893456934")]);
+    let size = archive[20] as usize;
+    let mut header = archive[20..21 + size].to_vec();
+    let at = header
+        .windows(2)
+        .position(|pair| pair == [0x81, 0x03])
+        .unwrap();
+    header.splice(at..at + 2, [0x81, 0x83, 0x40]);
+    header[0] += 1;
+    let mut encoded = crc32(&header).to_le_bytes().to_vec();
+    encoded.extend_from_slice(&header);
+    archive.splice(16..21 + size, encoded);
+    let (output, _) = replace_and_verify(&archive, "a", b"replacement");
+    assert!(output.windows(3).any(|part| part == [0x81, 0x83, 0x40]));
+}
+
+#[test]
+fn nested_and_multiple_solid_edits_share_one_generation() {
+    // Extend G3 with a new independent group. Its packed records can be copied verbatim.
+    let fresh = rar5_archive(0, &[member("fresh", RAR5_V10_M1, b"01234567893456934")]);
+    let mut archive = RAR5_G3[..RAR5_G3.len() - 8].to_vec();
+    archive.extend_from_slice(&fresh[16..]);
+    let mut tx = Loader::from_bytes(archive, "files.rar").edit().unwrap();
+    tx.replace("a.txt", OLD_SOLID_PAIR).unwrap();
+    tx.replace("b.txt", b"changed tail").unwrap();
+    let prepared = tx.commit_bytes().unwrap();
+    assert!(prepared.ends_with(&fresh[16..]));
+    let mut edit = Loader::from_bytes(prepared, "files.rar").edit().unwrap();
+    edit.container("a.txt")
+        .unwrap()
+        .replace("A.TXT", b"changed inner")
+        .unwrap();
+    edit.replace("st.bin", b"new stored bytes").unwrap();
+    let output = edit.commit_bytes().unwrap();
+    assert!(output.ends_with(&fresh[16..]));
+    assert_clean(
+        &output,
+        "files.rar",
+        &[
+            ("a.txt/A.TXT", b"changed inner"),
+            ("a.txt/B.TXT", HELLO_B),
+            ("b.txt", b"changed tail"),
+            ("st.bin", b"new stored bytes"),
+            ("fresh", b"01234567893456934"),
+        ],
+    );
+}
+
+#[test]
+fn multiple_changes_keep_a_dependent_successor_after_both_edits() {
+    let mut tx = Loader::from_bytes(RAR5_G1.to_vec(), "files.rar")
+        .edit()
+        .unwrap();
+    tx.replace("a.txt", b"new first").unwrap();
+    tx.replace("e.txt", b"new third").unwrap();
+    assert_clean(
+        &tx.commit_bytes().unwrap(),
+        "files.rar",
+        &[
+            ("a.txt", b"new first"),
+            (
+                "b.txt",
+                b"gamma delta alpha beta gamma delta alpha beta gamma\n",
+            ),
+            ("e.txt", b"new third"),
+            ("c.txt", b"delta alpha beta gamma delta!\n"),
+        ],
+    );
+}
+
+#[test]
+fn output_limit_inside_rebuilt_solid_successor_preserves_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.rar");
+    std::fs::write(&path, RAR15_SOLID_PAIR).unwrap();
+    let replacement = b"replacement".repeat(12);
+    let (full, _) = replace_and_verify(RAR15_SOLID_PAIR, "A.TXT", &replacement);
+    let second_header = 20 + 37 + u32::from_le_bytes(full[27..31].try_into().unwrap()) as usize;
+    let mut edit = Loader::from_path(&path)
+        .edit_with_limits(unretro::EditLimits {
+            max_output_bytes: (second_header + 37 + 1) as u64,
+            ..Default::default()
+        })
+        .unwrap();
+    edit.replace("A.TXT", replacement).unwrap();
+    #[cfg(target_os = "linux")]
+    assert!(edit.commit().is_err());
+    #[cfg(not(target_os = "linux"))]
+    assert!(edit.commit_bytes().is_err());
+    assert_eq!(std::fs::read(path).unwrap(), RAR15_SOLID_PAIR);
+}
+
+#[test]
+fn solid_group_declared_output_is_checked_against_edit_limits() {
+    let result = Loader::from_bytes(OLD_SOLID_PAIR.to_vec(), "test.rar").edit_with_limits(
+        unretro::EditLimits {
+            max_retained_bytes: 22,
+            ..Default::default()
+        },
+    );
+    assert!(
+        matches!(result, Err(unretro::Error::Edit(e)) if e.kind == unretro::EditErrorKind::ResourceLimit)
+    );
+}
+
+#[test]
+#[ignore = "independent RAR compression audit requires UnRAR 7.23 or later (UNRETRO_UNRAR or PATH)"]
+fn audit_rar_methods() {
+    use std::{fs, process::Command};
+    let unrar = std::env::var_os("UNRETRO_UNRAR").unwrap_or_else(|| "unrar".into());
+    let run = |cmd: &mut Command| {
+        let out = cmd.output().unwrap_or_else(|e| panic!("{cmd:?}: {e}"));
+        assert!(
+            out.status.success(),
+            "{cmd:?}: {} {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let listing = |file: &std::path::Path| -> Vec<String> {
+        run(Command::new(&unrar).arg("lt").arg(file))
+            .lines()
+            .map(str::trim)
+            .filter(|s| {
+                s.starts_with("Details:")
+                    || s.starts_with("Compression:")
+                    || s.starts_with("Name:")
+                    || s.starts_with("Flags:")
+                    || s.starts_with("mtime:")
+                    || s.starts_with("Attributes:")
+                    || s.starts_with("Host OS:")
+            })
+            .map(str::to_string)
+            .collect()
+    };
+    for (label, data, member) in edit_vectors() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("test.rar");
+        fs::write(&file, &data).unwrap();
+        let methods = listing(&file);
+        assert!(
+            methods.iter().any(|line| line.starts_with("Compression:")),
+            "{label}"
+        );
+        let replacement = b"new archive-authoring payload\0\xff\x81\x82".repeat(17);
+        let (output, expected) = replace_and_verify(&data, member, &replacement);
+        fs::write(&file, output).unwrap();
+        assert_eq!(listing(&file), methods, "{label}");
+        run(Command::new(&unrar)
+            .args(["x", "-o+", "-idq"])
+            .arg(&file)
+            .current_dir(dir.path()));
+        for (name, contents) in expected {
+            assert_eq!(
+                fs::read(dir.path().join(&name)).unwrap(),
+                contents,
+                "{label}: {name}"
+            );
+        }
+        println!("{label}: preserved");
+    }
+}
+
+#[test]
+fn long_repeated_replacements_stay_within_the_native_reader_ratio_limit() {
+    let replacement = vec![0; 17 * 1024 * 1024];
+    let mut cases: Vec<_> = edit_vectors()
+        .into_iter()
+        .filter(|(label, _, _)| matches!(*label, "RAR 2.9 LZ" | "RAR5 solid" | "RAR7 algorithm"))
+        .collect();
+    cases.push((
+        "RAR 2.9 solid PPMd",
+        rar4_archive(
+            29,
+            &[
+                member("one.txt", PPMD_V2, PPMD_V2_OUT),
+                solid(
+                    "two.txt",
+                    PPMD_V6_M2,
+                    b"second ello hello world\nsecond ello hello world",
+                ),
+            ],
+        ),
+        "one.txt",
+    ));
+    for (label, archive, member) in cases {
+        let (output, expected) = replace_and_verify(&archive, member, &replacement);
+        if let Some(unrar) = std::env::var_os("UNRETRO_UNRAR") {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("repeated.rar");
+            std::fs::write(&file, &output).unwrap();
+            let independent = std::process::Command::new(unrar)
+                .args(["x", "-o+", "-idq"])
+                .arg(file)
+                .current_dir(dir.path())
+                .output()
+                .unwrap();
+            assert!(
+                independent.status.success(),
+                "{label}: {}",
+                String::from_utf8_lossy(&independent.stderr)
+            );
+            for (name, contents) in expected {
+                assert!(
+                    std::fs::read(dir.path().join(&name)).unwrap() == contents,
+                    "{label}: {name}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn small_rar5_dictionary_limits_match_distances() {
+    // Identical stretches lie farther apart than the 128 KiB dictionary.
+    let mut bits = 0x29ac_302au32;
+    let block: Vec<u8> = (0..140_000)
+        .map(|_| {
+            bits ^= bits << 13;
+            bits ^= bits >> 17;
+            bits ^= bits << 5;
+            bits as u8
+        })
+        .collect();
+    let replacement = block.repeat(2);
+    for (label, archive, name) in edit_vectors() {
+        if matches!(label, "RAR5 non-solid" | "RAR7 algorithm") {
+            replace_and_verify(&archive, name, &replacement);
+        }
+    }
+}
+
+#[test]
+fn shrinking_a_stored_member_preserves_independent_high_ratio_siblings() {
+    let original = rar4_archive(
+        29,
+        &[
+            member("a", PPMD_V2, PPMD_V2_OUT),
+            member("b", PPMD_V2, PPMD_V2_OUT),
+        ],
+    );
+    let zeros = vec![0; 9 * 1024 * 1024];
+    let mut edit = Loader::from_bytes(original, "groups.rar").edit().unwrap();
+    edit.replace("a", zeros.clone()).unwrap();
+    edit.replace("b", zeros.clone()).unwrap();
+    edit.add("stored", vec![0; 900]).unwrap();
+    let mut bytes = edit.commit_bytes().unwrap();
+
+    // Leave the first PPMd stream above 1000:1. The stored sibling makes
+    // the complete input large enough for both nine-MiB files to be read.
+    let head = 20;
+    let header = u16::from_le_bytes(bytes[head + 5..head + 7].try_into().unwrap()) as usize;
+    let size = u32::from_le_bytes(bytes[head + 7..head + 11].try_into().unwrap());
+    let end = head + header + size as usize;
+    assert!(bytes[end - 512..end].iter().all(|&b| b == 0));
+    bytes.drain(end - 512..end);
+    bytes[head + 7..head + 11].copy_from_slice(&(size - 512).to_le_bytes());
+    let crc = crc32(&bytes[head + 2..head + header]) as u16;
+    bytes[head..head + 2].copy_from_slice(&crc.to_le_bytes());
+    assert_clean(
+        &bytes,
+        "groups.rar",
+        &[("a", &zeros), ("b", &zeros), ("stored", &[0; 900])],
+    );
+    let (output, _) = replace_and_verify(&bytes, "stored", b"x");
+    assert!(output.len() * 1000 > 2 * zeros.len());
+    if let Some(unrar) = std::env::var_os("UNRETRO_UNRAR") {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("groups.rar");
+        std::fs::write(&path, &output).unwrap();
+        assert!(
+            std::process::Command::new(unrar)
+                .args(["t", "-inul"])
+                .arg(path)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+}
+
+#[test]
+fn deleting_a_solid_group_leader_or_middle_member_rebuilds_survivors() {
+    let group = rar4_archive(
+        29,
+        &[
+            member("m1", RAR29_V5_M1, SOLID_1),
+            solid("m2", RAR29_V5_M2, SOLID_2),
+            solid("m3", &[0xd5], b""),
+            solid("m4", RAR29_V5_M4, SOLID_4),
+        ],
+    );
+    for (archive, removed) in [
+        (OLD_SOLID_PAIR, "A.TXT"),
+        (RAR15_SOLID_PAIR, "A.TXT"),
+        (RAR5_G1, "a.txt"),
+        (RAR5_G1, "b.txt"),
+        (group.as_slice(), "m1"),
+        (&group, "m2"),
+    ] {
+        let mut expected = read(archive, "test.rar").entries;
+        let len = expected.len();
+        expected.retain(|(name, _)| name != removed);
+        assert_eq!(expected.len() + 1, len);
+        let mut tx = Loader::from_bytes(archive.to_vec(), "test.rar")
+            .edit()
+            .unwrap();
+        tx.delete(removed).unwrap();
+        tx.add("new", b"more").unwrap();
+        expected.push(("new".into(), b"more".to_vec()));
+        expected.sort();
+        let bytes = tx.commit_bytes().unwrap();
+        let output = read(&bytes, "test.rar");
+        assert!(
+            output.diagnostics.is_empty(),
+            "{removed}: {:?}",
+            output.diagnostics
+        );
+        assert_eq!(output.entries, expected, "{removed}");
+        if let Some(unrar) = std::env::var_os("UNRETRO_UNRAR") {
+            let archive = tempfile::NamedTempFile::new().unwrap();
+            std::fs::write(archive.path(), bytes).unwrap();
+            let check = std::process::Command::new(unrar)
+                .args(["t", "-inul"])
+                .arg(archive.path())
+                .status()
+                .unwrap();
+            assert!(check.success(), "{removed}: {check}");
+        }
+    }
 }

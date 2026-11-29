@@ -523,6 +523,7 @@ fn list(data: &[u8], strict: bool) -> Result<Listing> {
         let depth = chain.depth;
         let index = listing.entries.len();
         listing.entries.push(SitEntry {
+            record_offset: offset,
             name: decode_sit5(header.name),
             parent: chain.parent,
             is_folder: header.folder,

@@ -44,6 +44,8 @@ struct RawHeader<'a> {
     unix_time: Option<u32>,
     windows_time: Option<u64>,
     sizes64: Option<(u64, u64)>,
+    sizes_offset: Option<usize>,
+    editable_extensions: bool,
     // Header offset of the header CRC field and its value.
     header_crc: Option<(usize, u16)>,
     common_seen: bool,
@@ -70,6 +72,15 @@ impl<'a> RawHeader<'a> {
     // Too-short contents are ignored, not an error; a later occurrence of a
     // type replaces an earlier one (DECISION 10).
     fn extension(&mut self, kind: u8, contents: &'a [u8], offset: usize) -> Option<()> {
+        self.editable_extensions &=
+            matches!(kind, 0x00..=0x02 | 0x3f | 0x40 | 0x41 | 0x42 | 0x50..=0x54);
+        if kind == 0x40 {
+            self.editable_extensions &= u16_at(contents, 0).is_some_and(|attrs| attrs & 0x18 == 0);
+        }
+        if kind == 0x42 {
+            self.editable_extensions &= self.sizes_offset.is_none() && contents.len() == 16;
+            self.sizes_offset = Some(offset);
+        }
         match kind {
             0x00 => {
                 // Two common headers: invalid (DECISION 5).
@@ -240,6 +251,8 @@ fn parse_header<'a>(header: &'a [u8], cost: &mut u64) -> Option<RawHeader<'a>> {
         unix_time: None,
         windows_time: None,
         sizes64: None,
+        sizes_offset: None,
+        editable_extensions: true,
         header_crc: None,
         common_seen: false,
         walked: 0,
@@ -278,6 +291,29 @@ fn parse_header<'a>(header: &'a [u8], cost: &mut u64) -> Option<RawHeader<'a>> {
     .map(|piece| piece.len() as u64)
     .sum::<u64>();
     (path_len <= MAX_PATH as u64).then_some(raw)
+}
+
+#[cfg(feature = "std")]
+pub(crate) struct EditHeader {
+    pub entry: LzhEntry,
+    pub header_crc: Option<usize>,
+    pub sizes_offset: Option<usize>,
+    pub safe: bool,
+}
+
+#[cfg(feature = "std")]
+pub(crate) fn edit_header(bytes: &[u8], offset: usize) -> Option<EditHeader> {
+    let h = parse_header(bytes, &mut 0)?;
+    let safe = h.editable_extensions
+        && h.mode
+            .is_none_or(|mode| matches!(mode & 0o176000, 0 | 0o100000))
+        && (h.sizes_offset.is_none() || h.level >= 2);
+    Some(EditHeader {
+        entry: h.entry(offset)?,
+        header_crc: h.header_crc.map(|v| v.0),
+        sizes_offset: h.sizes_offset,
+        safe,
+    })
 }
 
 fn is_separator(byte: &u8) -> bool {

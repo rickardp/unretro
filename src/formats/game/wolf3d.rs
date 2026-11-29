@@ -1,3 +1,6 @@
+#[cfg(feature = "std")]
+pub(crate) mod edit;
+
 use crate::compat::{FastMap, String, Vec, format};
 use crate::error::{Error, Result};
 use crate::format::ContainerFormat;
@@ -124,6 +127,24 @@ impl ChunkType {
     }
 }
 
+fn page_name(i: usize, first_sprite: usize, first_sound: usize) -> String {
+    let chunk_type = if i < first_sprite {
+        ChunkType::Wall
+    } else if i < first_sound {
+        ChunkType::Sprite
+    } else {
+        ChunkType::Sound
+    };
+
+    // Generate chunk name based on type and local index (path pattern like SCUMM)
+    let local_idx = match chunk_type {
+        ChunkType::Wall => i,
+        ChunkType::Sprite => i - first_sprite,
+        ChunkType::Sound => i - first_sound,
+    };
+    format!("{}/{:04}", chunk_type.prefix(), local_idx)
+}
+
 struct Wolf3dEntry {
     name: String,
     offset: usize,
@@ -185,22 +206,7 @@ impl Wolf3dContainer {
                 continue; // Skip invalid chunks rather than failing
             }
 
-            // Determine chunk type based on index
-            let chunk_type = if i < first_sprite {
-                ChunkType::Wall
-            } else if i < first_sound {
-                ChunkType::Sprite
-            } else {
-                ChunkType::Sound
-            };
-
-            // Generate chunk name based on type and local index (path pattern like SCUMM)
-            let local_idx = match chunk_type {
-                ChunkType::Wall => i,
-                ChunkType::Sprite => i - first_sprite,
-                ChunkType::Sound => i - first_sound,
-            };
-            let name = format!("{}/{:04}", chunk_type.prefix(), local_idx);
+            let name = page_name(i, first_sprite, first_sound);
 
             entries.push(Wolf3dEntry {
                 name,

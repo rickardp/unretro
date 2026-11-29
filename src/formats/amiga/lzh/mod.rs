@@ -17,6 +17,9 @@ use crate::compat::{String, Vec, format};
 use crate::error::{Error, Result};
 use crate::limits::max_decompressed_size;
 
+#[cfg(feature = "std")]
+pub(crate) use {crc::update as crc_update, header::edit_header};
+
 use window::Window;
 
 // What the five-byte method identifier selects (container.md 3.3).

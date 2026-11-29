@@ -6,6 +6,9 @@
 //! `trackNN.pcm` holding headerless 16-bit little-endian stereo samples. See
 //! `docs/nrg/nrg.md`.
 
+#[cfg(feature = "std")]
+pub(crate) mod edit;
+
 use crate::compat::{String, Vec, format};
 use crate::error::{Error, Result};
 use crate::format::ContainerFormat;

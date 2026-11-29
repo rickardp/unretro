@@ -264,6 +264,7 @@ pub(super) fn parse(data: &[u8]) -> Result<Listing> {
             );
         }
         let mut entry = SitEntry {
+            record_offset: pos as u32,
             name: decode_classic(record.name),
             parent: folders.last().copied(),
             is_folder: record.kind == Kind::FolderStart,

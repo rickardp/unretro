@@ -236,6 +236,99 @@ impl Container for GptContainer {
 // Tests
 // =============================================================================
 
+#[cfg(feature = "std")]
+pub(crate) fn editor(
+    bytes: &[u8],
+    budget: &mut crate::edit::budget::Budget,
+) -> Result<crate::edit::fixed::FixedEditor> {
+    use crate::formats::common::crc32::crc32;
+    let invalid = || Error::invalid_format("invalid or inconsistent GPT metadata");
+    let u32at = |slice: &[u8], at: usize| u32::from_le_bytes(slice[at..at + 4].try_into().unwrap());
+    let u64at = |slice: &[u8], at: usize| u64::from_le_bytes(slice[at..at + 8].try_into().unwrap());
+    if bytes.len() % 512 != 0
+        || bytes.len() < 4 * 512
+        || bytes[446..510]
+            .chunks_exact(16)
+            .filter(|e| e[4] != 0)
+            .count()
+            != 1
+    {
+        return Err(invalid());
+    }
+    let sectors = bytes.len() / 512;
+    let mut table = None;
+    for (lba, other) in [(1, sectors - 1), (sectors - 1, 1)] {
+        let h = &bytes[lba * 512..][..512];
+        if &h[..8] != b"EFI PART"
+            || u32at(h, 8) != 0x10000
+            || u32at(h, 12) != 92
+            || u64at(h, 24) != lba as u64
+            || u64at(h, 32) != other as u64
+        {
+            return Err(invalid());
+        }
+        let mut header: [u8; 92] = h[..92].try_into().unwrap();
+        header[16..20].fill(0);
+        if crc32(&header) != u32at(h, 16) {
+            return Err(invalid());
+        }
+        let first = u64at(h, 40);
+        let last = u64at(h, 48);
+        let table_lba = u64at(h, 72);
+        let count = u32at(h, 80) as usize;
+        let size = u32at(h, 84) as usize;
+        if count == 0
+            || count > 128
+            || size != 128
+            || first > last
+            || last >= sectors as u64 - 1
+            || table_lba >= sectors as u64
+        {
+            return Err(invalid());
+        }
+        let end = table_lba + (count * size).div_ceil(512) as u64;
+        if (lba == 1 && (table_lba < 2 || end > first))
+            || (lba != 1 && (table_lba <= last || end > lba as u64))
+        {
+            return Err(invalid());
+        }
+        let offset = table_lba as usize * 512;
+        let entries = bytes
+            .get(offset..offset + count * size)
+            .ok_or_else(invalid)?;
+        if crc32(entries) != u32at(h, 88) {
+            return Err(invalid());
+        }
+        if lba == 1 {
+            table = Some((entries, first, last));
+        } else if table != Some((entries, first, last)) || h[56..72] != bytes[568..584] {
+            return Err(invalid());
+        }
+    }
+    let (entries, first, last) = table.ok_or_else(invalid)?;
+    let mut parts = Vec::new();
+    for (i, e) in entries.chunks_exact(128).enumerate() {
+        if e[..16] == EMPTY_GUID {
+            continue;
+        }
+        let start = u64at(e, 32);
+        let end = u64at(e, 40);
+        if start < first || end > last || start > end {
+            return Err(invalid());
+        }
+        if u64at(e, 48) & (1 << 60) != 0 {
+            return Err(Error::unsupported("read-only GPT partition"));
+        }
+        parts.push((start as usize * 512, (end as usize + 1) * 512, i));
+    }
+    parts.sort_unstable();
+    let mut editor = crate::edit::fixed::FixedEditor::new(0);
+    for (start, end, i) in parts {
+        editor.push(format!("p{i}.img"), start..end, budget)?;
+    }
+    Ok(editor)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

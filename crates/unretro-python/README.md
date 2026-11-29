@@ -2,7 +2,7 @@
 
 Python bindings for the `unretro` Rust library.
 
-The package provides forward-only traversal over retro container formats with a Pythonic API (`Loader`, `open`, `walk`, `listdir`) backed by the Rust implementation.
+The package provides forward-only traversal over retro container formats with a Pythonic API (`Loader`, `open`, `walk`, `listdir`) and transactional [editing of existing archives](#editing-archives), backed by the Rust implementation.
 
 Related docs:
 
@@ -28,6 +28,10 @@ The package exports:
 - `ArchiveIterator`
 - `WalkResult`
 - `WalkIterator`
+- `EditTransaction` (returned by `Loader.edit(limits=None)`)
+- `EditContainer`
+- `EditLimits`
+- `EditError`
 - `open(path, *, max_depth=32)`
 - `walk(path, *, max_depth=32, topdown=True)`
 - `listdir(path)`
@@ -245,3 +249,34 @@ Project metadata and test defaults are defined in `pyproject.toml`.
 - If `maturin develop` fails, confirm Rust toolchain and Python headers are available.
 - If imports fail after rebuilding, re-activate the virtual environment and reinstall with `maturin develop`.
 - If traversal returns unexpected scope, verify whether `path` is treated as a virtual path into nested containers.
+
+## Editing archives
+
+Open a transaction with `Loader.edit()`. Each `container()` call opens one nested archive. Each path is relative to its archive and can include directories. Root and nested views share the staged changes. For a TAR split across concatenated BZIP2 or XZ streams, open the TAR once with `container("name.tar")`. The transaction preserves the stream count when it rebuilds the wrapper.
+
+```python
+tx = unretro.Loader(path="release.zip").edit()
+assets = tx.container("data/assets.tar")
+readme = assets.read("docs/readme.txt")
+assets.replace("docs/readme.txt", readme + b"\nRelease 2\n")
+assets.delete("docs/draft.txt")
+tx.add("manifest.txt", b"release=2\n")
+updated_zip = tx.commit_bytes()
+```
+
+`Loader.edit()` raises `ValueError` for a filtered loader, including a virtual path into an archive such as `release.zip/assets.tar`. Open the root file and use `container()` instead. The `data` argument of `add` and `replace` must be `bytes`.
+
+`commit_bytes()` consumes the transaction and returns the entire updated archive. For a filesystem source on Linux, `commit()` publishes all staged edits atomically. A failure before publication leaves the transaction and its nested views available for retry. If the directory exchange succeeds but the subsequent sync fails, `commit()` raises `EditError` with kind `published_durability_unknown`. The new directory is visible and the transaction is consumed. Using a consumed transaction or one of its views raises `RuntimeError`. The available operations depend on the archive or filesystem format. [Writable profiles and limits](../../docs/USAGE.md#editing-archives)
+
+Supply `EditLimits` to set transaction-wide limits. Omitted fields use the Rust defaults. Each limit accepts a nonnegative integer, including zero. Failures reported by the Rust core as `Error::Edit` raise Python `EditError` with a stable snake-case `kind`, the `path` of the affected member or source, and a `containers` list ordered from the root to the innermost archive. `EditError` inherits from `RuntimeError`. The `kind` values are `already_exists`, `not_found`, `conflict`, `ambiguous`, `invalid_path`, `unsupported_member`, `unsupported_publication`, `unsupported_metadata`, `source_changed`, `resource_limit`, `invalid_archive`, `io` and `published_durability_unknown`. The `EditLimits` fields are `max_input_bytes`, `max_retained_bytes`, `max_members`, `max_name_bytes` and `max_output_bytes`. Other Rust errors keep their existing Python exception types. For example, a missing root path raises `OSError`, and opening an unsupported root format raises `ValueError`.
+
+```python
+limits = unretro.EditLimits(max_members=5_000, max_output_bytes=64 * 1024**2)
+try:
+    tx = unretro.Loader(path="release.zip").edit(limits=limits)
+    tx.container("assets.tar").delete("maps/old.bsp")
+    data = tx.commit_bytes()
+except unretro.EditError as error:
+    print(error.kind, error.path, error.containers)
+    raise
+```

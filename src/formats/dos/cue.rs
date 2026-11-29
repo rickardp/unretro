@@ -6,6 +6,9 @@
 
 use core::sync::atomic::{AtomicUsize, Ordering};
 
+#[cfg(feature = "std")]
+pub(crate) mod edit;
+
 use crate::compat::{Cow, FastMap, String, ToString, Vec, format};
 use crate::error::{Error, Result};
 use crate::format::ContainerFormat;
@@ -49,6 +52,10 @@ const fn is_blank(c: char) -> bool {
 
 // The sheet as text, cut at the DOS end-of-file mark.
 fn decode(data: &[u8]) -> Option<String> {
+    decode_text(data, true)
+}
+
+fn decode_text(data: &[u8], allow_dos_eof: bool) -> Option<String> {
     if data.is_empty() || data.len() > MAX_SHEET_SIZE {
         return None;
     }
@@ -73,6 +80,9 @@ fn decode(data: &[u8]) -> Option<String> {
         data.iter().map(|&byte| char::from(byte)).collect()
     };
     if let Some(end) = text.find('\u{1A}') {
+        if !allow_dos_eof {
+            return None;
+        }
         text.truncate(end);
     }
     (!text.contains('\0')).then_some(text)

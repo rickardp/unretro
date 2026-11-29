@@ -28,7 +28,7 @@ static TABLE: [u16; 256] = table();
 
 // Continues from `crc` (0 to start), so a header can be summed in pieces
 // with its own CRC field taken as zeros.
-pub(super) fn update(crc: u16, data: &[u8]) -> u16 {
+pub(crate) fn update(crc: u16, data: &[u8]) -> u16 {
     data.iter().fold(crc, |reg, &byte| {
         (reg >> 8) ^ TABLE[usize::from((reg as u8) ^ byte)]
     })

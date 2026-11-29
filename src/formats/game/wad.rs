@@ -1,3 +1,6 @@
+#[cfg(feature = "std")]
+pub(crate) mod edit;
+
 use crate::compat::{FastMap, String, ToString, Vec, format};
 use crate::error::{Error, Result};
 use crate::format::ContainerFormat;
@@ -37,67 +40,7 @@ impl WadContainer {
             return Err(Error::MaxDepthExceeded);
         }
 
-        if !is_wad_file(data) {
-            return Err(Error::invalid_format("Not a valid WAD file"));
-        }
-
-        // Parse header
-        let num_lumps = u32::from_le_bytes(data[4..8].try_into().unwrap()) as usize;
-        let dir_offset = u32::from_le_bytes(data[8..12].try_into().unwrap()) as usize;
-
-        // Validate directory fits in file
-        let dir_end = dir_offset
-            .checked_add(
-                num_lumps
-                    .checked_mul(WAD_DIR_ENTRY_SIZE)
-                    .ok_or_else(|| Error::invalid_format("WAD directory size overflow"))?,
-            )
-            .ok_or_else(|| Error::invalid_format("WAD directory offset overflow"))?;
-
-        if dir_end > data.len() {
-            return Err(Error::invalid_format(format!(
-                "WAD directory extends past end of file (dir_end={}, file_size={})",
-                dir_end,
-                data.len()
-            )));
-        }
-
-        // Parse directory entries
-        let mut entries = Vec::with_capacity(num_lumps);
-        for i in 0..num_lumps {
-            let entry_offset = dir_offset + i * WAD_DIR_ENTRY_SIZE;
-
-            let lump_offset =
-                u32::from_le_bytes(data[entry_offset..entry_offset + 4].try_into().unwrap())
-                    as usize;
-
-            let lump_size =
-                u32::from_le_bytes(data[entry_offset + 4..entry_offset + 8].try_into().unwrap())
-                    as usize;
-
-            // Parse name (8 bytes, null-terminated/padded)
-            let name_bytes = &data[entry_offset + 8..entry_offset + 16];
-            let name = parse_wad_name(name_bytes);
-
-            // Validate lump data fits in file (if non-zero size)
-            if lump_size > 0 {
-                let lump_end = lump_offset.checked_add(lump_size).ok_or_else(|| {
-                    Error::invalid_format(format!("Lump '{}' offset overflow", name))
-                })?;
-                if lump_end > data.len() {
-                    return Err(Error::invalid_format(format!(
-                        "Lump '{}' extends past end of file",
-                        name
-                    )));
-                }
-            }
-
-            entries.push(WadEntry {
-                name,
-                offset: lump_offset,
-                size: lump_size,
-            });
-        }
+        let (_, entries) = parse_directory(data, |_| Ok(()))?;
 
         // Build case-insensitive lookup index
         let name_index =
@@ -110,6 +53,75 @@ impl WadContainer {
             name_index,
         })
     }
+}
+
+fn parse_directory(
+    data: &[u8],
+    mut charge: impl FnMut(&str) -> Result<()>,
+) -> Result<(usize, Vec<WadEntry>)> {
+    if !is_wad_file(data) {
+        return Err(Error::invalid_format("Not a valid WAD file"));
+    }
+
+    // Parse header
+    let num_lumps = u32::from_le_bytes(data[4..8].try_into().unwrap()) as usize;
+    let dir_offset = u32::from_le_bytes(data[8..12].try_into().unwrap()) as usize;
+
+    // Validate directory fits in file
+    let dir_end = dir_offset
+        .checked_add(
+            num_lumps
+                .checked_mul(WAD_DIR_ENTRY_SIZE)
+                .ok_or_else(|| Error::invalid_format("WAD directory size overflow"))?,
+        )
+        .ok_or_else(|| Error::invalid_format("WAD directory offset overflow"))?;
+
+    if dir_end > data.len() {
+        return Err(Error::invalid_format(format!(
+            "WAD directory extends past end of file (dir_end={}, file_size={})",
+            dir_end,
+            data.len()
+        )));
+    }
+
+    // Parse directory entries
+    let mut entries = Vec::with_capacity(num_lumps);
+    for i in 0..num_lumps {
+        let entry_offset = dir_offset + i * WAD_DIR_ENTRY_SIZE;
+
+        let lump_offset =
+            u32::from_le_bytes(data[entry_offset..entry_offset + 4].try_into().unwrap()) as usize;
+
+        let lump_size =
+            u32::from_le_bytes(data[entry_offset + 4..entry_offset + 8].try_into().unwrap())
+                as usize;
+
+        // Parse name (8 bytes, null-terminated/padded)
+        let name_bytes = &data[entry_offset + 8..entry_offset + 16];
+        let name = parse_wad_name(name_bytes);
+
+        // Validate lump data fits in file (if non-zero size)
+        if lump_size > 0 {
+            let lump_end = lump_offset
+                .checked_add(lump_size)
+                .ok_or_else(|| Error::invalid_format(format!("Lump '{}' offset overflow", name)))?;
+            if lump_end > data.len() {
+                return Err(Error::invalid_format(format!(
+                    "Lump '{}' extends past end of file",
+                    name
+                )));
+            }
+        }
+
+        charge(&name)?;
+        entries.push(WadEntry {
+            name,
+            offset: lump_offset,
+            size: lump_size,
+        });
+    }
+
+    Ok((dir_offset, entries))
 }
 
 fn parse_wad_name(bytes: &[u8]) -> String {
@@ -153,7 +165,11 @@ impl Container for WadContainer {
         let lower = path.to_lowercase();
         self.name_index.get(&lower).map(|&idx| {
             let entry = &self.entries[idx];
-            &self.data[entry.offset..entry.offset + entry.size]
+            if entry.size == 0 {
+                &[]
+            } else {
+                &self.data[entry.offset..entry.offset + entry.size]
+            }
         })
     }
 }

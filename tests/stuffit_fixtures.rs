@@ -331,3 +331,46 @@ fn oracle_archives_match_manifest() {
         checked.archives, checked.files, checked.rsrc_forks
     );
 }
+
+#[cfg(all(feature = "std", feature = "full"))]
+#[cfg(all(feature = "std", feature = "full"))]
+#[test]
+#[ignore = "independent raw Deflate verification requires Python zlib"]
+fn audit_classic_method_14() {
+    use std::io::Write;
+    let data = b"raw deflate method 14 fixture".repeat(32);
+    let mut out = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+    out.write_all(&data).unwrap();
+    let packed = out.finish().unwrap();
+    let mut archive = classic_archive(b"test", &[], &data);
+    archive.truncate(134);
+    archive.extend_from_slice(&packed);
+    let size = archive.len() as u32;
+    archive[6..10].copy_from_slice(&size.to_be_bytes());
+    let header = &mut archive[22..134];
+    header[1] = 14;
+    header[96..100].copy_from_slice(&(packed.len() as u32).to_be_bytes());
+    let checksum = crc16(&header[..110]);
+    header[110..112].copy_from_slice(&checksum.to_be_bytes());
+    let replacement = b"replacement raw Deflate fork".repeat(67);
+    let mut tx = unretro::Loader::from_bytes(archive, "test.sit")
+        .edit()
+        .unwrap();
+    tx.replace("test", &replacement[..]).unwrap();
+    let changed = tx.commit_bytes().unwrap();
+    assert_eq!(changed[23], 14);
+    assert_eq!(
+        crc16(&changed[22..132]),
+        u16::from_be_bytes(changed[132..134].try_into().unwrap())
+    );
+    assert_eq!(
+        changed[134..].len(),
+        u32::from_be_bytes(changed[118..122].try_into().unwrap()) as usize
+    );
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), &changed).unwrap();
+    // Independent zlib oracle for this synthetic method-14 dialect.
+    let output=std::process::Command::new("python3").args(["-c","import zlib,sys;sys.stdout.buffer.write(zlib.decompress(open(sys.argv[1],'rb').read()[134:],-15))"]).arg(file.path()).output().unwrap();
+    assert!(output.status.success());
+    assert_eq!(output.stdout, replacement);
+}

@@ -987,3 +987,118 @@ class TestModule:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+def test_nested_archive_transaction(simple_zip_bytes):
+    outer = io.BytesIO()
+    with zipfile.ZipFile(outer, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("middle.zip.gz", gzip.compress(simple_zip_bytes))
+        zf.writestr("root.txt", b"root")
+
+    tx = unretro.Loader(data=outer.getvalue(), name="outer.zip").edit()
+    assert isinstance(tx, unretro.EditTransaction)
+    inner = tx.container("middle.zip.gz").container("middle.zip")
+    assert isinstance(inner, unretro.EditContainer)
+    assert inner.read("folder/nested.txt") == b"Nested file content"
+    inner.delete("hello.txt")
+    inner.replace("folder/nested.txt", b"changed")
+    inner.add("folder/added.txt", b"added")
+    tx.replace("root.txt", b"updated")
+    assert tx.container("middle.zip.gz").container("middle.zip").read("folder/added.txt") == b"added"
+    assert tx.read("root.txt") == b"updated"
+
+    result = tx.commit_bytes()
+    with zipfile.ZipFile(io.BytesIO(result)) as zf:
+        assert zf.read("root.txt") == b"updated"
+        with zipfile.ZipFile(io.BytesIO(gzip.decompress(zf.read("middle.zip.gz")))) as child:
+            assert set(child.namelist()) == {"data.bin", "folder/nested.txt", "folder/added.txt"}
+            assert child.read("data.bin") == bytes(range(256))
+            assert child.read("folder/nested.txt") == b"changed"
+            assert child.read("folder/added.txt") == b"added"
+
+    with pytest.raises(RuntimeError, match="consumed"):
+        inner.read("data.bin")
+    with pytest.raises(RuntimeError, match="consumed"):
+        tx.commit_bytes()
+
+
+def test_failed_publication_retains_staged_python_edits(simple_zip_bytes):
+    tx = unretro.Loader(data=simple_zip_bytes, name="a.zip").edit()
+    tx.replace("data.bin", b"edited")
+    with pytest.raises(RuntimeError):
+        tx.commit()
+    with zipfile.ZipFile(io.BytesIO(tx.commit_bytes())) as zf:
+        assert zf.read("data.bin") == b"edited"
+
+
+def test_byte_commit_keeps_path_source_intact(tmp_path, simple_zip_bytes):
+    path = tmp_path / "archive.zip"
+    path.write_bytes(simple_zip_bytes)
+    tx = unretro.Loader(path=str(path)).edit()
+    tx.replace("hello.txt", b"path replacement")
+    with zipfile.ZipFile(io.BytesIO(tx.commit_bytes())) as zf:
+        assert zf.read("hello.txt") == b"path replacement"
+    assert path.read_bytes() == simple_zip_bytes
+
+
+def test_edit_limits_all_fields(simple_zip_bytes):
+    fields = ("max_input_bytes", "max_retained_bytes", "max_members",
+              "max_name_bytes", "max_output_bytes")
+    defaults = unretro.EditLimits()
+    limits = unretro.EditLimits(**{field: 0 for field in fields})
+    for field in fields:
+        assert getattr(defaults, field) > 0
+        assert getattr(limits, field) == 0
+        for invalid in (-1, 1 << 65):
+            with pytest.raises(OverflowError):
+                unretro.EditLimits(**{field: invalid})
+    loader = unretro.Loader(data=simple_zip_bytes, name="outer.zip")
+    with pytest.raises(unretro.EditError) as caught:
+        loader.edit(limits)
+    assert isinstance(caught.value, RuntimeError)
+    assert caught.value.kind == "resource_limit"
+    assert caught.value.path == "outer.zip"
+    assert caught.value.containers == []
+    assert loader.edit().commit_bytes() == simple_zip_bytes
+
+
+def test_edit_error_nested_chain_and_limits(simple_zip_bytes):
+    source = gzip.compress(simple_zip_bytes)
+    loader = unretro.Loader(data=source, name="outer.zip.gz")
+    tx = loader.edit(limits=unretro.EditLimits(max_input_bytes=len(source)))
+    inner = tx.container("outer.zip")
+    with pytest.raises(unretro.EditError) as caught:
+        inner.read("missing.txt")
+    assert caught.value.kind == "not_found"
+    assert caught.value.path == "missing.txt"
+    assert caught.value.containers == ["outer.zip.gz", "outer.zip"]
+
+    tx = loader.edit(unretro.EditLimits(max_members=1))
+    with pytest.raises(unretro.EditError) as caught:
+        tx.container("outer.zip")
+    assert caught.value.kind == "resource_limit"
+    assert caught.value.path == "outer.zip"
+    assert caught.value.containers == ["outer.zip.gz"]
+
+
+def test_edit_only_prepublication_failures_allow_retry(simple_zip_bytes):
+    loader = unretro.Loader(data=gzip.compress(simple_zip_bytes), name="outer.zip.gz")
+    tx = loader.edit(unretro.EditLimits(max_output_bytes=0))
+    inner = tx.container("outer.zip")
+    inner.replace("hello.txt", b"changed")
+    with pytest.raises(unretro.EditError) as caught:
+        tx.commit()
+    assert caught.value.kind == "unsupported_publication"
+    assert inner.read("hello.txt") == b"changed"
+    with pytest.raises(unretro.EditError) as caught:
+        tx.commit_bytes()
+    assert caught.value.kind == "resource_limit"
+    with pytest.raises(RuntimeError, match="consumed"):
+        inner.read("hello.txt")
+
+
+def test_edit_unwrapped_root_errors_keep_their_exception_types(tmp_path):
+    with pytest.raises(OSError):
+        unretro.Loader(path=str(tmp_path / "missing.zip")).edit()
+    with pytest.raises(ValueError):
+        unretro.Loader(data=b"plain text", name="notes.txt").edit()

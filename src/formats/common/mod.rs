@@ -27,8 +27,19 @@ pub mod directory;
 pub mod gzip;
 #[cfg(any(feature = "common", feature = "macintosh"))]
 pub(crate) mod inflate;
+#[cfg(all(
+    feature = "std",
+    any(
+        feature = "amiga",
+        feature = "dos",
+        all(feature = "macintosh", feature = "lisa")
+    )
+))]
+pub(crate) mod lzh_encode;
 #[cfg(any(feature = "common", feature = "xz", feature = "macintosh"))]
 pub(crate) mod lzma;
+#[cfg(all(feature = "std", any(feature = "common", feature = "macintosh")))]
+pub(crate) mod lzw_encode;
 #[cfg(feature = "common")]
 pub mod tar;
 #[cfg(feature = "xz")]
@@ -39,3 +50,49 @@ pub(crate) mod xz_decode;
 pub mod zip;
 #[cfg(any(feature = "common", feature = "macintosh"))]
 pub(crate) mod zlib;
+
+#[cfg(all(feature = "std", any(feature = "common", feature = "xz")))]
+fn wrapper_decode_error(error: crate::Error) -> crate::Error {
+    if error
+        .message()
+        .is_some_and(|message| message.ends_with("output exceeds the size limit"))
+    {
+        crate::edit::budget::limit_error("decoded wrapper payload")
+    } else {
+        error
+    }
+}
+
+#[cfg(all(
+    feature = "std",
+    any(feature = "common", feature = "xz", feature = "macintosh")
+))]
+struct CountingWriter<'a> {
+    out: &'a mut dyn std::io::Write,
+    bytes: u64,
+}
+
+#[cfg(all(
+    feature = "std",
+    any(feature = "common", feature = "xz", feature = "macintosh")
+))]
+impl<'a> CountingWriter<'a> {
+    fn new(out: &'a mut dyn std::io::Write) -> Self {
+        Self { out, bytes: 0 }
+    }
+}
+
+#[cfg(all(
+    feature = "std",
+    any(feature = "common", feature = "xz", feature = "macintosh")
+))]
+impl std::io::Write for CountingWriter<'_> {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        let n = self.out.write(data)?;
+        self.bytes += n as u64;
+        Ok(n)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.out.flush()
+    }
+}

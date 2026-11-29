@@ -1,3 +1,6 @@
+#[cfg(feature = "std")]
+pub(crate) mod edit;
+
 use crate::compat::{FastMap, String, Vec, format};
 use crate::error::{Error, Result};
 use crate::format::ContainerFormat;
@@ -26,6 +29,7 @@ const ZIP64_LOCATOR_LEN: usize = 20;
 const FLAG_ENCRYPTED: u16 = 1 << 0;
 const FLAG_LZMA_EOS: u16 = 1 << 1;
 const FLAG_STRONG_ENCRYPTION: u16 = 1 << 6;
+const ENCRYPTION_FLAGS: u16 = FLAG_ENCRYPTED | FLAG_STRONG_ENCRYPTION | FLAG_MASKED_HEADERS;
 const FLAG_UTF8: u16 = 1 << 11;
 const FLAG_MASKED_HEADERS: u16 = 1 << 13;
 
@@ -540,7 +544,7 @@ fn extract(
             format_args!("starts on disk {} of a multi-disk archive", entry.disk),
         ));
     }
-    if entry.flags & (FLAG_ENCRYPTED | FLAG_STRONG_ENCRYPTION | FLAG_MASKED_HEADERS) != 0 {
+    if entry.flags & ENCRYPTION_FLAGS != 0 {
         return Err(entry_error(
             name,
             format_args!("encrypted entries are not supported (method {method})"),
@@ -659,6 +663,23 @@ fn compression_name(method: u16) -> Option<&'static str> {
     }
 }
 
+fn entry_name(entry: &CentralEntry<'_>) -> String {
+    entry_name_with_extra(entry, entry.extra)
+}
+
+fn entry_name_with_extra(entry: &CentralEntry<'_>, extra: &[u8]) -> String {
+    normalize_zip_name(decode_name(entry.raw_name, entry.flags, extra), entry.host)
+}
+
+fn normalize_zip_name(mut name: String, host: u8) -> String {
+    // APPNOTE 4.4.17.1 requires forward slashes; where the host cannot
+    // have a backslash in a file name it was meant as a separator.
+    if matches!(host, HOST_FAT | HOST_HPFS | HOST_NTFS | HOST_VFAT) && name.contains('\\') {
+        name = name.replace('\\', "/");
+    }
+    name
+}
+
 impl ZipContainer {
     pub fn from_bytes(data: &[u8], prefix: String, _depth: u32) -> Result<Self> {
         Self::read(data, prefix, crate::MAX_DECOMPRESSED_SIZE)
@@ -683,14 +704,7 @@ impl ZipContainer {
             remaining = remaining.get(entry.len..).unwrap_or(&[]);
             parsed += 1;
 
-            let mut name = decode_name(entry.raw_name, entry.flags, entry.extra);
-            // APPNOTE 4.4.17.1 requires forward slashes; where the host cannot
-            // have a backslash in a file name it was meant as a separator.
-            if matches!(entry.host, HOST_FAT | HOST_HPFS | HOST_NTFS | HOST_VFAT)
-                && name.contains('\\')
-            {
-                name = name.replace('\\', "/");
-            }
+            let name = entry_name(&entry);
             if name.ends_with('/') {
                 continue;
             }
@@ -1093,6 +1107,145 @@ mod tests {
 
     fn archive(entries: &[TestEntry]) -> Vec<u8> {
         build(entries, &Layout::default())
+    }
+
+    #[cfg(feature = "std")]
+    mod editing {
+        use super::*;
+        use crate::edit::ArchiveEditor;
+        use std::collections::BTreeMap;
+        use std::io::Read;
+
+        #[test]
+        fn replacements_preserve_raw_siblings_and_metadata() {
+            let mut replace = TestEntry::deflated("first");
+            replace.descriptor = true;
+            replace.extra = vec![0x55, 0x54, 5, 0, 1, 2, 0, 0, 0];
+            let original = build(
+                &[replace, TestEntry::deflated("keep")],
+                &Layout {
+                    comment: b"archive comment".to_vec(),
+                    ..Default::default()
+                },
+            );
+            let offset = le32(&original, central_headers(&original)[1] + 42).unwrap() as usize;
+            let raw = &original[offset..central_headers(&original)[0]];
+            let editor = edit::ZipEditor::open(&original).unwrap();
+            let mut result = Vec::new();
+            editor
+                .write(
+                    &original,
+                    &BTreeMap::from([(0, crate::edit::Payload::Slice(b"new"))]),
+                    &[("é.txt".into(), Vec::new())],
+                    &Default::default(),
+                    &mut result,
+                )
+                .unwrap();
+
+            let headers = central_headers(&result);
+            let relocated = le32(&result, headers[1] + 42).unwrap() as usize;
+            assert_eq!(&result[relocated..relocated + raw.len()], raw);
+            let first = parse_central_entry(&result[headers[0]..]).unwrap();
+            assert_eq!(first.extra, &[0x55, 0x54, 5, 0, 1, 2, 0, 0, 0]);
+            let mut independent = zip::ZipArchive::new(Cursor::new(&result)).unwrap();
+            assert_eq!(independent.comment(), b"archive comment");
+            assert_eq!(independent.len(), 3);
+            for (name, expected) in [("first", b"new".as_slice()), ("keep", TEXT), ("é.txt", &[])]
+            {
+                let mut file = independent.by_name(name).unwrap();
+                if name != "é.txt" {
+                    assert_eq!(file.comment(), "comment");
+                }
+                let mut contents = Vec::new();
+                file.read_to_end(&mut contents).unwrap();
+                assert_eq!(contents, expected);
+            }
+        }
+
+        #[test]
+        fn differing_unicode_and_legacy_names_are_opaque() {
+            let mut item = TestEntry::stored("original", b"1");
+            item.extra = unicode_path_extra("alternate", crc32(&item.name));
+            let bytes = archive(&[item]);
+            let mut tx = crate::Loader::from_bytes(bytes, "root.zip").edit().unwrap();
+            for path in ["original", "alternate"] {
+                assert!(tx.replace(path, b"2").is_err());
+                assert!(tx.add(path, b"2").is_err());
+            }
+            tx.add("sibling", []).unwrap();
+            let output = tx.commit_bytes().unwrap();
+            assert!(edit::ZipEditor::open(&output).is_ok());
+        }
+
+        #[test]
+        fn repeated_unicode_path_fields_are_rejected() {
+            let mut item = TestEntry::stored("original", b"1");
+            let crc = crc32(&item.name);
+            item.extra = unicode_path_extra("first", crc);
+            item.extra.extend(unicode_path_extra("second", crc));
+            assert!(
+                crate::Loader::from_bytes(archive(&[item]), "root.zip")
+                    .edit()
+                    .is_err()
+            );
+        }
+
+        #[test]
+        fn unflagged_utf8_reserves_both_zip_spellings() {
+            let mut item = TestEntry::stored("café", b"old");
+            item.flags = 0;
+            let legacy = decode_cp437(&item.name);
+            let mut tx = crate::Loader::from_bytes(archive(&[item]), "root.zip")
+                .edit()
+                .unwrap();
+            for name in ["café", &legacy] {
+                assert!(tx.add(name, b"new").is_err());
+                assert!(tx.replace(name, b"new").is_err());
+            }
+            tx.add("unique", []).unwrap();
+        }
+
+        #[test]
+        fn embedded_nul_prevents_zip_edit_admission() {
+            let bytes = archive(&[TestEntry::stored("name\0suffix", b"old")]);
+            assert!(crate::Loader::from_bytes(bytes, "root.zip").edit().is_err());
+        }
+
+        #[test]
+        fn opaque_records_survive_and_structural_extensions_are_rejected() {
+            let mut opaque = TestEntry::stored("opaque", b"opaque bytes");
+            opaque.extra = vec![0x34, 0x12, 1, 0, 0xee];
+            let input = archive(&[opaque, TestEntry::stored("folder/", b"")]);
+            let editor = edit::ZipEditor::open(&input).unwrap();
+            assert_eq!(
+                editor.members().map(|m| m.path).collect::<Vec<_>>(),
+                ["opaque", "folder/"]
+            );
+            assert!(editor.can_replace(0).is_err());
+            assert!(editor.can_replace(1).is_err());
+            let mut output = Vec::new();
+            editor
+                .write(
+                    &input,
+                    &BTreeMap::new(),
+                    &[],
+                    &Default::default(),
+                    &mut output,
+                )
+                .unwrap();
+            assert_eq!(output, input);
+            let mut trailing = input.clone();
+            trailing.extend_from_slice(b"extension");
+            assert!(edit::ZipEditor::open(&trailing).is_err());
+            let zip64 = build(
+                &[TestEntry::stored("x", b"")],
+                &Layout {
+                    zip64_end: true,
+                    ..Default::default()
+                },
+            );
+            assert!(edit::ZipEditor::open(&zip64).is_err());
+        }
     }
 
     #[test]
@@ -1522,6 +1675,22 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "std")]
+    #[test]
+    fn transaction_read_rejects_encrypted_stored_members() {
+        let mut item = TestEntry::stored("secret", b"payload");
+        item.flags = FLAG_ENCRYPTED;
+        let tx = crate::Loader::from_bytes(archive(&[item]), "root.zip")
+            .edit()
+            .unwrap();
+        assert!(
+            tx.read("secret")
+                .unwrap_err()
+                .to_string()
+                .contains("encrypted")
+        );
+    }
+
     #[test]
     fn rejects_multi_disk_archives() {
         let good = archive(&[TestEntry::stored("one.bin", b"one")]);
@@ -1899,6 +2068,32 @@ mod tests {
             assert_eq!(container.get_file("l.txt"), Some(TEXT));
         }
 
+        #[cfg(feature = "std")]
+        #[test]
+        fn replacements_preserve_lzma_properties_and_end_marker_convention() {
+            for source in [ZIP_PYTHON_LZMA, ZIP_7Z_LZMA_EOS, ZIP_7Z_LZMA] {
+                let mut tx = crate::Loader::from_bytes(source.to_vec(), "archive.zip")
+                    .edit()
+                    .unwrap();
+                tx.replace("l.txt", b"new zip payload").unwrap();
+                let output = tx.commit_bytes().unwrap();
+                let header = central_headers(&output)[0];
+                let original = le16(source, 6).unwrap() & FLAG_LZMA_EOS;
+                assert_eq!(le16(&output, 6).unwrap() & FLAG_LZMA_EOS, original);
+                assert_eq!(le16(&output, header + 8).unwrap() & FLAG_LZMA_EOS, original);
+                let start = |s: &[u8]| {
+                    LOCAL_HEADER_LEN
+                        + usize::from(le16(s, 26).unwrap())
+                        + usize::from(le16(s, 28).unwrap())
+                };
+                assert_eq!(output[start(&output)..][..9], source[start(source)..][..9]);
+                assert_eq!(
+                    open(&output).get_file("l.txt"),
+                    Some(&b"new zip payload"[..])
+                );
+            }
+        }
+
         #[test]
         fn lzma_with_eos_flag_needs_the_marker() {
             let header = central_headers(ZIP_7Z_LZMA)[0];
@@ -1985,6 +2180,42 @@ mod tests {
                     assert!(open_err(&archive(&[entry])).contains("t.bin"), "cut {cut}");
                 }
             }
+        }
+
+        #[cfg(feature = "std")]
+        #[test]
+        fn edits_concatenated_xz_and_preserves_opaque_siblings() {
+            let packed = [TEXT_XZ, &[0; 4], TEXT_XZ].concat();
+            let source = archive(&[
+                TestEntry::compressed("song", METHOD_XZ, &packed, &TEXT.repeat(2)),
+                TestEntry::compressed("opaque", METHOD_XZ, b"unknown", b"?"),
+            ]);
+            let open = |bytes| crate::Loader::from_bytes(bytes, "music.zip");
+            let limits = crate::EditLimits {
+                max_members: 2,
+                ..Default::default()
+            };
+            assert!(matches!(open(source.clone()).edit_with_limits(limits),
+                Err(crate::Error::Edit(e)) if e.kind == crate::EditErrorKind::ResourceLimit));
+            let limits = crate::EditLimits {
+                max_members: 3,
+                ..Default::default()
+            };
+            let mut tx = open(source).edit_with_limits(limits).unwrap();
+            assert_eq!(tx.read("song").unwrap(), TEXT.repeat(2));
+            assert!(tx.replace("opaque", []).is_err());
+            tx.replace("song", b"changed").unwrap();
+            let out = tx.commit_bytes().unwrap();
+            assert!(out.windows(7).any(|w| w == b"unknown"));
+            let end = find(&out, b"PK\x01\x02");
+            let size = le32(&out, end + 20).unwrap() as usize;
+            let start = LOCAL_HEADER_LEN + "song".len();
+            assert_eq!(
+                crate::formats::common::xz_decode::encode::count_streams(&out[start..start + size])
+                    .unwrap(),
+                2
+            );
+            assert_eq!(open(out).edit().unwrap().read("song").unwrap(), b"changed");
         }
 
         #[test]

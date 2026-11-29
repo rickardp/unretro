@@ -1,0 +1,773 @@
+use crate::edit::{Payload, budget::Budget};
+use std::{collections::BTreeMap, io::Write, ops::Range};
+
+use super::{
+    BLOCK, CHECKSUM, MAX_EXTENSION_SIZE, MODE, NAME, PREFIX, PREFIX_LEN, PaxRecords, SIZE,
+    TYPEFLAG, block_at, body_extent, checksum_matches, field, has_member_data, header_path,
+    is_extension_record, malformed, parse_decimal, parse_number, until_nul,
+};
+use crate::edit::{ArchiveEditor, MemberData, MemberName};
+use crate::{EditErrorKind, Error, Result};
+
+pub(crate) struct TarEditor {
+    members: Vec<Member>,
+    trailer: usize,
+    first_pax: Option<usize>,
+}
+
+struct Member {
+    name: String,
+    header: usize,
+    extensions: Vec<Range<usize>>,
+    link: Option<String>,
+    hardlink: bool,
+    data: Range<usize>,
+    next: usize,
+    regular: bool,
+    replaceable: bool,
+    directory: bool,
+    lossless: bool,
+}
+
+#[derive(Default)]
+struct Extensions<'a> {
+    pending: bool,
+    local: Vec<Range<usize>>,
+    link: Option<&'a [u8]>,
+    long_link: Option<&'a [u8]>,
+    path: Option<&'a [u8]>,
+    long_name: Option<&'a [u8]>,
+    size: Option<u64>,
+    restricted: bool,
+}
+
+impl<'a> Extensions<'a> {
+    fn pax(&mut self, body: &'a [u8], global: bool) -> Result<()> {
+        let mut records = PaxRecords { rest: body };
+        for (key, value) in records.by_ref() {
+            if global {
+                // Git archives use a global comment. Global path or size would
+                // also affect newly appended members.
+                if key != b"comment" {
+                    return Err(Error::unsupported("editing TAR with global pax attributes"));
+                }
+                continue;
+            }
+            match key {
+                b"path" => self.path = (!value.is_empty()).then_some(value),
+                b"size" => {
+                    self.size = if value.is_empty() {
+                        None
+                    } else {
+                        Some(parse_decimal(value).ok_or_else(|| malformed("invalid pax size"))?)
+                    };
+                }
+                b"linkpath" => self.link = (!value.is_empty()).then_some(value),
+                b"mtime"
+                | b"atime"
+                | b"ctime"
+                | b"uid"
+                | b"gid"
+                | b"uname"
+                | b"gname"
+                | b"comment"
+                | b"hdrcharset"
+                | b"charset"
+                | b"LIBARCHIVE.creationtime" => {}
+                k if k.starts_with(b"SCHILY.acl.") => {}
+                k if k.starts_with(b"GNU.sparse.")
+                    || k == b"SCHILY.realsize"
+                    || k == b"SCHILY.filetype" =>
+                {
+                    return Err(Error::unsupported("editing a sparse or special pax TAR"));
+                }
+                _ => self.restricted = true,
+            }
+        }
+        if !records.rest.is_empty() {
+            return Err(malformed("truncated pax record"));
+        }
+        Ok(())
+    }
+}
+
+impl TarEditor {
+    fn deleted_target<'a>(
+        &'a self,
+        link: &str,
+        removed: &BTreeMap<String, usize>,
+        cache: &mut BTreeMap<usize, (usize, Option<&'a str>)>,
+    ) -> Result<Option<(usize, Option<&'a str>)>> {
+        let Some(&first) = removed.get(&link_key(link)) else {
+            return Ok(None);
+        };
+        let mut i = first;
+        let mut chain = Vec::new();
+        let resolved = loop {
+            if let Some(&found) = cache.get(&i) {
+                break found;
+            }
+            if chain.len() >= removed.len() {
+                return Err(malformed("cyclic deleted hard-link targets"));
+            }
+            chain.push(i);
+            let member = &self.members[i];
+            if !member.hardlink {
+                break (i, None);
+            }
+            let target = member.link.as_deref().unwrap();
+            if let Some(&next) = removed.get(&link_key(target)) {
+                i = next;
+            } else {
+                break (i, Some(target));
+            }
+        };
+        for i in chain {
+            cache.insert(i, resolved);
+        }
+        Ok(Some(resolved))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open(bytes: &[u8]) -> Result<Self> {
+        Self::open_limited(bytes, &mut Budget::new(Default::default()))
+    }
+    pub(crate) fn open_limited(bytes: &[u8], budget: &mut Budget) -> Result<Self> {
+        let mut members = Vec::new();
+        let mut at = 0;
+        let mut extensions = Extensions::default();
+        let mut first_pax = None;
+        loop {
+            let header = block_at(bytes, at).ok_or_else(|| malformed("missing TAR end marker"))?;
+            if header.iter().all(|&b| b == 0) {
+                let trailer = &bytes[at..];
+                if trailer.len() < 2 * BLOCK
+                    || trailer.len() % BLOCK != 0
+                    || trailer.iter().any(|&b| b != 0)
+                    || extensions.pending
+                {
+                    return Err(malformed("incomplete end marker or trailing TAR records"));
+                }
+                return Ok(Self {
+                    members,
+                    trailer: at,
+                    first_pax,
+                });
+            }
+            if !checksum_matches(header) {
+                return Err(malformed("invalid header checksum"));
+            }
+            let flag = header[TYPEFLAG];
+            let header_size = parse_number(field(header, SIZE))
+                .ok_or_else(|| malformed("invalid member size"))?;
+            let is_extension = is_extension_record(flag);
+            let size = match flag {
+                _ if !has_member_data(flag, first_pax.is_some()) => 0,
+                _ if is_extension => {
+                    if header_size > MAX_EXTENSION_SIZE {
+                        return Err(malformed("oversized extension record"));
+                    }
+                    header_size
+                }
+                0 | b'0' | b'1' | b'7' => extensions.size.unwrap_or(header_size),
+                _ => {
+                    return Err(Error::unsupported(format!(
+                        "editing TAR type flag {flag:#04x}"
+                    )));
+                }
+            };
+            let start = at + BLOCK;
+            let (end, next) = body_extent(start, size)
+                .filter(|&(_, next)| next <= bytes.len())
+                .ok_or_else(|| malformed("truncated member or padding"))?;
+            if is_extension {
+                let body = &bytes[start..end];
+                extensions.pending |= flag != b'g';
+                if flag != b'g' {
+                    extensions.local.push(at..next);
+                }
+                match flag {
+                    b'L' => extensions.long_name = Some(until_nul(body)),
+                    b'K' => extensions.long_link = Some(until_nul(body)),
+                    _ => {
+                        first_pax.get_or_insert(at);
+                        extensions.pax(body, flag == b'g')?;
+                    }
+                }
+            } else {
+                let name_bytes = header_path(header);
+                let path = String::from_utf8_lossy(
+                    extensions
+                        .path
+                        .or(extensions.long_name)
+                        .unwrap_or(&name_bytes),
+                );
+                let mode = parse_number(field(header, MODE));
+                let directory = flag == b'5' || (matches!(flag, 0 | b'0') && path.ends_with('/'));
+                if path.contains('\0') {
+                    return Err(Error::unsupported(
+                        "editing a TAR with embedded NUL in its path",
+                    ));
+                }
+                let regular = matches!(flag, 0 | b'0' | b'7') && !path.ends_with('/');
+                let replaceable = regular
+                    && mode.is_some_and(|v| v & 0o6000 == 0)
+                    && extensions.size.is_none()
+                    && !extensions.restricted;
+                let lossless = matches!(path, std::borrow::Cow::Borrowed(_));
+                budget.charge(1, path.len(), 0)?;
+                let name = path.into_owned();
+                let link = matches!(flag, b'1' | b'2').then(|| {
+                    String::from_utf8_lossy(
+                        extensions
+                            .link
+                            .or(extensions.long_link)
+                            .unwrap_or_else(|| until_nul(&header[157..257])),
+                    )
+                    .into_owned()
+                });
+                members.push(Member {
+                    extensions: std::mem::take(&mut extensions.local),
+                    link,
+                    hardlink: flag == b'1',
+                    name,
+                    header: at,
+                    data: start..end,
+                    next,
+                    regular,
+                    replaceable,
+                    directory,
+                    lossless,
+                });
+                extensions = Extensions::default();
+            }
+            at = next;
+        }
+    }
+}
+
+impl ArchiveEditor for TarEditor {
+    fn members(&self) -> Box<dyn Iterator<Item = MemberName<'_>> + '_> {
+        Box::new(self.members.iter().map(|m| MemberName {
+            path: &m.name,
+            alternate: None,
+            lossless: m.lossless,
+            directory: m.directory,
+        }))
+    }
+
+    fn member(&self, _bytes: &[u8], index: usize, _decoded_left: u64) -> Result<MemberData> {
+        let member = &self.members[index];
+        if !member.regular {
+            return Err(Error::edit(
+                EditErrorKind::UnsupportedMember,
+                &member.name,
+                "expected a regular TAR file",
+            ));
+        }
+        Ok(MemberData::Range(member.data.clone()))
+    }
+
+    fn can_delete(&self, index: usize) -> Result<()> {
+        if self.members[index].directory {
+            return Err(Error::edit(
+                EditErrorKind::UnsupportedMember,
+                &self.members[index].name,
+                "expected a file",
+            ));
+        }
+        Ok(())
+    }
+
+    fn can_replace(&self, index: usize) -> Result<()> {
+        let member = self
+            .members
+            .get(index)
+            .ok_or_else(|| malformed("invalid TAR member index"))?;
+        if !member.replaceable {
+            return Err(Error::edit(
+                EditErrorKind::UnsupportedMember,
+                &member.name,
+                "special, privileged or extended TAR member",
+            ));
+        }
+        Ok(())
+    }
+
+    fn validate_add(&self, name: &str) -> Result<()> {
+        if name.len().saturating_add(32) > MAX_EXTENSION_SIZE as usize {
+            return Err(Error::edit(
+                EditErrorKind::InvalidPath,
+                name,
+                "TAR name exceeds pax record limit",
+            ));
+        }
+        Ok(())
+    }
+
+    fn write(
+        &self,
+        bytes: &[u8],
+        changes: &BTreeMap<usize, Payload<'_>>,
+        additions: &[(String, Vec<u8>)],
+        deleted: &std::collections::BTreeSet<usize>,
+        out: &mut dyn Write,
+    ) -> Result<()> {
+        let mut cursor = 0;
+        let removed: BTreeMap<_, _> = deleted
+            .iter()
+            .map(|&i| (link_key(&self.members[i].name), i))
+            .collect();
+        let mut targets = BTreeMap::new();
+        let mut promoted = BTreeMap::new();
+        let preserve_pax_format = !removed.is_empty()
+            && self
+                .members
+                .iter()
+                .enumerate()
+                .any(|(i, m)| m.hardlink && !m.data.is_empty() && !deleted.contains(&i));
+        for (index, member) in self.members.iter().enumerate() {
+            let original_target =
+                if !removed.is_empty() && member.hardlink && !deleted.contains(&index) {
+                    self.deleted_target(member.link.as_deref().unwrap(), &removed, &mut targets)?
+                } else {
+                    None
+                };
+            if deleted.contains(&index) || original_target.is_some() {
+                // Keep global pax headers even when interleaved with member extensions.
+                for range in &member.extensions {
+                    out.write_all(&bytes[cursor..range.start])?;
+                    if preserve_pax_format && self.first_pax == Some(range.start) {
+                        // Later pax hard links can carry a payload. Keep the format
+                        // marker without attaching the deleted entry's metadata.
+                        let mut marker = new_header(b'g');
+                        set_path(&mut marker, "GlobalHead/unretro");
+                        write_record(out, marker, &Payload::Slice(&[]))?;
+                    }
+                    cursor = range.end;
+                }
+                out.write_all(&bytes[cursor..member.header])?;
+                cursor = member.next;
+                if let Some((source, alias)) = original_target {
+                    if let Some(target) = alias.or_else(|| promoted.get(&source).copied()) {
+                        write_relocated(
+                            bytes,
+                            member,
+                            &member.name,
+                            Some(target),
+                            &bytes[member.data.clone()],
+                            out,
+                        )?;
+                    } else {
+                        let source_member = &self.members[source];
+                        write_relocated(
+                            bytes,
+                            source_member,
+                            &member.name,
+                            source_member.link.as_deref(),
+                            if member.data.is_empty() {
+                                &bytes[source_member.data.clone()]
+                            } else {
+                                &bytes[member.data.clone()]
+                            },
+                            out,
+                        )?;
+                        promoted.insert(source, member.name.as_str());
+                    }
+                }
+            } else if let Some(payload) = changes.get(&index) {
+                out.write_all(&bytes[cursor..member.header])?;
+                let mut header = [0; BLOCK];
+                header.copy_from_slice(&bytes[member.header..member.data.start]);
+                write_record(out, header, payload)?;
+                cursor = member.next;
+            }
+        }
+        out.write_all(&bytes[cursor..self.trailer])?;
+        for (name, payload) in additions {
+            let mut header = new_header(b'0');
+            if !set_path(&mut header, name) {
+                let mut pax_header = new_header(b'x');
+                set_path(&mut pax_header, "PaxHeaders/unretro");
+                write_record(out, pax_header, &Payload::Slice(&pax_path_record(name)))?;
+                set_path(&mut header, "PaxFile");
+            }
+            write_record(out, header, &Payload::Slice(payload))?;
+        }
+        out.write_all(&bytes[self.trailer..])?;
+        Ok(())
+    }
+}
+
+fn link_key(path: &str) -> String {
+    let mut components = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." if components.last().is_some_and(|last| *last != "..") => {
+                components.pop();
+            }
+            _ => components.push(part),
+        }
+    }
+    components.join("/")
+}
+
+// When an unlink leaves other names for the same inode, promote one name to
+// carry its data and point the surviving hard links at that name.
+fn write_relocated(
+    bytes: &[u8],
+    source: &Member,
+    name: &str,
+    target: Option<&str>,
+    payload: &[u8],
+    out: &mut dyn Write,
+) -> Result<()> {
+    let mut header: [u8; BLOCK] = bytes[source.header..source.data.start].try_into().unwrap();
+    let mut pax = Vec::new();
+    for r in &source.extensions {
+        let ext = &bytes[r.clone()];
+        if matches!(ext[TYPEFLAG], b'x' | b'X') {
+            let n = parse_number(field(ext, SIZE)).unwrap() as usize;
+            for (key, value) in (PaxRecords {
+                rest: &ext[BLOCK..BLOCK + n],
+            }) {
+                if !matches!(key, b"path" | b"linkpath" | b"size") {
+                    append_pax(&mut pax, key, value);
+                }
+            }
+        }
+    }
+    header[..100].fill(0);
+    // The prefix field only exists in POSIX ustar.
+    let ustar = &header[257..263] == b"ustar\0";
+    if ustar {
+        header[PREFIX..PREFIX + PREFIX_LEN].fill(0);
+    }
+    if name.len() <= 100 {
+        header[..name.len()].copy_from_slice(name.as_bytes());
+    } else if !ustar || !set_path(&mut header, name) {
+        header[..7].copy_from_slice(b"PaxFile");
+        append_pax(&mut pax, b"path", name.as_bytes());
+    }
+    header[157..257].fill(0);
+    if let Some(link) = target {
+        if link.len() <= 100 {
+            header[157..157 + link.len()].copy_from_slice(link.as_bytes());
+        } else {
+            append_pax(&mut pax, b"linkpath", link.as_bytes());
+        }
+    }
+    if !pax.is_empty() {
+        let mut ext = new_header(b'x');
+        set_path(&mut ext, "PaxHeaders/unretro");
+        write_record(out, ext, &Payload::Slice(&pax))?;
+    }
+    write_record(out, header, &Payload::Slice(payload))
+}
+
+fn new_header(flag: u8) -> [u8; BLOCK] {
+    let mut header = [0; BLOCK];
+    header[100..108].copy_from_slice(b"0000644\0");
+    header[108..116].copy_from_slice(b"0000000\0");
+    header[116..124].copy_from_slice(b"0000000\0");
+    header[136..148].copy_from_slice(b"00000000000\0");
+    header[TYPEFLAG] = flag;
+    header[257..263].copy_from_slice(b"ustar\0");
+    header[263..265].copy_from_slice(b"00");
+    header
+}
+
+fn set_path(header: &mut [u8; BLOCK], path: &str) -> bool {
+    let name = if path.len() <= NAME.1 {
+        path
+    } else {
+        let Some((at, _)) = path
+            .rmatch_indices('/')
+            .find(|(i, _)| *i <= PREFIX_LEN && path.len() - *i - 1 <= NAME.1)
+        else {
+            return false;
+        };
+        header[PREFIX..PREFIX + at].copy_from_slice(&path.as_bytes()[..at]);
+        &path[at + 1..]
+    };
+    header[..name.len()].copy_from_slice(name.as_bytes());
+    true
+}
+
+fn pax_path_record(path: &str) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    append_pax(&mut bytes, b"path", path.as_bytes());
+    bytes
+}
+
+fn append_pax(out: &mut Vec<u8>, key: &[u8], value: &[u8]) {
+    let body_len = 3 + key.len() + value.len();
+    let mut len = body_len + 1;
+    loop {
+        let actual = body_len + len.ilog10() as usize + 1;
+        if len == actual {
+            break;
+        }
+        len = actual;
+    }
+    out.extend_from_slice(len.to_string().as_bytes());
+    out.push(b' ');
+    out.extend_from_slice(key);
+    out.push(b'=');
+    out.extend_from_slice(value);
+    out.push(b'\n');
+}
+
+fn write_record(out: &mut dyn Write, mut header: [u8; BLOCK], data: &Payload<'_>) -> Result<()> {
+    let len = data.len() as u64;
+    if len > 0o77_777_777_777 {
+        return Err(Error::unsupported(
+            "TAR payload exceeds the ustar size field",
+        ));
+    }
+    header[124..136].copy_from_slice(format!("{len:011o}\0").as_bytes());
+    let checksum = CHECKSUM.0..CHECKSUM.0 + CHECKSUM.1;
+    header[checksum.clone()].fill(b' ');
+    let sum: u32 = header.iter().map(|&b| u32::from(b)).sum();
+    header[checksum].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+    out.write_all(&header)?;
+    data.write_to(out)?;
+    out.write_all(&[0; BLOCK][..(BLOCK - data.len() % BLOCK) % BLOCK])?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+    use tar::{Archive, Builder, EntryType, Header};
+
+    fn append(writer: &mut Builder<Vec<u8>>, path: &str, kind: EntryType, data: &[u8]) {
+        let mut header = Header::new_gnu();
+        header.set_entry_type(kind);
+        header.set_mode(0o750);
+        header.set_mtime(123_456_789);
+        header.set_uid(123);
+        header.set_gid(456);
+        header.set_size(data.len() as u64);
+        writer.append_data(&mut header, path, data).unwrap();
+    }
+
+    #[test]
+    fn preserves_untouched_records_and_round_trips_gnu_and_pax_names() {
+        let mut writer = Builder::new(Vec::new());
+        append(&mut writer, "dir", EntryType::Directory, b"");
+        append(&mut writer, "keep", EntryType::Regular, b"untouched");
+        let long_name = format!("dir/{}", "a".repeat(130));
+        append(&mut writer, &long_name, EntryType::Regular, b"old");
+        let original = writer.into_inner().unwrap();
+        let edit = TarEditor::open(&original).unwrap();
+        assert_eq!(
+            edit.members().map(|m| m.path).collect::<Vec<_>>(),
+            ["dir", "keep", &long_name]
+        );
+        assert!(edit.can_replace(0).is_err());
+        let prefix_len = edit.members[2].header;
+        let new_name = format!("long/{}", "ü".repeat(70));
+        let mut result = Vec::new();
+        edit.write(
+            &original,
+            &[(2, Payload::Slice(&[7; 800]))].into(),
+            &[(new_name.clone(), vec![]), ("sibling".into(), vec![1])],
+            &Default::default(),
+            &mut result,
+        )
+        .unwrap();
+        assert_eq!(&result[..prefix_len], &original[..prefix_len]);
+
+        let mut archive = Archive::new(result.as_slice());
+        let mut entries = archive.entries().unwrap().map(|entry| {
+            let mut entry = entry.unwrap();
+            let path = entry.path().unwrap().to_string_lossy().into_owned();
+            let mut bytes = Vec::new();
+            entry.read_to_end(&mut bytes).unwrap();
+            (path, bytes, entry.header().clone())
+        });
+        let (name, payload, header) = entries.nth(2).unwrap();
+        assert_eq!(name, long_name);
+        assert_eq!(payload, vec![7; 800]);
+        assert_eq!((header.uid().unwrap(), header.gid().unwrap()), (123, 456));
+        assert_eq!(header.mtime().unwrap(), 123_456_789);
+        assert_eq!(header.mode().unwrap(), 0o750);
+        let (name, bytes, _) = entries.next().unwrap();
+        assert_eq!((name, bytes), (new_name.clone(), vec![]));
+        assert_eq!(entries.next().unwrap().0, "sibling");
+        assert!(entries.next().is_none());
+        let reopened = TarEditor::open(&result).unwrap();
+        assert!(reopened.members().any(|m| m.path == new_name));
+    }
+
+    #[test]
+    fn rejects_unsafe_rewrites_but_keeps_local_metadata_opaque() {
+        let mut writer = Builder::new(Vec::new());
+        writer
+            .append_pax_extensions([("size", b"3".as_slice()), ("vendor.opaque", b"yes")])
+            .unwrap();
+        append(&mut writer, "protected", EntryType::Regular, b"123");
+        let bytes = writer.into_inner().unwrap();
+        let edit = TarEditor::open(&bytes).unwrap();
+        assert!(edit.can_replace(0).is_err());
+        let tx = crate::Loader::from_bytes(bytes.clone(), "root.tar")
+            .edit()
+            .unwrap();
+        assert_eq!(tx.read("protected").unwrap(), b"123");
+        let mut output = Vec::new();
+        edit.write(
+            &bytes,
+            &BTreeMap::new(),
+            &[("other".into(), vec![2])],
+            &Default::default(),
+            &mut output,
+        )
+        .unwrap();
+        assert_eq!(&bytes[..edit.trailer], &output[..edit.trailer]);
+
+        let mut truncated = bytes.clone();
+        truncated.truncate(edit.trailer + BLOCK);
+        assert!(TarEditor::open(&truncated).is_err());
+        let mut damaged = bytes.clone();
+        damaged[0] ^= 1;
+        assert!(TarEditor::open(&damaged).is_err());
+        let mut concatenated = bytes.clone();
+        concatenated.extend_from_slice(&bytes);
+        assert!(TarEditor::open(&concatenated).is_err());
+    }
+
+    #[test]
+    fn privileged_modes_and_extended_attributes_are_copy_only() {
+        let mut writer = Builder::new(Vec::new());
+        writer
+            .append_pax_extensions([("SCHILY.xattr.security.capability", b"opaque".as_slice())])
+            .unwrap();
+        append(&mut writer, "capability", EntryType::Regular, b"old");
+        let mut setuid = Header::new_ustar();
+        setuid.set_size(3);
+        setuid.set_mode(0o4755);
+        writer
+            .append_data(&mut setuid, "setuid", b"old".as_slice())
+            .unwrap();
+        let bytes = writer.into_inner().unwrap();
+        let mut tx = crate::Loader::from_bytes(bytes.clone(), "test.tar")
+            .edit()
+            .unwrap();
+        for name in ["setuid", "capability"] {
+            assert!(tx.replace(name, b"changed").is_err());
+        }
+        tx.add("ordinary", []).unwrap();
+        let output = tx.commit_bytes().unwrap();
+        let original_records = TarEditor::open(&bytes).unwrap().trailer;
+        assert_eq!(bytes[..original_records], output[..original_records]);
+    }
+
+    #[test]
+    fn writes_empty_archives_and_full_width_ustar_fields() {
+        let bytes = vec![0; 1024];
+        let edit = TarEditor::open(&bytes).unwrap();
+        let prefix = "x".repeat(PREFIX_LEN);
+        let name = "y".repeat(NAME.1);
+        let path = format!("{prefix}/{name}");
+        let mut out = Vec::new();
+        edit.write(
+            &bytes,
+            &BTreeMap::new(),
+            &[(path.clone(), vec![3; 512])],
+            &Default::default(),
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(out.len(), 2048);
+        let mut archive = Archive::new(out.as_slice());
+        let mut entries = archive.entries().unwrap();
+        let entry = entries.next().unwrap().unwrap();
+        assert_eq!(entry.path().unwrap().to_str().unwrap(), path);
+        assert_eq!(entry.header().size().unwrap(), 512);
+        assert!(entries.next().is_none());
+    }
+    #[test]
+    fn deleting_a_tar_link_owner_keeps_its_surviving_links() {
+        let mut builder = Builder::new(Vec::new());
+        append(
+            &mut builder,
+            "owner",
+            EntryType::Regular,
+            b"original contents",
+        );
+        for (path, target) in [
+            ("middle", "owner"),
+            ("first", "middle"),
+            ("second", "owner"),
+        ] {
+            let mut h = Header::new_gnu();
+            h.set_entry_type(EntryType::Link);
+            h.set_size(0);
+            h.set_mode(0o640);
+            builder.append_link(&mut h, path, target).unwrap();
+        }
+        append(&mut builder, "after", EntryType::Regular, b"untouched");
+        let mut tx = crate::Loader::from_bytes(builder.into_inner().unwrap(), "links.tar")
+            .edit()
+            .unwrap();
+        tx.delete("owner").unwrap();
+        tx.delete("middle").unwrap();
+        let bytes = tx.commit_bytes().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        Archive::new(bytes.as_slice()).unpack(dir.path()).unwrap();
+        assert!(!dir.path().join("owner").exists());
+        assert!(!dir.path().join("middle").exists());
+        for name in ["first", "second"] {
+            assert_eq!(
+                std::fs::read(dir.path().join(name)).unwrap(),
+                b"original contents"
+            );
+        }
+        assert_eq!(
+            std::fs::read(dir.path().join("after")).unwrap(),
+            b"untouched"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            assert_eq!(
+                dir.path().join("first").metadata().unwrap().ino(),
+                dir.path().join("second").metadata().unwrap().ino()
+            );
+        }
+    }
+
+    #[test]
+    fn removing_long_name_drops_its_local_extensions_and_keeps_global_pax() {
+        let mut bytes = Vec::new();
+        let long_name = "x".repeat(128);
+        let mut extension = new_header(b'x');
+        set_path(&mut extension, "meta");
+        write_record(
+            &mut bytes,
+            extension,
+            &Payload::Slice(&pax_path_record(&long_name)),
+        )
+        .unwrap();
+        let mut global = new_header(b'g');
+        set_path(&mut global, "global");
+        write_record(&mut bytes, global, &Payload::Slice(b"15 comment=yes\n")).unwrap();
+        let global = bytes[1024..].to_vec();
+        for name in ["placeholder", "survivor"] {
+            let mut header = new_header(b'0');
+            set_path(&mut header, name);
+            write_record(&mut bytes, header, &Payload::Slice(b"entry")).unwrap();
+        }
+        bytes.extend([0; 1024]);
+        let mut tx = crate::Loader::from_bytes(bytes, "long.tar").edit().unwrap();
+        tx.delete(&long_name).unwrap();
+        let result = tx.commit_bytes().unwrap();
+        assert!(result.starts_with(&global));
+        let edit = TarEditor::open(&result).unwrap();
+        assert_eq!(edit.members.len(), 1);
+        assert_eq!(edit.members[0].name, "survivor");
+    }
+}

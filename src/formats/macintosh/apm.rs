@@ -282,6 +282,65 @@ impl Container for ApmContainer {
     }
 }
 
+#[cfg(feature = "std")]
+pub(crate) fn editor(
+    bytes: &[u8],
+    budget: &mut crate::edit::budget::Budget,
+) -> Result<crate::edit::fixed::FixedEditor> {
+    if bytes.get(..2) != Some(&DRIVER_MAP_SIGNATURE[..])
+        || bytes.get(512..514) != Some(&ENTRY_SIGNATURE[..])
+        || bytes[2..4] != 512u16.to_be_bytes()
+    {
+        return Err(Error::unsupported(
+            "expected a cooked 512-byte Apple partition map",
+        ));
+    }
+    if bytes.get(16 * 2048 + 1..16 * 2048 + 6) == Some(b"CD001") {
+        return Err(Error::unsupported("hybrid partition map"));
+    }
+    let count = be32(bytes, 516);
+    let invalid = || Error::invalid_format("invalid Apple partition map");
+    if !(1..=MAX_ENTRIES).contains(&count) || (count + 1) * 512 > bytes.len() {
+        return Err(invalid());
+    }
+    let mut parts = Vec::new();
+    for i in 0..count {
+        let e = &bytes[(i + 1) * 512..][..512];
+        if e[..2] != ENTRY_SIGNATURE || be32(e, 4) != count {
+            return Err(invalid());
+        }
+        let start = be32(e, 8) as u64 * 512;
+        let end = start + be32(e, 12) as u64 * 512;
+        let kind = c_string(&e[48..80]);
+        if start == 0 || end <= start || end > bytes.len() as u64 {
+            return Err(invalid());
+        }
+        let is_map = kind == b"Apple_partition_map";
+        if (start < ((count + 1) * 512) as u64 && !is_map)
+            || (is_map && (start != 512 || end < ((count + 1) * 512) as u64))
+        {
+            return Err(invalid());
+        }
+        parts.push((
+            start as usize,
+            end as usize,
+            i,
+            UNLISTED_TYPES.contains(&kind) || kind.starts_with(b"Apple_Driver"),
+        ));
+    }
+    parts.sort_unstable();
+    if parts.windows(2).any(|w| w[0].1 > w[1].0) {
+        return Err(invalid());
+    }
+    let mut editor = crate::edit::fixed::FixedEditor::new(0);
+    for (start, end, i, skip) in parts {
+        if !skip {
+            editor.push(format!("p{i}.img"), start..end, budget)?;
+        }
+    }
+    Ok(editor)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -122,6 +122,8 @@ pub(crate) fn sanitize_path_component_cow(component: &str) -> Cow<'_, str> {
 /// are also stripped.
 #[cfg(any(
     feature = "common",
+    feature = "xz",
+    feature = "macintosh",
     feature = "amiga",
     feature = "game",
     feature = "dos",

@@ -4,7 +4,8 @@
 
 | Version | Supported          |
 | ------- | ------------------ |
-| 0.1.x   | :white_check_mark: |
+| 0.4.x   | :white_check_mark: |
+| < 0.4   | :x:                |
 
 ## Reporting a Vulnerability
 
@@ -18,9 +19,13 @@ You can expect an initial response within 72 hours. Confirmed vulnerabilities wi
 
 ## Security Model
 
-The Rust library reads containers and delivers entries to callbacks. The CLI can also
-write those entries to a user-selected directory or pipe them to a command supplied
-with `--exec`.
+The Rust library reads containers and delivers entries to callbacks. Through explicit
+edit transactions (Rust and Python) it also rewrites existing archives, and on Linux
+replaces the source file or directory. The CLI does not edit archives; it can write
+entries to a user-selected directory or pipe them to a command supplied with `--exec`.
+
+The "no third-party decoder" and "no third-party reader" statements below describe
+traversal. See [Archive Editing](#archive-editing) for what editing adds.
 
 ### Built-in Protections
 
@@ -54,6 +59,20 @@ with `--exec`.
 - **ARJ volume sets**. Accepted volume bytes contribute to one 1024-fold output allowance (16 MiB minimum once per set, 4 GiB maximum). A split member must fit the per-file cap across all pieces.
 - **Filesystem and game readers**. FAT charges file data and paths against twice the image size (16 MiB minimum, 4 GiB maximum) and limits directory walks. GPT excludes overlapping partitions before copying. Classic HFS caches and budgets expanded catalog paths. MFS and iMUSE grow decoded buffers as bytes arrive. iMUSE also charges COMP table bytes against the bundle length.
 - **Optical media**. ISO 9660 charges Rock Ridge continuation bytes across records and matches the identity of successive sections of a multi-extent file. UDF checks descriptor extent lengths and file-identifier locations. Invalid entries can be skipped while other readable entries remain available.
+
+### Archive Editing
+
+Details: [docs/USAGE.md](docs/USAGE.md#editing-archives), [ADR-002](docs/adrs/002-linux-archive-replacement.md), [ADR-003](docs/adrs/003-linux-directory-exchange.md).
+
+- **Third-party code**: Editing decodes some input with third-party code: `flate2` for GZIP payloads and to verify StuffIt method 14 forks, and `fatfs` to modify FAT volumes. `flate2`, `bzip2` and `lzma-rust2` also encode output.
+- **Rejection**: Writers accept a subset of what the readers accept and reject layouts or metadata they cannot preserve.
+- **Limits**: `EditLimits` bounds a whole transaction: input snapshot (default 4 GiB), retained decoded and staged data (512 MiB), members (1,000,000), member names (64 MiB) and emitted bytes including nested intermediates (4 GiB). Lower them for untrusted input.
+- **Temporary storage**: Writers can place archive contents in temporary files in the system temporary directory.
+- **File publication** (Linux): The new file is staged unnamed on the destination filesystem, synced, linked and renamed over the source. A final symbolic link is refused. A crash between link and rename can leave a complete `.unretro-*.tmp` file. The caller syncs the parent directory for durability.
+- **Directory publication** (Linux): A flat directory of single-link regular files is staged and atomically exchanged. A crash can leave a hidden `.unretro-dir-*` sibling. A sync failure after the exchange is reported as `PublishedDurabilityUnknown` and the previous generation is retained.
+- **Other platforms**: `commit()` fails. `commit_bytes()` returns the edited file and the caller is responsible for writing it safely.
+- **Metadata**: Ownership, permissions, POSIX access ACLs, SELinux and SMACK labels and `user.*` attributes are preserved. Other visible attributes, special mode bits, and immutable, append-only or verity flags cause rejection; directory publication also rejects default ACLs. Timestamps of changed files and inode numbers are not preserved, other hard links keep the old file, and new files in a directory get mode `0600`.
+- **Locking**: Locks are advisory, so only cooperating editors are excluded. Source identity, size and timestamps are checked before publication, but another writer can still change the source between the check and the rename. Use a trusted parent directory and coordinate writers.
 
 ### Known Limitations
 

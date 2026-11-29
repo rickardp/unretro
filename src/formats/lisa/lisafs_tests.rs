@@ -1706,3 +1706,50 @@ fn truncated_and_scrambled_volumes_never_panic() {
         let _ = LisaFsContainer::from_bytes(&damaged, "x".to_string(), 4);
     }
 }
+
+#[cfg(feature = "std")]
+#[test]
+fn edited_lisa_images_preserve_layout_tags_and_contents() {
+    for version in [VERSION_1, VERSION_2, VERSION_3] {
+        for hard in [false, true] {
+            let (mut volume, mut contents) = sample_volume(version, hard);
+            for (tag, block) in volume
+                .image
+                .tags
+                .chunks_exact_mut(20)
+                .zip(volume.image.data.chunks_exact(512))
+            {
+                if tag[6] & 0x80 != 0 {
+                    tag[11] = 0;
+                    tag[11] = tag.iter().chain(block).fold(0, |a, b| a ^ b);
+                }
+            }
+            let source = diskcopy(&volume.image, !hard);
+            let mut tx = crate::Loader::from_bytes(source.clone(), "disk.dc42")
+                .edit()
+                .unwrap();
+            assert!(tx.replace("font.lib", [0]).is_err());
+            contents.fill(0x5a);
+            tx.replace("font.lib", &contents[..]).unwrap();
+            let result = tx.commit_bytes().unwrap();
+            assert_container(&result, &contents);
+            assert_eq!(result.len(), source.len());
+            let n = u32::from_be_bytes(result[64..68].try_into().unwrap()) as usize;
+            let checksum = result[84..84 + n].chunks_exact(2).fold(0u32, |s, w| {
+                s.wrapping_add(u32::from(u16::from_be_bytes([w[0], w[1]])))
+                    .rotate_right(1)
+            });
+            assert_eq!(result[72..76], checksum.to_be_bytes());
+            if hard {
+                let raw = raw_dump(&volume.image);
+                let mut tx = crate::Loader::from_bytes(raw.clone(), "profile.img")
+                    .edit()
+                    .unwrap();
+                tx.replace("font.lib", &contents[..]).unwrap();
+                let result = tx.commit_bytes().unwrap();
+                assert_eq!(result.len(), raw.len());
+                assert_container(&result, &contents);
+            }
+        }
+    }
+}

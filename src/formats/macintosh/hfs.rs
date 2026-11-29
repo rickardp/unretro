@@ -1,3 +1,6 @@
+#[cfg(feature = "std")]
+pub(crate) mod edit;
+
 use super::hfsplus;
 use crate::compat::{Cow, FastMap, String, Vec, format, vec};
 use crate::error::{Error, Result};
@@ -2371,11 +2374,19 @@ struct MfsVolume {
     skipped: usize,
 }
 
+fn is_mfs_volume(data: &[u8]) -> bool {
+    data.get(MDB_OFFSET..MDB_OFFSET + 2) == Some(&MFS_SIGNATURE.to_be_bytes())
+}
+
 impl MfsVolume {
+    #[cfg(test)]
     fn parse(data: &[u8]) -> Result<Self> {
         // Strip a DiskCopy 4.2 header, and the tag bytes after the volume.
         let mfs_data = &data[plain_volume_range(data)];
+        Self::parse_volume(mfs_data, mfs_data.len())
+    }
 
+    fn parse_volume(mfs_data: &[u8], backed_size: usize) -> Result<Self> {
         if mfs_data.len() < MDB_OFFSET + 64 {
             return Err(Error::invalid_format("MFS image too small"));
         }
@@ -2386,7 +2397,7 @@ impl MfsVolume {
             return Err(Error::invalid_format("MFS allocation block size is zero"));
         }
         // Directory entries can share one allocation chain.
-        let mut budget = OutputBudget::for_input(mfs_data.len(), FORK_BUDGET_RATIO);
+        let mut budget = OutputBudget::for_input(backed_size, FORK_BUDGET_RATIO);
 
         // Read all directory blocks
         let dir_start = mdb.directory_start_block as usize * 512;
@@ -2723,6 +2734,41 @@ impl HfsContainer {
         Self::open_inner(data, prefix, depth, get_sibling, true)
     }
 
+    fn open_mfs(
+        volume_data: &[u8],
+        backed_size: usize,
+        prefix: String,
+        depth: u32,
+    ) -> Result<Opened> {
+        let mfs_volume = MfsVolume::parse_volume(volume_data, backed_size)?;
+        let entries: Vec<HfsEntry> = mfs_volume
+            .files
+            .into_iter()
+            .map(|file| HfsEntry {
+                path: format!("{}/{}", prefix, sanitize_hfs_path(&file.name)),
+                data: file.data_fork,
+                resource_fork: file.resource_fork,
+                file_type: file.file_type,
+                creator: file.creator,
+                modified: Timestamp::from_mac(file.modified, true),
+                link_target: None,
+            })
+            .collect();
+
+        Ok(Opened::Volume(Self {
+            prefix,
+            entries,
+            link_targets: Vec::new(),
+            skipped: (mfs_volume.skipped > 0).then(|| {
+                format!(
+                    "MFS: {} file(s) exceed the fork allocation budget",
+                    mfs_volume.skipped
+                )
+            }),
+            _depth: depth,
+        }))
+    }
+
     fn open_inner<F>(
         data: &[u8],
         prefix: String,
@@ -2740,42 +2786,9 @@ impl HfsContainer {
         let dart = dart_volume(data)?;
         let data = dart.as_deref().unwrap_or(data);
 
-        // Check for DiskCopy 4.2 header
-        let raw_data = &data[plain_volume_range(data)];
-
-        // Check if this is MFS (0xD2D7) or HFS (0x4244)
-        if raw_data.len() >= MDB_OFFSET + 2 {
-            let sig = u16::from_be_bytes([raw_data[MDB_OFFSET], raw_data[MDB_OFFSET + 1]]);
-            if sig == MFS_SIGNATURE {
-                // Parse as MFS
-                let mfs_volume = MfsVolume::parse(data)?;
-                let entries: Vec<HfsEntry> = mfs_volume
-                    .files
-                    .into_iter()
-                    .map(|file| HfsEntry {
-                        path: format!("{}/{}", prefix, sanitize_hfs_path(&file.name)),
-                        data: file.data_fork,
-                        resource_fork: file.resource_fork,
-                        file_type: file.file_type,
-                        creator: file.creator,
-                        modified: Timestamp::from_mac(file.modified, true),
-                        link_target: None,
-                    })
-                    .collect();
-
-                return Ok(Opened::Volume(Self {
-                    prefix,
-                    entries,
-                    link_targets: Vec::new(),
-                    skipped: (mfs_volume.skipped > 0).then(|| {
-                        format!(
-                            "MFS: {} file(s) exceed the fork allocation budget",
-                            mfs_volume.skipped
-                        )
-                    }),
-                    _depth: depth,
-                }));
-            }
+        let plain = &data[plain_volume_range(data)];
+        if !is_udif(data) && is_mfs_volume(plain) {
+            return Self::open_mfs(plain, plain.len(), prefix, depth);
         }
 
         // Try to get resource fork via sibling lookup for NDIF support
@@ -2787,6 +2800,10 @@ impl HfsContainer {
                 Cow::Owned(image) if at == 0 => image,
                 image => image[at..].to_vec(),
             }));
+        }
+        let volume_data = &located.image[located.start..];
+        if is_mfs_volume(volume_data) {
+            return Self::open_mfs(volume_data, ranges_len(&located.backed), prefix, depth);
         }
         if let Some(range) = located.hfs_plus_range() {
             let volume = located.read_hfs_plus(range)?;
@@ -3741,11 +3758,13 @@ mod tests {
     fn mfs_aliased_forks_are_charged_to_volume_budget() {
         // 10 files x 2 forks all reading the same 900 KiB allocation block.
         let block = 900 * 1024;
-        let disk =
-            HfsContainer::from_bytes(&mfs_image(block, 1024 * 1024, 10, block), "v".into(), 8)
-                .unwrap();
-        assert!(disk.skipped_entries().is_some());
-        assert!(disk.entries.len() < 10);
+        let volume = mfs_image(block, 1024 * 1024, 10, block);
+        let sparse = sparse_udif(&volume, 32 * 1024);
+        for image in [&volume, &sparse] {
+            let disk = HfsContainer::from_bytes(image, "v".into(), 8).unwrap();
+            assert!(disk.skipped_entries().is_some());
+            assert!(disk.entries.len() < 10);
+        }
         // A single file stays within budget.
         assert!(!parse_fails(&mfs_image(block, 1024 * 1024, 1, block)));
     }
