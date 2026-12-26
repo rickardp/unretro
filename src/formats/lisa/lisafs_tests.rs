@@ -1707,7 +1707,7 @@ fn truncated_and_scrambled_volumes_never_panic() {
     }
 }
 
-#[cfg(feature = "std")]
+#[cfg(feature = "edit")]
 #[test]
 fn edited_lisa_images_preserve_layout_tags_and_contents() {
     for version in [VERSION_1, VERSION_2, VERSION_3] {
@@ -1740,6 +1740,16 @@ fn edited_lisa_images_preserve_layout_tags_and_contents() {
                     .rotate_right(1)
             });
             assert_eq!(result[72..76], checksum.to_be_bytes());
+            // Padding after the tags does not affect the checksums.
+            let mut padded = source;
+            padded.extend_from_slice(&[0x1a; 100]);
+            let mut tx = crate::Loader::from_bytes(padded, "disk.dc42")
+                .edit()
+                .unwrap();
+            tx.replace("font.lib", &contents[..]).unwrap();
+            let padded = tx.commit_bytes().unwrap();
+            assert_eq!(padded[..result.len()], result);
+            assert_eq!(padded[result.len()..], [0x1a; 100]);
             if hard {
                 let raw = raw_dump(&volume.image);
                 let mut tx = crate::Loader::from_bytes(raw.clone(), "profile.img")

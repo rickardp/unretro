@@ -1,5 +1,5 @@
 //! Whole-file TAR and ZIP transactions verified with independent archive readers.
-#![cfg(all(feature = "std", feature = "common"))]
+#![cfg(all(feature = "edit", feature = "common"))]
 
 use std::io::{Cursor, Read, Write};
 

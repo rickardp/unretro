@@ -1,5 +1,5 @@
 //! Exact-length replacements in single-view cooked optical images.
-#![cfg(all(feature = "std", feature = "dos"))]
+#![cfg(all(feature = "edit", feature = "dos"))]
 use std::io::Read;
 use std::process::Command;
 use unretro::Loader;

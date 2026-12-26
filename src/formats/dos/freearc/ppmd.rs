@@ -12,6 +12,8 @@ const BAD: &str = "has invalid PPMd data";
 const MIN_MEMORY: u64 = 2048;
 // Offsets need a bit to spare. Memory is not touched before it is used.
 const MAX_MEMORY: u64 = (1 << 31) - 1;
+// Arena bytes that cost as much as one decoded byte: most stay untouched.
+const MEMORY_WORK: u64 = 1024;
 // With less than this cutting off can never free enough (13 item 3).
 const MIN_CUT_OFF_MEMORY: u64 = 2064;
 const MAX_ORDER: u32 = 128;
@@ -1645,6 +1647,7 @@ impl<'a> Ppmd<'a> {
         if !(2..=MAX_ORDER).contains(&order) || !(MIN_MEMORY..=MAX_MEMORY).contains(&memory) {
             return Err(UNSUPPORTED);
         }
+        input.work().charge(memory / MEMORY_WORK)?;
         Ok(Self {
             input,
             model: Model::new(memory as u32, order, restoration)?,

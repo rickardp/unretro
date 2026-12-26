@@ -3,6 +3,7 @@
 use super::codec::{Decoded, NO_MEMORY};
 use super::input::{Input, TRUNCATED};
 use super::lzp::Positions;
+use super::work::Work;
 use crate::compat::{Box, Vec};
 
 const BAD: &str = "has invalid GRZip data";
@@ -110,18 +111,19 @@ impl<'a> Grzip<'a> {
         self.packed.clear();
         self.input.read_exact(HEADER_SIZE, &mut self.packed)?;
         let header = Header::parse(&self.packed)?;
+        let work = self.input.work();
         self.packed.clear();
         self.input.read_exact(header.packed, &mut self.packed)?;
         if header.mode == RECORDS {
-            self.records(&header, out)?;
+            self.records(&header, out, work)?;
         } else {
-            self.decoder.block(&header, &self.packed, out)?;
+            self.decoder.block(&header, &self.packed, out, work)?;
         }
         Ok(true)
     }
 
     // Blocks of their own whose joined output is a rearrangement of the data.
-    fn records(&mut self, header: &Header, out: &mut Vec<u8>) -> Decoded<()> {
+    fn records(&mut self, header: &Header, out: &mut Vec<u8>, work: &Work) -> Decoded<()> {
         let blocks = match header.lzp {
             1 | 3 => 2,
             2 | 4 => 4,
@@ -137,7 +139,7 @@ impl<'a> Grzip<'a> {
             if nested.mode == RECORDS || nested.size > header.size - self.joined.len() {
                 return Err(BAD);
             }
-            self.decoder.block(&nested, body, &mut self.joined)?;
+            self.decoder.block(&nested, body, &mut self.joined, work)?;
         }
         if !packed.is_empty() || self.joined.len() != header.size {
             return Err(BAD);
@@ -200,11 +202,18 @@ struct Decoder {
 
 impl Decoder {
     // Appends the data of one block, not a record filter, to `out`.
-    fn block(&mut self, header: &Header, packed: &[u8], out: &mut Vec<u8>) -> Decoded<()> {
+    fn block(
+        &mut self,
+        header: &Header,
+        packed: &[u8],
+        out: &mut Vec<u8>,
+        work: &Work,
+    ) -> Decoded<()> {
+        work.setup()?;
         out.try_reserve(header.size).map_err(|_| NO_MEMORY)?;
         if header.mode == STORED {
             if header.lzp != 0 {
-                return self.unlzp(header.lzp, packed, header.size, out);
+                return self.unlzp(header.lzp, packed, header.size, out, work);
             }
             if packed.len() != header.size {
                 return Err(BAD);
@@ -239,7 +248,7 @@ impl Decoder {
             self.unsort_st4(&mut text, header.index)?;
         }
         if lzp {
-            self.unlzp(header.mode, &text[..len], header.size, out)?;
+            self.unlzp(header.mode, &text[..len], header.size, out, work)?;
         } else {
             out.extend_from_slice(&text[..len]);
         }
@@ -359,14 +368,21 @@ impl Decoder {
     }
 
     // `mode` holds the hash bits in its second byte, the match length above.
-    fn unlzp(&mut self, mode: i32, packed: &[u8], size: usize, out: &mut Vec<u8>) -> Decoded<()> {
+    fn unlzp(
+        &mut self,
+        mode: i32,
+        packed: &[u8],
+        size: usize,
+        out: &mut Vec<u8>,
+        work: &Work,
+    ) -> Decoded<()> {
         let bits = (mode >> 8) as u32 & 0xFF;
         let min_match = (mode >> 16) as usize;
         if mode < 0 || bits > MAX_LZP_BITS || size < LZP_LEAD {
             return Err(BAD);
         }
         let (lead, mut packed) = packed.split_at_checked(LZP_LEAD).ok_or(TRUNCATED)?;
-        self.positions.reset(bits, size)?;
+        self.positions.reset(bits, size, work)?;
         let start = out.len();
         out.extend_from_slice(lead);
         let mut context = u32::from_be_bytes([lead[0], lead[1], lead[2], lead[3]]);

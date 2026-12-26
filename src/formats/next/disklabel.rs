@@ -329,7 +329,7 @@ impl Container for NextDisklabelContainer {
 // Tests
 // =============================================================================
 
-#[cfg(feature = "std")]
+#[cfg(feature = "edit")]
 pub(crate) fn editor(
     bytes: &[u8],
     budget: &mut crate::edit::budget::Budget,

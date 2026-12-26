@@ -1,5 +1,5 @@
 //! Verify game archive directory layouts independently of the corresponding loaders.
-#![cfg(all(feature = "std", feature = "game"))]
+#![cfg(all(feature = "edit", feature = "game"))]
 use unretro::{EditErrorKind, Error, Loader};
 
 fn wad(rows: &[(&[u8], &[u8])]) -> Vec<u8> {
@@ -304,12 +304,11 @@ fn imuse_comp_tracks_share_the_remaining_encoded_output_limit() {
     first[..4].copy_from_slice(b"iMUS");
     let second = b"iMUS";
     let edit = |limit| {
-        let mut tx = Loader::from_bytes(bundle.clone(), "sounds.bun").edit_with_limits(
-            unretro::EditLimits {
-                max_output_bytes: limit,
-                ..Default::default()
-            },
-        )?;
+        let mut tx = Loader::from_bytes(bundle.clone(), "sounds.bun").edit_with_limits({
+            let mut limits = unretro::EditLimits::default();
+            limits.max_output_bytes = limit;
+            limits
+        })?;
         tx.replace("A.IMX", first.clone())?;
         tx.replace("B.IMX", second.as_slice())?;
         tx.add("NEW.IMX", added.as_slice())?;
@@ -345,9 +344,10 @@ fn nested_imuse_output_limit_includes_previously_encoded_siblings() {
     let parent = wad(&[(b"FIRST", &first), (b"SOUNDS", &sounds)]);
     let limit = (first.len() + sounds.len() - 1) as u64;
     let mut tx = Loader::from_bytes(parent, "levels.wad")
-        .edit_with_limits(unretro::EditLimits {
-            max_output_bytes: limit,
-            ..Default::default()
+        .edit_with_limits({
+            let mut limits = unretro::EditLimits::default();
+            limits.max_output_bytes = limit;
+            limits
         })
         .unwrap();
     tx.container("FIRST")

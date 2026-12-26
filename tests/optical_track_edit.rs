@@ -1,5 +1,5 @@
 //! CUE and NRG track replacement against independently decoded track layouts.
-#![cfg(all(feature = "std", feature = "common", feature = "dos"))]
+#![cfg(all(feature = "edit", feature = "common", feature = "dos"))]
 use std::io::{Cursor, Read, Write};
 use unretro::{EditErrorKind, EditLimits, Error, Loader};
 use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
@@ -26,9 +26,10 @@ fn archive(sheet: &[u8]) -> Vec<u8> {
 fn compressed_cue_sibling_is_charged_to_the_transaction() {
     let src = archive(SHEET);
     let mut tx = Loader::from_bytes(src.clone(), "backup.zip")
-        .edit_with_limits(EditLimits {
-            max_retained_bytes: 4096,
-            ..EditLimits::default()
+        .edit_with_limits({
+            let mut limits = EditLimits::default();
+            limits.max_retained_bytes = 4096;
+            limits
         })
         .unwrap();
     assert!(
@@ -131,6 +132,46 @@ fn nrg_dao_track_matches_both_indexes_and_the_session_count() {
         bad[at] = wrong;
         assert!(Loader::from_bytes(bad, "disc.nrg").edit().is_err());
     }
+}
+#[test]
+fn nrg_track_with_raw_sectors_is_unsupported_rather_than_missing() {
+    let mut src = Vec::new();
+    flate2::read::GzDecoder::new(&include_bytes!("../testdata/nrg/dao-xa.nrg.gz")[..])
+        .read_to_end(&mut src)
+        .unwrap();
+    let mut listed = Vec::new();
+    Loader::from_bytes(src.clone(), "disc.nrg")
+        .visit(unretro::EntryType::All, |entry| {
+            listed.push(entry.relative_path().to_owned());
+            Ok(unretro::VisitAction::Handled)
+        })
+        .unwrap();
+    let mut tx = Loader::from_bytes(src.clone(), "disc.nrg").edit().unwrap();
+    let kind = |error: Error| match error {
+        Error::Edit(e) => e.kind,
+        error => panic!("{error}"),
+    };
+    assert!(listed.iter().any(|name| name == "track01.img"));
+    for name in &listed {
+        if let Err(error) = tx.read(name) {
+            assert_eq!(kind(error), EditErrorKind::UnsupportedMember, "{name}");
+        }
+    }
+    let unsupported = EditErrorKind::UnsupportedMember;
+    assert_eq!(kind(tx.read("track01.img").unwrap_err()), unsupported);
+    assert_eq!(
+        kind(tx.replace("track01.img", []).unwrap_err()),
+        unsupported
+    );
+    assert_eq!(
+        kind(tx.container("track01.img").err().unwrap()),
+        unsupported
+    );
+    assert_eq!(
+        kind(tx.read("track99.img").unwrap_err()),
+        EditErrorKind::NotFound
+    );
+    assert_eq!(tx.commit_bytes().unwrap(), src);
 }
 #[test]
 fn nrg_keeps_pregap_and_chunk_metadata_intact() {

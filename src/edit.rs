@@ -121,14 +121,21 @@ impl EditTransaction {
         Ok(EditContainer { node })
     }
 
-    /// Return the complete edited archive in memory. Directory sources have no byte representation.
-    pub fn commit_bytes(self) -> Result<Vec<u8>> {
+    /// Reject sources without a byte representation before `commit_bytes` consumes the edits.
+    #[doc(hidden)]
+    pub fn check_byte_source(&self) -> Result<()> {
         #[cfg(target_os = "linux")]
         if matches!(self.destination, Some(Publication::Directory(_))) {
             return Err(Error::unsupported(
                 "a directory has no single-file byte representation",
             ));
         }
+        Ok(())
+    }
+
+    /// Return the complete edited archive in memory. Directory sources have no byte representation.
+    pub fn commit_bytes(self) -> Result<Vec<u8>> {
+        self.check_byte_source()?;
         self.root.into_bytes()
     }
 

@@ -1,5 +1,5 @@
 //! Stored RAR4/RAR5 records verified using independent archive tools.
-#![cfg(all(feature = "std", feature = "dos"))]
+#![cfg(all(feature = "edit", feature = "dos"))]
 
 use std::process::Command;
 use unretro::{EntryType, Loader, VisitAction};

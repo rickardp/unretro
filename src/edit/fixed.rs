@@ -14,6 +14,9 @@ type LeafValidator = fn(&[u8]) -> Result<()>;
 
 pub(crate) struct FixedEditor {
     records: Vec<(String, Range<usize>)>,
+    // Listed by the reader but not editable; indexed after `records`.
+    #[cfg(any(feature = "dos", feature = "macintosh"))]
+    unsupported: Vec<String>,
     xor: u8,
     forks: bool,
     case_sensitive: bool,
@@ -24,6 +27,8 @@ impl FixedEditor {
     pub(crate) fn new(xor: u8) -> Self {
         Self {
             records: Vec::new(),
+            #[cfg(any(feature = "dos", feature = "macintosh"))]
+            unsupported: Vec::new(),
             xor,
             forks: false,
             case_sensitive: false,
@@ -66,11 +71,27 @@ impl FixedEditor {
         self.records.push((name, range));
         Ok(())
     }
+
+    #[cfg(any(feature = "dos", feature = "macintosh"))]
+    pub(crate) fn push_unsupported(&mut self, name: String, budget: &mut Budget) -> Result<()> {
+        budget.charge(1, name.len(), 0)?;
+        self.unsupported.push(name);
+        Ok(())
+    }
+
+    fn record(&self, index: usize) -> Result<&(String, Range<usize>)> {
+        self.records
+            .get(index)
+            .ok_or_else(|| Error::unsupported("stored encoding of this record cannot be edited"))
+    }
 }
 
 impl ArchiveEditor for FixedEditor {
     fn members(&self) -> Box<dyn Iterator<Item = MemberName<'_>> + '_> {
-        Box::new(self.records.iter().map(|(name, _)| MemberName {
+        let names = self.records.iter().map(|(name, _)| name);
+        #[cfg(any(feature = "dos", feature = "macintosh"))]
+        let names = names.chain(&self.unsupported);
+        Box::new(names.map(|name| MemberName {
             path: name,
             alternate: None,
             directory: false,
@@ -94,11 +115,11 @@ impl ArchiveEditor for FixedEditor {
             "adding a record changes the container layout",
         ))
     }
-    fn can_replace(&self, _: usize) -> Result<()> {
-        Ok(())
+    fn can_replace(&self, index: usize) -> Result<()> {
+        self.record(index).map(|_| ())
     }
     fn validate_size(&self, i: usize, len: usize) -> Result<()> {
-        let (name, range) = &self.records[i];
+        let (name, range) = self.record(i)?;
         if range.len() != len {
             return Err(Error::edit(
                 EditErrorKind::UnsupportedMember,
@@ -115,14 +136,15 @@ impl ArchiveEditor for FixedEditor {
         }
         Ok(())
     }
-    fn can_enter(&self, _: usize) -> Result<()> {
+    fn can_enter(&self, index: usize) -> Result<()> {
+        self.record(index)?;
         if self.leaf_validator.is_some() {
             return Err(Error::unsupported("record is a leaf payload"));
         }
         Ok(())
     }
     fn member(&self, bytes: &[u8], i: usize, limit: u64) -> Result<MemberData> {
-        let range = self.records[i].1.clone();
+        let range = self.record(i)?.1.clone();
         if self.xor == 0 {
             return Ok(MemberData::Range(range));
         }

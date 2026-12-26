@@ -293,7 +293,7 @@ fn parse_header<'a>(header: &'a [u8], cost: &mut u64) -> Option<RawHeader<'a>> {
     (path_len <= MAX_PATH as u64).then_some(raw)
 }
 
-#[cfg(feature = "std")]
+#[cfg(feature = "edit")]
 pub(crate) struct EditHeader {
     pub entry: LzhEntry,
     pub header_crc: Option<usize>,
@@ -301,7 +301,7 @@ pub(crate) struct EditHeader {
     pub safe: bool,
 }
 
-#[cfg(feature = "std")]
+#[cfg(feature = "edit")]
 pub(crate) fn edit_header(bytes: &[u8], offset: usize) -> Option<EditHeader> {
     let h = parse_header(bytes, &mut 0)?;
     let safe = h.editable_extensions

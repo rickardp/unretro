@@ -140,7 +140,7 @@ Root vs recoverable behavior:
 
 Public feature toggles in `Cargo.toml`:
 
-- `std`, `common`, `xz`, `macintosh`, `amiga`, `game`, `dos`, `next`, `beos`, `lisa`,
+- `std`, `edit`, `common`, `xz`, `macintosh`, `amiga`, `game`, `dos`, `next`, `beos`, `lisa`,
   `full`, `all`, `wasm`.
 
 There are no internal backend toggles: every reader is native and part of its public
@@ -148,6 +148,8 @@ feature.
 
 What the features add:
 
+- `edit` (implies `std`): the edit transaction (`src/edit/`), the format writers and the
+  third-party encoders they use. Readers never depend on it.
 - `common` alone: ZIP, GZIP, BZIP2 and TAR, with native readers (`formats/common/zip.rs`,
   `gzip.rs`, `bzip2_container.rs`, `tar.rs`) over native inflate and bzip2 decoders
   (`formats/common/inflate.rs`, `bzip2.rs`) that have no dependencies and build for

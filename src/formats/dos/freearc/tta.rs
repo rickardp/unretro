@@ -14,6 +14,8 @@ const MAX_BLOCK: usize = 1 << 28;
 const LONG_UNARY: u32 = 50;
 
 const MAX_ORDER: usize = 32;
+// Work of setting up the filters of a signal.
+const SIGNAL_WORK: u64 = 1024;
 // How far the rows of a filter move before they are shifted back.
 const SLACK: usize = 128;
 
@@ -395,6 +397,9 @@ impl<'a> Tta<'a> {
         let frame = format.channels * format.width;
         let frames = size / frame;
         let count = frames * format.signals();
+        self.input
+            .work()
+            .charge(format.signals() as u64 * SIGNAL_WORK)?;
         self.packed.clear();
         if format.raw {
             self.input.read_exact(count * 4, &mut self.packed)?;

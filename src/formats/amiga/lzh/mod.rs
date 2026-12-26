@@ -17,7 +17,7 @@ use crate::compat::{String, Vec, format};
 use crate::error::{Error, Result};
 use crate::limits::max_decompressed_size;
 
-#[cfg(feature = "std")]
+#[cfg(feature = "edit")]
 pub(crate) use {crc::update as crc_update, header::edit_header};
 
 use window::Window;

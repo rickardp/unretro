@@ -1,5 +1,5 @@
 //! Fixed-size fork replacement across bare Macintosh volumes.
-#![cfg(all(feature = "std", feature = "macintosh"))]
+#![cfg(all(feature = "edit", feature = "macintosh"))]
 use flate2::read::GzDecoder;
 use std::io::Read;
 use unretro::Loader;
@@ -45,6 +45,17 @@ fn changes_only_existing_fork_bytes_on_four_mac_filesystems() {
     }
 }
 #[test]
+fn locked_file_is_unsupported_rather_than_missing() {
+    let mut bytes = image(MFS);
+    let name = bytes.windows(6).position(|w| w == b"Readme").unwrap();
+    bytes[name - 51] |= 1;
+    let mut tx = Loader::from_bytes(bytes, "volume").edit().unwrap();
+    let Err(unretro::Error::Edit(err)) = tx.replace("Readme", b"replaced") else {
+        panic!("a locked file was replaced");
+    };
+    assert_eq!(err.kind, unretro::EditErrorKind::UnsupportedMember);
+}
+#[test]
 fn rejects_dirty_hfs_and_invalid_mfs_allocation() {
     let mut bytes = image(include_bytes!("../testdata/mac-edit/plus.img.gz"));
     bytes[1024 + 6] &= !1;
@@ -75,9 +86,10 @@ fn mfs_batch_updates_both_forks_and_preserves_the_allocation_map() {
 fn verified_udif_updates_its_checksums_and_limits_decoded_storage() {
     use unretro::{EditErrorKind, EditLimits, Error};
     let source = image(include_bytes!("../testdata/mac-edit/mfs-udco.dmg.gz"));
-    let limited = EditLimits {
-        max_retained_bytes: 512,
-        ..Default::default()
+    let limited = {
+        let mut limits = EditLimits::default();
+        limits.max_retained_bytes = 512;
+        limits
     };
     assert!(
         matches!(Loader::from_bytes(source.clone(),"disk.dmg").edit_with_limits(limited), Err(Error::Edit(e)) if e.kind == EditErrorKind::ResourceLimit)
@@ -179,9 +191,10 @@ const UDBZ_THRESHOLD: &[u8] = include_bytes!("../testdata/mac-edit/mfs-udbz-thre
 
 fn shrink_udif_at_expansion_limit(max_output_bytes: u64) -> unretro::Result<Vec<u8>> {
     let source = image(UDBZ_THRESHOLD);
-    let limits = unretro::EditLimits {
-        max_output_bytes,
-        ..Default::default()
+    let limits = {
+        let mut limits = unretro::EditLimits::default();
+        limits.max_output_bytes = max_output_bytes;
+        limits
     };
     let mut tx = Loader::from_bytes(source, "disk.dmg").edit_with_limits(limits)?;
     tx.replace("Readme", [0; 1024])?;

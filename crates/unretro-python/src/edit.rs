@@ -28,13 +28,13 @@ impl PyEditLimits {
         max_name_bytes: usize,
         max_output_bytes: u64,
     ) -> Self {
-        Self(EditLimits {
-            max_input_bytes,
-            max_retained_bytes,
-            max_members,
-            max_name_bytes,
-            max_output_bytes,
-        })
+        let mut limits = EditLimits::default();
+        limits.max_input_bytes = max_input_bytes;
+        limits.max_retained_bytes = max_retained_bytes;
+        limits.max_members = max_members;
+        limits.max_name_bytes = max_name_bytes;
+        limits.max_output_bytes = max_output_bytes;
+        Self(limits)
     }
 
     #[getter]
@@ -95,7 +95,7 @@ impl PyEditContainer {
 impl PyEditContainer {
     /// Open a child archive in the same transaction.
     fn container(&self, py: Python<'_>, path: &str) -> PyResult<Self> {
-        py.allow_threads(|| self.with_container(|view| view.container(path).map(|_| ())))?;
+        py.detach(|| self.with_container(|view| view.container(path).map(|_| ())))?;
         let mut chain = self.chain.clone();
         chain.push(path.to_owned());
         Ok(Self {
@@ -106,23 +106,23 @@ impl PyEditContainer {
 
     /// Read the whole member from the staged archive.
     fn read<'py>(&self, py: Python<'py>, path: &str) -> PyResult<Bound<'py, PyBytes>> {
-        let bytes = py.allow_threads(|| self.with_container(|view| view.read(path)))?;
+        let bytes = py.detach(|| self.with_container(|view| view.read(path)))?;
         Ok(PyBytes::new(py, &bytes))
     }
 
     /// Stage a new file.
     fn add(&self, py: Python<'_>, path: &str, data: &[u8]) -> PyResult<()> {
-        py.allow_threads(|| self.with_container(|view| view.add(path, data)))
+        py.detach(|| self.with_container(|view| view.add(path, data)))
     }
 
     /// Stage replacement of an existing file.
     fn replace(&self, py: Python<'_>, path: &str, data: &[u8]) -> PyResult<()> {
-        py.allow_threads(|| self.with_container(|view| view.replace(path, data)))
+        py.detach(|| self.with_container(|view| view.replace(path, data)))
     }
 
     /// Stage deletion of an existing file.
     fn delete(&self, py: Python<'_>, path: &str) -> PyResult<()> {
-        py.allow_threads(|| self.with_container(|view| view.delete(path)))
+        py.detach(|| self.with_container(|view| view.delete(path)))
     }
 }
 
@@ -147,12 +147,19 @@ impl PyEditTransaction {
 
 #[pymethods]
 impl PyEditTransaction {
-    /// Consume the transaction and return the complete archive as bytes.
+    /// Consume the transaction, even on failure, and return the complete archive as bytes.
+    /// A directory source raises `ValueError` and stays open.
     fn commit_bytes<'py>(slf: PyRef<'py, Self>, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
         let base = slf.into_super();
         let base = &*base;
-        let bytes = py.allow_threads(|| {
-            let root = base.lock()?.take().ok_or_else(closed)?;
+        let bytes = py.detach(|| {
+            let mut state = base.lock()?;
+            let checked = state.as_ref().ok_or_else(closed)?.check_byte_source();
+            let root = if checked.is_ok() { state.take() } else { None };
+            // Error conversion attaches to the interpreter, so release the lock first.
+            drop(state);
+            checked.map_err(to_py_err)?;
+            let root = root.ok_or_else(closed)?;
             root.commit_bytes().map_err(to_py_err)
         })?;
         Ok(PyBytes::new(py, &bytes))
@@ -162,7 +169,7 @@ impl PyEditTransaction {
     fn commit(slf: PyRef<'_, Self>, py: Python<'_>) -> PyResult<()> {
         let base = slf.into_super();
         let base = &*base;
-        py.allow_threads(|| {
+        py.detach(|| {
             let mut state = base.lock()?;
             let root = state.take().ok_or_else(closed)?;
             let result = root.commit().map_err(|failure| {

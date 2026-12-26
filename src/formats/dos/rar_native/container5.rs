@@ -6,7 +6,7 @@
 //! packed data; [`read_stored`], [`verify_pieces`] and [`Verifier`] cover what
 //! the container layer owes at extraction. Deciphering is out of scope.
 
-#[cfg(feature = "std")]
+#[cfg(feature = "edit")]
 pub(crate) mod edit;
 
 use crate::compat::{FastMap, String, Vec, format};

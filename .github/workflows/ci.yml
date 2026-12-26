@@ -29,23 +29,23 @@ jobs:
       - name: Run tests (no default features)
         run: cargo test --no-default-features
       - name: Run tests (common only)
-        run: cargo test --no-default-features --features std,common
+        run: cargo test --no-default-features --features std,edit,common
       - name: Run tests (xz only)
-        run: cargo test --no-default-features --features std,xz
+        run: cargo test --no-default-features --features std,edit,xz
       - name: Run tests (macintosh only)
-        run: cargo test --no-default-features --features std,macintosh
+        run: cargo test --no-default-features --features std,edit,macintosh
       - name: Run tests (amiga only)
-        run: cargo test --no-default-features --features std,amiga
+        run: cargo test --no-default-features --features std,edit,amiga
       - name: Run tests (game only)
-        run: cargo test --no-default-features --features std,game
+        run: cargo test --no-default-features --features std,edit,game
       - name: Run tests (dos only)
-        run: cargo test --no-default-features --features std,dos
+        run: cargo test --no-default-features --features std,edit,dos
       - name: Run tests (next only)
-        run: cargo test --no-default-features --features std,next
+        run: cargo test --no-default-features --features std,edit,next
       - name: Run tests (beos only)
-        run: cargo test --no-default-features --features std,beos
+        run: cargo test --no-default-features --features std,edit,beos
       - name: Run tests (lisa only)
-        run: cargo test --no-default-features --features std,lisa
+        run: cargo test --no-default-features --features std,edit,lisa
 
   clippy:
     name: Clippy
@@ -59,6 +59,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Clippy (all features)
         run: cargo clippy --all-targets --all-features
+      - name: Clippy (all formats, without editing)
+        run: cargo clippy --all-targets --no-default-features --features std,full
 
   wasm:
     name: wasm32 no_std build
@@ -72,6 +74,27 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Check (no_std, wasm)
         run: cargo check --lib --target wasm32-unknown-unknown --no-default-features --features no_std,wasm
+      - name: Check (no_std, one format family at a time)
+        run: |
+          for family in common xz macintosh amiga game dos next beos lisa; do
+            echo "::group::no_std,$family"
+            cargo check --lib --target wasm32-unknown-unknown --no-default-features --features "no_std,$family"
+            echo "::endgroup::"
+          done
+
+  docs:
+    name: Rustdoc
+    runs-on: ubuntu-latest
+    env:
+      RUSTDOCFLAGS: -Dwarnings
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.85"
+      - uses: Swatinem/rust-cache@v2
+      - name: Build documentation
+        run: cargo doc --no-deps --lib --features full
 
   fmt:
     name: Format

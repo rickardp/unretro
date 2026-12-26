@@ -337,6 +337,7 @@ pub(super) fn open(bytes: &[u8], h: &[u8], budget: &mut Budget) -> Result<FixedE
         let path = elements.join("/");
         members.path(&path, budget)?;
         if !file.writable || matches!(path.as_str(), ".journal" | ".journal_info_block") {
+            members.unsupported.push(path);
             continue;
         }
         for (i, range) in file.forks.into_iter().enumerate() {
@@ -347,6 +348,8 @@ pub(super) fn open(bytes: &[u8], h: &[u8], budget: &mut Budget) -> Result<FixedE
                     format!("{path}/..namedfork/rsrc")
                 };
                 members.records.push((name, r));
+            } else if i == 0 {
+                members.unsupported.push(path.clone());
             }
         }
     }

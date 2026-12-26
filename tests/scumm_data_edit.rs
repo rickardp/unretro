@@ -1,5 +1,5 @@
 //! Layout-preserving SCUMM chunk replacement.
-#![cfg(all(feature = "std", feature = "game"))]
+#![cfg(all(feature = "edit", feature = "game"))]
 use unretro::Loader;
 
 #[test]

@@ -1,35 +1,33 @@
 // Buffered bytes of the stage before a decoder.
 
 use super::codec::{Decoded, Stream};
+use super::work::Work;
 use crate::compat::{Box, Vec};
 
 pub(super) const TRUNCATED: &str = "has a truncated compressed stream";
-const TOO_LONG: &str = "expands beyond the size of the block";
 
 pub(super) struct Input<'a> {
     stream: Box<Stream<'a>>,
     piece: Vec<u8>,
     used: usize,
-    // Bytes the stage may still produce.
-    left: u64,
+    // Pays for all that the stage produces.
+    work: &'a Work,
     failed: Option<&'static str>,
 }
 
 impl<'a> Input<'a> {
-    pub(super) fn new(stream: Stream<'a>) -> Self {
+    pub(super) fn new(stream: Stream<'a>, work: &'a Work) -> Self {
         Self {
             stream: Box::new(stream),
             piece: Vec::new(),
             used: 0,
-            left: u64::MAX,
+            work,
             failed: None,
         }
     }
 
-    // Fails once the stage has produced more than `limit` bytes.
-    pub(super) const fn limited(mut self, limit: u64) -> Self {
-        self.left = limit;
-        self
+    pub(super) const fn work(&self) -> &'a Work {
+        self.work
     }
 
     // Unread bytes at hand, fetching more if there are none; empty at the end.
@@ -47,12 +45,10 @@ impl<'a> Input<'a> {
                     return Err(why);
                 }
             }
-            if let Some(left) = self.left.checked_sub(self.piece.len() as u64) {
-                self.left = left;
-            } else {
-                self.piece.clear();
-                self.failed = Some(TOO_LONG);
-                return Err(TOO_LONG);
+            if let Err(why) = self.work.charge(self.piece.len() as u64) {
+                self.piece = Vec::new();
+                self.failed = Some(why);
+                return Err(why);
             }
         }
         Ok(&self.piece[self.used..])

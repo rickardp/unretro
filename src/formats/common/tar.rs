@@ -5,7 +5,7 @@ use crate::limits::{checked_output_size, zeroed_buffer};
 use crate::sanitize_archive_path;
 use crate::{Container, ContainerInfo, Entry, Metadata, Timestamp};
 
-#[cfg(feature = "std")]
+#[cfg(feature = "edit")]
 pub(crate) mod edit;
 
 const BLOCK: usize = 512;

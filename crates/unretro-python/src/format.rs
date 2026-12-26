@@ -6,7 +6,7 @@ use unretro::ContainerFormat;
 /// Container format enumeration.
 ///
 /// Represents the type of container/archive format.
-#[pyclass(name = "ContainerFormat", eq, eq_int)]
+#[pyclass(name = "ContainerFormat", eq, eq_int, from_py_object)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PyContainerFormat {
     /// Filesystem directory.

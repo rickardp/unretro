@@ -113,6 +113,8 @@ impl RarEditor {
         let mut members = BTreeMap::<usize, Vec<usize>>::new();
         for (i, rec) in self.records.iter_mut().enumerate() {
             if rec.directory {
+                // RAR 1.5 gives directories a compressed method; they carry no coded data.
+                rec.codec = None;
                 continue;
             }
             if rec.codec.is_none() {

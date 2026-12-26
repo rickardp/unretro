@@ -14,6 +14,8 @@ use crate::error::{Error, Result};
 use crate::format::ContainerFormat;
 #[cfg(all(feature = "macintosh", feature = "std"))]
 use crate::formats::macintosh::resource_fork;
+#[cfg(feature = "dos")]
+use crate::limits::{NESTING_FLOOR, NESTING_RATIO};
 use crate::limits::{NestingBudget, NestingCharge};
 use crate::source::{MmapStrategy, Source};
 use crate::{Container, ContainerInfo, DEFAULT_MAX_DEPTH, Entry, EntryType};
@@ -24,6 +26,8 @@ use crate::formats::common::bzip2_container::{Bzip2Container, is_bzip2_file};
 use crate::formats::common::compress::{CompressContainer, is_compress_file};
 #[cfg(feature = "std")]
 use crate::formats::common::directory::DirectoryContainer;
+#[cfg(all(feature = "std", feature = "dos"))]
+use crate::formats::common::directory::SiblingFiles;
 #[cfg(feature = "common")]
 use crate::formats::common::gzip::{GzipContainer, is_gzip_file};
 #[cfg(feature = "common")]
@@ -427,7 +431,7 @@ enum PathFilter {
 impl Loader {
     /// Stage whole-file edits to a supported archive or, on Linux, a flat directory.
     #[cfg(all(
-        feature = "std",
+        feature = "edit",
         any(
             feature = "common",
             feature = "game",
@@ -446,7 +450,7 @@ impl Loader {
 
     /// Stage edits with explicit transaction-wide resource limits.
     #[cfg(all(
-        feature = "std",
+        feature = "edit",
         any(
             feature = "common",
             feature = "game",
@@ -789,17 +793,17 @@ impl Loader {
                     }
 
                     #[cfg(feature = "dos")]
+                    let siblings = SiblingFiles::default();
+                    #[cfg(feature = "dos")]
                     if let Some(container) = open_file_set(
                         source.as_slice(),
                         &path_str,
                         path_str.clone(),
                         self.max_depth,
                         format,
-                        &|name| {
-                            let name = last_path_component(name);
-                            [name.to_string(), name.to_lowercase(), name.to_uppercase()]
-                                .iter()
-                                .find_map(|name| fs::read(path.with_file_name(name)).ok())
+                        &|name, limit, accepts| {
+                            let path = path.with_file_name(last_path_component(name));
+                            siblings.read(&path, limit, accepts)
                         },
                     )? {
                         return Ok((Some(source), container));
@@ -1094,10 +1098,24 @@ where
         core::cell::RefCell::new(crate::compat::FastMap::<String, ()>::default());
     #[cfg(feature = "dos")]
     let deferred_volumes = core::cell::RefCell::new(Vec::<DeferredVolume>::new());
+    #[cfg(feature = "dos")]
+    let reloads = core::cell::RefCell::new(Reloads::new());
+    #[cfg(feature = "macintosh")]
+    let unread_sidecars = core::cell::RefCell::new(crate::compat::FastMap::<String, ()>::default());
+    #[cfg(feature = "macintosh")]
+    let is_root_fork = is_root_container
+        && matches!(
+            container.info().format,
+            ContainerFormat::ResourceFork | ContainerFormat::AppleDouble
+        );
     // `late` for an entry held back until the container had been visited.
     let mut visit_entry = |entry: &Entry<'_>, late: bool| -> Result<bool> {
         if let Some(budget) = nesting.as_deref_mut().filter(|_| !late) {
             budget.spend(entry.data.len());
+        }
+        #[cfg(feature = "dos")]
+        if !late {
+            reloads.borrow_mut().allow_for(entry.data.len());
         }
 
         // Apply path filter if set - must match whole path segments.
@@ -1201,7 +1219,12 @@ where
                     && apple_double::is_apple_double_file(entry.data)
             }) {
                 let companion = apple_double::data_fork_path(rel);
-                if companion.as_deref().is_some_and(|c| container.has_file(c)) {
+                // Unless reading it for the companion has failed.
+                if companion.as_deref().is_some_and(|c| container.has_file(c))
+                    && !unread_sidecars
+                        .borrow()
+                        .contains_key(&container.sibling_key(rel))
+                {
                     return Ok(true);
                 }
                 if !apple_double::is_standalone_apple_double(entry.data)
@@ -1212,9 +1235,18 @@ where
                 }
                 (None, None)
             } else if let Some(rel) = rel.as_deref() {
-                let sidecar_data = apple_double::resource_fork_paths(rel)
-                    .into_iter()
-                    .find_map(|p| container.read_file(&p));
+                let sidecar_data =
+                    apple_double::resource_fork_paths(rel)
+                        .into_iter()
+                        .find_map(|p| {
+                            let data = container.read_file(&p);
+                            if data.is_none() && container.has_file(&p) {
+                                unread_sidecars
+                                    .borrow_mut()
+                                    .insert(container.sibling_key(&p), ());
+                            }
+                            data
+                        });
                 match sidecar_data.as_deref() {
                     Some(data) if apple_double::is_apple_double_file(data) => {
                         match apple_double::AppleDoubleFile::parse(data) {
@@ -1323,11 +1355,7 @@ where
 
             #[cfg(feature = "macintosh")]
             {
-                entry_with_format.root_resource_fork = is_root_container
-                    && matches!(
-                        container.info().format,
-                        ContainerFormat::ResourceFork | ContainerFormat::AppleDouble
-                    )
+                entry_with_format.root_resource_fork = is_root_fork
                     && entry.path.strip_suffix(RESOURCE_FORK_SUFFIX) == Some(prefix.as_str());
             }
 
@@ -1386,6 +1414,26 @@ where
                 } else {
                     None
                 };
+                #[cfg(feature = "dos")]
+                let cue = cue.or_else(|| {
+                    open_file_set(
+                        entry.data,
+                        entry.path,
+                        entry.path.to_string(),
+                        depth - 1,
+                        detected_format,
+                        &|path, limit, accepts| {
+                            let path = extract_relative_path(path, &prefix)?;
+                            let path = container.find_sibling(&path)?;
+                            let key = container.sibling_key(&path);
+                            let limit = limit.min(reloads.borrow().limit(&key));
+                            let data = container.read_sibling(&path, limit, accepts)?;
+                            reloads.borrow_mut().record(key, data.len());
+                            Some(data.into_owned())
+                        },
+                    )
+                    .transpose()
+                });
                 #[cfg(not(feature = "dos"))]
                 let cue: Option<Result<Box<dyn Container>>> = None;
                 cue.unwrap_or_else(|| {
@@ -1423,12 +1471,18 @@ where
                 })
             };
             #[cfg(feature = "dos")]
+            if let Some(budget) = nesting.as_deref_mut() {
+                budget.spend(reloads.borrow_mut().take_spent());
+            }
+            #[cfg(feature = "dos")]
             if let Ok(opened) = &open_result {
                 for name in opened.consumed_siblings() {
                     if let Some(relative) = extract_relative_path(name, &prefix) {
+                        let found = container.find_sibling(&relative);
+                        let relative = found.as_deref().unwrap_or(&relative);
                         consumed_volumes
                             .borrow_mut()
-                            .insert(container.sibling_key(&relative), ());
+                            .insert(container.sibling_key(relative), ());
                     }
                 }
             }
@@ -1523,6 +1577,9 @@ where
 
     #[cfg(not(feature = "dos"))]
     let visit_result = container.visit(&mut |entry: &Entry<'_>| visit_entry(entry, false));
+    // Held back entries that the container no longer gives.
+    #[cfg(feature = "dos")]
+    let mut lost = Vec::new();
     #[cfg(feature = "dos")]
     let visit_result = {
         // Only a visitor error makes `visit_entry` fail.
@@ -1552,6 +1609,8 @@ where
                 let mut entry = Entry::new(&held.path, &held.container_path, &data);
                 entry.metadata = held.metadata.as_ref();
                 visitor_failed = visit_entry(&entry, true).is_err();
+            } else {
+                lost.push(held.path);
             }
         }
         // Track files whose cue sheet was not opened after all.
@@ -1563,10 +1622,20 @@ where
             if let Some(data) = container.read_file(&held.file) {
                 let entry = Entry::new(&held.path, &held.container_path, &data);
                 visitor_failed = visit_entry(&entry, true).is_err();
+            } else {
+                lost.push(held.path);
             }
         }
         visit_result
     };
+    #[cfg(feature = "dos")]
+    for path in lost {
+        report.push_diagnostic(
+            TraversalDiagnosticCode::ContainerEntriesSkipped,
+            path,
+            "held back as part of a set, but could not be read a second time",
+        );
+    }
 
     if let Some(err) = visitor_error {
         return Err(err);
@@ -1997,8 +2066,10 @@ fn open_container_internal(
             | ContainerFormat::InstallShieldZ
             | ContainerFormat::InstallShieldCab
             | ContainerFormat::InstallShieldExe,
-        ) => open_file_set(data, path, prefix.to_string(), depth, format, &|_| None)?
-            .ok_or_else(|| Error::invalid_format("Not an installer archive")),
+        ) => open_file_set(data, path, prefix.to_string(), depth, format, &|_, _, _| {
+            None
+        })?
+        .ok_or_else(|| Error::invalid_format("Not an installer archive")),
         #[cfg(feature = "dos")]
         Some(ContainerFormat::FreeArc) => Ok(Box::new(FreeArcContainer::from_bytes(
             data,
@@ -2179,18 +2250,59 @@ where
         }
     }
 
-    #[cfg(feature = "dos")]
-    {
-        let format = pre_detected_format.or_else(|| detect_format(path, Some(data)));
-        if let Some(opened) =
-            open_file_set(data, path, prefix.to_string(), depth, format, &get_sibling)?
-        {
-            return Ok(opened);
+    // For other formats, just use the normal open
+    open_container_internal(data, path, prefix, depth, options, pre_detected_format)
+}
+
+// The file at a full path, if it has at most as many bytes as given and its
+// first 36 pass the check.
+#[cfg(feature = "dos")]
+type ReadSibling<'a> = dyn Fn(&str, u64, fn(&[u8]) -> bool) -> Option<Vec<u8>> + 'a;
+
+// Bounds how often files are read again for sets that do not hold together.
+// The first reading of a file costs no more than the file did.
+#[cfg(feature = "dos")]
+struct Reloads {
+    seen: crate::compat::FastMap<String, ()>,
+    left: u64,
+    spent: usize,
+}
+
+#[cfg(feature = "dos")]
+impl Reloads {
+    fn new() -> Self {
+        Self {
+            seen: crate::compat::FastMap::default(),
+            left: NESTING_FLOOR,
+            spent: 0,
         }
     }
 
-    // For other formats, just use the normal open
-    open_container_internal(data, path, prefix, depth, options, pre_detected_format)
+    fn allow_for(&mut self, entry: usize) {
+        let more = (entry as u64).saturating_mul(NESTING_RATIO);
+        self.left = self.left.saturating_add(more);
+    }
+
+    // How large the file may be now.
+    fn limit(&self, key: &str) -> u64 {
+        if self.seen.contains_key(key) {
+            self.left
+        } else {
+            u64::MAX
+        }
+    }
+
+    fn record(&mut self, key: String, len: usize) {
+        if self.seen.insert(key, ()).is_some() {
+            self.left = self.left.saturating_sub(len as u64);
+            self.spent = self.spent.saturating_add(len);
+        }
+    }
+
+    // What has been read again since the last call.
+    fn take_spent(&mut self) -> usize {
+        core::mem::take(&mut self.spent)
+    }
 }
 
 // Opens a format whose sets are other files in the directory of `path`, which
@@ -2202,11 +2314,18 @@ fn open_file_set(
     prefix: String,
     depth: u32,
     format: Option<ContainerFormat>,
-    get_sibling: &dyn Fn(&str) -> Option<Vec<u8>>,
+    get_sibling: &ReadSibling<'_>,
 ) -> Result<Option<Box<dyn Container>>> {
     let directory = &path[..path.len() - last_path_component(path).len()];
+    // The files of one set are held in memory together.
+    let left = core::cell::Cell::new(crate::MAX_DECOMPRESSED_SIZE);
     // Names come from the archive and never leave its directory.
-    let named = |name: &str| get_sibling(&format!("{directory}{}", last_path_component(name)));
+    let named = |name: &str, accepts: fn(&[u8]) -> bool| {
+        let path = format!("{directory}{}", last_path_component(name));
+        let data = get_sibling(&path, left.get(), accepts)?;
+        left.set(left.get().saturating_sub(data.len() as u64));
+        Some(data)
+    };
     let full_names = |names: &[String]| {
         names
             .iter()
@@ -2220,7 +2339,7 @@ fn open_file_set(
                 prefix,
                 depth,
                 last_path_component(path),
-                &named,
+                &|name| named(name, cab::starts_volume),
             )?;
             let consumed = full_names(opened.consumed_siblings());
             (Box::new(opened), consumed)
@@ -2231,7 +2350,7 @@ fn open_file_set(
                 prefix,
                 depth,
                 last_path_component(path),
-                &named,
+                &|name| named(name, installshield_z::starts_volume),
             )?;
             let consumed = full_names(opened.consumed_siblings());
             (Box::new(opened), consumed)
@@ -2242,7 +2361,7 @@ fn open_file_set(
                 prefix,
                 depth,
                 last_path_component(path),
-                &named,
+                &|name| named(name, is_installshield_cabinet),
             )?;
             let consumed = full_names(opened.consumed_siblings());
             (Box::new(opened), consumed)
@@ -2253,7 +2372,7 @@ fn open_file_set(
                 prefix,
                 depth,
                 last_path_component(path),
-                &named,
+                &|_| None,
             )?;
             let consumed = full_names(opened.consumed_siblings());
             (Box::new(opened), consumed)
@@ -2268,7 +2387,11 @@ fn open_file_set(
 fn file_set_position(path: &str, data: &[u8], container: &dyn Container) -> Option<usize> {
     let name = last_path_component(path);
     let directory = &path[..path.len() - name.len()];
-    let has_file = |name: &str| container.has_file(&format!("{directory}{name}"));
+    let has_file = |name: &str| {
+        container
+            .find_sibling(&format!("{directory}{name}"))
+            .is_some()
+    };
     [
         cab::volume_position,
         installshield_z::volume_position,
@@ -2990,6 +3113,193 @@ mod tests {
         )
         .unwrap();
         assert!(standalone_seen, "{:?}", report.diagnostics);
+    }
+
+    #[cfg(feature = "dos")]
+    #[test]
+    fn files_read_again_for_broken_sets_are_charged() {
+        // Goes on with the folder of the cabinet before; the next one of
+        // every cabinet is missing.
+        fn cabinet(index: u16) -> Vec<u8> {
+            let mut data = b"MSCF".to_vec();
+            data.resize(36, 0);
+            data[24..29].copy_from_slice(&[3, 1, 1, 0, 1]);
+            data[30] = 3;
+            data[34..36].copy_from_slice(&index.to_le_bytes());
+            let previous = index.saturating_sub(1);
+            data.extend_from_slice(format!("{previous}.cab\0\0none\0\0").as_bytes());
+            data.extend_from_slice(&[0; 8]);
+            let files = data.len() as u32;
+            data[16..20].copy_from_slice(&files.to_le_bytes());
+            data.extend_from_slice(&[1, 0, 0, 0, 0, 0, 0, 0]);
+            let folder: u16 = if index == 0 { 0xFFFE } else { 0xFFFF };
+            data.extend_from_slice(&folder.to_le_bytes());
+            data.extend_from_slice(&[0, 0, 0, 0, 0, 0, b'a', 0]);
+            data.resize(1000, 0);
+            data[8..12].copy_from_slice(&1000u32.to_le_bytes());
+            data
+        }
+        struct Files(Vec<Vec<u8>>);
+        impl Container for Files {
+            fn prefix(&self) -> &'static str {
+                "set"
+            }
+            fn info(&self) -> ContainerInfo {
+                ContainerInfo {
+                    path: "set".into(),
+                    format: ContainerFormat::FreeArc,
+                    entry_count: None,
+                }
+            }
+            fn get_file(&self, path: &str) -> Option<&[u8]> {
+                let index: usize = path.strip_suffix(".cab")?.parse().ok()?;
+                self.0.get(index).map(Vec::as_slice)
+            }
+            fn visit(&self, visitor: &mut dyn FnMut(&Entry<'_>) -> Result<bool>) -> Result<()> {
+                for (index, data) in self.0.iter().enumerate() {
+                    visitor(&Entry::new(&format!("set/{index}.cab"), "set", data))?;
+                }
+                Ok(())
+            }
+        }
+        let mut budget = NestingBudget::for_input(0);
+        let mut report = VisitReport::new("set".into());
+        visit_container_recursive(
+            &Files((0..6).map(cabinet).collect()),
+            &PathFilter::None,
+            8,
+            LoaderOptions::default(),
+            EntryType::All,
+            &mut |_| Ok(VisitAction::Continue),
+            &mut report,
+            Some(&mut budget),
+            true,
+        )
+        .unwrap();
+        assert_eq!(report.visited_containers, 6);
+        // Cabinet n reads n others, only one of them for the first time.
+        let reloaded = 1 + 2 + 3 + 4;
+        let spent = 6 * (1000 + crate::limits::NESTING_OPEN_CHARGE) + reloaded * 1000;
+        let left = NESTING_FLOOR - spent - crate::limits::NESTING_OPEN_CHARGE;
+        assert_eq!(budget.open(left as usize), NestingCharge::Accepted);
+        assert_eq!(budget.open(0), NestingCharge::FirstRefused);
+    }
+
+    #[cfg(feature = "dos")]
+    #[test]
+    fn reading_files_again_is_limited() {
+        let mut reloads = Reloads::new();
+        assert_eq!(reloads.limit("a"), u64::MAX);
+        reloads.record("a".into(), 500);
+        assert_eq!(reloads.limit("a"), NESTING_FLOOR);
+        assert_eq!(reloads.take_spent(), 0);
+        reloads.record("a".into(), 500);
+        assert_eq!(reloads.limit("a"), NESTING_FLOOR - 500);
+        assert_eq!(reloads.limit("b"), u64::MAX);
+        reloads.allow_for(10);
+        assert_eq!(reloads.limit("a"), NESTING_FLOOR - 500 + 10 * NESTING_RATIO);
+        assert_eq!(reloads.take_spent(), 500);
+        assert_eq!(reloads.take_spent(), 0);
+    }
+
+    #[cfg(all(feature = "std", feature = "dos", feature = "macintosh"))]
+    #[test]
+    fn a_sidecar_that_could_not_be_read_is_not_hidden() {
+        // Lists its files but has nothing to say about them by name.
+        struct Unread(Vec<u8>);
+        impl Container for Unread {
+            fn prefix(&self) -> &'static str {
+                "x"
+            }
+            fn info(&self) -> ContainerInfo {
+                ContainerInfo {
+                    path: "x".into(),
+                    format: ContainerFormat::FreeArc,
+                    entry_count: None,
+                }
+            }
+            fn get_file(&self, _path: &str) -> Option<&[u8]> {
+                None
+            }
+            fn has_file(&self, path: &str) -> bool {
+                matches!(path, "a" | "._a")
+            }
+            fn visit(&self, visitor: &mut dyn FnMut(&Entry<'_>) -> Result<bool>) -> Result<()> {
+                visitor(&Entry::new("x/a", "x", b"data"))?;
+                visitor(&Entry::new("x/._a", "x", &self.0)).map(|_| ())
+            }
+        }
+        let mut sidecar = vec![0, 5, 0x16, 7, 0, 2, 0, 0];
+        sidecar.extend([0; 16]);
+        sidecar.extend([0, 1, 0, 0, 0, 9, 0, 0, 0, 38, 0, 0, 0, 32]);
+        sidecar.extend([b'x'; 32]);
+        let mut paths = Vec::new();
+        visit_container_recursive(
+            &Unread(sidecar),
+            &PathFilter::None,
+            8,
+            LoaderOptions::default(),
+            EntryType::All,
+            &mut |entry| {
+                paths.push(entry.path.to_string());
+                Ok(VisitAction::Handled)
+            },
+            &mut VisitReport::new("x".into()),
+            None,
+            true,
+        )
+        .unwrap();
+        assert_eq!(paths, ["x/a", "x/._a"]);
+    }
+
+    #[cfg(all(feature = "std", feature = "dos"))]
+    #[test]
+    fn a_volume_that_cannot_be_read_again_is_reported() {
+        struct Forgetful(Vec<u8>);
+        impl Container for Forgetful {
+            fn prefix(&self) -> &'static str {
+                "set"
+            }
+            fn info(&self) -> ContainerInfo {
+                ContainerInfo {
+                    path: "set".into(),
+                    format: ContainerFormat::Cab,
+                    entry_count: None,
+                }
+            }
+            fn get_file(&self, _path: &str) -> Option<&[u8]> {
+                None
+            }
+            fn has_file(&self, _path: &str) -> bool {
+                true
+            }
+            fn replay_matches(&self, _path: &str, _data: &[u8]) -> bool {
+                true
+            }
+            fn visit(&self, visitor: &mut dyn FnMut(&Entry<'_>) -> Result<bool>) -> Result<()> {
+                visitor(&Entry::new("set/set-2.cab", "set", &self.0)).map(|_| ())
+            }
+        }
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/cab/set-2.cab");
+        let mut report = VisitReport::new("set".into());
+        visit_container_recursive(
+            &Forgetful(fs::read(path).unwrap()),
+            &PathFilter::None,
+            8,
+            LoaderOptions::default(),
+            EntryType::All,
+            &mut |_| Ok(VisitAction::Continue),
+            &mut report,
+            Some(&mut NestingBudget::for_input(0)),
+            true,
+        )
+        .unwrap();
+        assert_eq!(report.visited_entries, 0);
+        let [lost] = &report.diagnostics[..] else {
+            panic!("{:?}", report.diagnostics);
+        };
+        assert_eq!(lost.path, "set/set-2.cab");
+        assert_eq!(lost.code, TraversalDiagnosticCode::ContainerEntriesSkipped);
     }
 
     #[cfg(all(feature = "std", feature = "dos", feature = "common"))]

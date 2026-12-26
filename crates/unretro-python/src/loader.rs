@@ -63,7 +63,7 @@ impl EntryFilter {
 ///     >>> loader = unretro.Loader(path="disk.img").filter_extension([".mod"])
 ///     >>> for entry in loader:
 ///     ...     process(entry)
-#[pyclass(name = "Loader")]
+#[pyclass(name = "Loader", skip_from_py_object)]
 #[derive(Clone)]
 pub struct PyLoader {
     source: LoaderSource,
@@ -143,7 +143,7 @@ impl PyLoader {
             }
         }
         let root = py
-            .allow_threads(|| {
+            .detach(|| {
                 let loader = match &self.source {
                     LoaderSource::Path(path) => Loader::from_virtual_path(path),
                     LoaderSource::Bytes { data, name } => {

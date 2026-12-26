@@ -265,7 +265,7 @@ pub(super) struct BlockMap<'a> {
     input: &'a [u8],
     blocks: usize,
     data_base: usize,
-    data_stride: usize,
+    pub(super) data_stride: usize,
     tag_base: usize,
     tag_stride: usize,
     // 0 (no tags), 12 or 20.

@@ -6,7 +6,7 @@
 //! `rar4_archive` and `rar5_archive` put the minimal container around them
 //! that the document says its tools were shown (`rar4-container.md` 18.1 A1,
 //! `rar5-container.md` 15.1 C1).
-#![cfg(all(feature = "dos", feature = "common", feature = "std"))]
+#![cfg(all(feature = "dos", feature = "common", feature = "edit"))]
 
 use std::io::Write;
 
@@ -1417,9 +1417,10 @@ fn output_limit_inside_rebuilt_solid_successor_preserves_source() {
     let (full, _) = replace_and_verify(RAR15_SOLID_PAIR, "A.TXT", &replacement);
     let second_header = 20 + 37 + u32::from_le_bytes(full[27..31].try_into().unwrap()) as usize;
     let mut edit = Loader::from_path(&path)
-        .edit_with_limits(unretro::EditLimits {
-            max_output_bytes: (second_header + 37 + 1) as u64,
-            ..Default::default()
+        .edit_with_limits({
+            let mut limits = unretro::EditLimits::default();
+            limits.max_output_bytes = (second_header + 37 + 1) as u64;
+            limits
         })
         .unwrap();
     edit.replace("A.TXT", replacement).unwrap();
@@ -1432,12 +1433,11 @@ fn output_limit_inside_rebuilt_solid_successor_preserves_source() {
 
 #[test]
 fn solid_group_declared_output_is_checked_against_edit_limits() {
-    let result = Loader::from_bytes(OLD_SOLID_PAIR.to_vec(), "test.rar").edit_with_limits(
-        unretro::EditLimits {
-            max_retained_bytes: 22,
-            ..Default::default()
-        },
-    );
+    let result = Loader::from_bytes(OLD_SOLID_PAIR.to_vec(), "test.rar").edit_with_limits({
+        let mut limits = unretro::EditLimits::default();
+        limits.max_retained_bytes = 22;
+        limits
+    });
     assert!(
         matches!(result, Err(unretro::Error::Edit(e)) if e.kind == unretro::EditErrorKind::ResourceLimit)
     );
@@ -1617,6 +1617,68 @@ fn shrinking_a_stored_member_preserves_independent_high_ratio_siblings() {
                 .unwrap()
                 .success()
         );
+    }
+}
+
+#[test]
+fn compressed_method_directories_stay_out_of_solid_groups() {
+    // RAR 1.5 stores directory records with the archive's compression method.
+    let record = |name: &str, method: u8, attributes: u8, data: &[u8]| {
+        let mut head = vec![0x74, 0, 0x80];
+        head.extend_from_slice(&(32 + name.len() as u16).to_le_bytes());
+        head.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        head.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        head.push(0);
+        head.extend_from_slice(&crc32(data).to_le_bytes());
+        head.extend_from_slice(&[0, 0, 0x21, 0x21, 15, method, name.len() as u8, 0]);
+        head.extend_from_slice(&[attributes, 0, 0, 0]);
+        head.extend_from_slice(name.as_bytes());
+        let mut out = (crc32(&head) as u16).to_le_bytes().to_vec();
+        out.extend_from_slice(&head);
+        out.extend_from_slice(data);
+        out
+    };
+    let (main, members) = RAR15_SOLID_PAIR.split_at(20);
+    let (a, b) = members.split_at(0x25 + 9);
+    let stored = record("S.TXT", 0x30, 0x20, b"stored");
+    let directory = record("DIR", 0x33, 0x10, b"");
+    let unrar = std::env::var_os("UNRETRO_UNRAR");
+    for leading in [&stored[..], &directory, b""] {
+        let input = [main, leading, a, &directory, b].concat();
+        let entries = read(&input, "test.rar").entries;
+        let replacement = b"replacement text ".repeat(40);
+        let (replaced, _) = replace_and_verify(&input, "A.TXT", &replacement);
+        assert!(
+            replaced
+                .windows(directory.len())
+                .any(|record| record == directory)
+        );
+        let mut tx = Loader::from_bytes(input, "test.rar").edit().unwrap();
+        tx.delete("A.TXT").unwrap();
+        let deleted = tx.commit_bytes().unwrap();
+        let outcome = read(&deleted, "test.rar");
+        assert!(outcome.diagnostics.is_empty(), "{:?}", outcome.diagnostics);
+        assert_eq!(
+            outcome.entries,
+            entries
+                .into_iter()
+                .filter(|(name, _)| name != "A.TXT")
+                .collect::<Vec<_>>()
+        );
+        if let Some(unrar) = &unrar {
+            for output in [&replaced, &deleted] {
+                let mut file = tempfile::NamedTempFile::new().unwrap();
+                std::io::Write::write_all(&mut file, output).unwrap();
+                assert!(
+                    std::process::Command::new(unrar)
+                        .args(["t", "-inul"])
+                        .arg(file.path())
+                        .status()
+                        .unwrap()
+                        .success()
+                );
+            }
+        }
     }
 }
 

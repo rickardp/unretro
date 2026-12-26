@@ -6,7 +6,7 @@
 
 use core::sync::atomic::{AtomicUsize, Ordering};
 
-#[cfg(feature = "std")]
+#[cfg(feature = "edit")]
 pub(crate) mod edit;
 
 use crate::compat::{Cow, FastMap, String, ToString, Vec, format};

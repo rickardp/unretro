@@ -1,5 +1,5 @@
 //! Linux publication metadata and recovery tests.
-#![cfg(all(target_os = "linux", feature = "std", feature = "game"))]
+#![cfg(all(target_os = "linux", feature = "edit", feature = "game"))]
 
 use std::fs::{self, File};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -166,4 +166,41 @@ fn same_inode_content_change_is_detected() {
     let (error, _) = tx.commit().unwrap_err().into_parts();
     assert!(matches!(error, Error::Edit(e) if e.kind == EditErrorKind::SourceChanged));
     assert_eq!(fs::read(&f.path).unwrap(), b"outside writer");
+}
+
+#[test]
+fn attributes_over_the_initial_read_buffer_survive_commit() {
+    let long_names: Vec<_> = (0..60)
+        .map(|i| (format!("user.{}{i}", "n".repeat(100)), b"v".to_vec()))
+        .collect();
+    let large_value = vec![("user.large".to_owned(), vec![b'v'; 5000])];
+    for attributes in [large_value, long_names] {
+        let f = Fixture::new();
+        let source = File::open(&f.path).unwrap();
+        for (name, value) in &attributes {
+            if let Err(error) = source.set_xattr(name, value) {
+                // Some filesystems cap a value or the whole list at one block.
+                assert!(
+                    matches!(
+                        error.raw_os_error(),
+                        Some(libc::ENOSPC | libc::E2BIG | libc::ERANGE | libc::EOPNOTSUPP)
+                    ),
+                    "{error}"
+                );
+                return;
+            }
+        }
+        let mut tx = Loader::from_path(&f.path).edit().unwrap();
+        tx.add("new", b"replacement").unwrap();
+        tx.commit().unwrap();
+        let result = File::open(&f.path).unwrap();
+        assert_ne!(
+            source.metadata().unwrap().ino(),
+            result.metadata().unwrap().ino()
+        );
+        assert_eq!(result.list_xattr().unwrap().count(), attributes.len());
+        for (name, value) in attributes {
+            assert_eq!(result.get_xattr(&name).unwrap(), Some(value), "{name}");
+        }
+    }
 }

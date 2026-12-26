@@ -63,6 +63,8 @@ pub(super) fn open(bytes: &[u8], h: &[u8], budget: &mut Budget) -> Result<FixedE
                 {
                     let start = parts[0].start;
                     members.records.push((path, start..start + logical));
+                } else if at == 22 || logical > 0 {
+                    members.unsupported.push(path);
                 }
             }
             tail = &tail[r.len()..];

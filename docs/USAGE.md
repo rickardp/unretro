@@ -732,7 +732,8 @@ and `wasm32` builds). The format is described in [freearc/README.md](freearc/REA
   `delta`, `exe`, `dispack070`, `mm`, `tta`, `ppmd`, `tor`, `grzip`, `lzp`.
   `Metadata::compression_method` is the method string of the archive. Files packed by an
   external program (`srep`, `precomp` and so on), encrypted files, and files whose data was
-  not stored (`--nodata`, `--crconly`) are left out and reported with the reason. An archive
+  not stored (`--nodata`, `--crconly`) are left out and reported with the reason, except
+  empty files, which need no data. An archive
   with encrypted headers fails to open.
 - Every file is checked against its CRC-32, including in archives of customised builds
   that use the polynomial `0x1C649071`.
@@ -742,10 +743,15 @@ and `wasm32` builds). The format is described in [freearc/README.md](freearc/REA
   during the visit; one passed as bytes or nested in another container is copied.
 - Memory use is the largest file plus what the methods need: the REP window, 1.25 times the
   LZMA dictionary, the PPMd model or one block. A file over 4 GiB is left out. All
-  output of an archive is limited to 1024 times its size (minimum 16 MiB).
+  output of an archive is limited to 1024 times its size (minimum 16 MiB), and what the
+  inner links of its method chains produce to 4 times that; files beyond are left out and
+  reported. The file list may take 1024 times the archive's size in memory (64 to 512 MiB,
+  the most being about 3 million files); directory blocks beyond are left out and reported.
 - Sets of files in the archive (InstallShield cabinets, CAB, RAR and ARJ volumes, CUE sheets)
-  open like those in other archives. Finding a file by name decodes its block again, so the
-  total is limited to 8 times the listed size.
+  open like those in other archives, and AppleDouble files (`._name`) are merged with their
+  file. Finding a file by name decodes its block again, so all lookups together are limited
+  to 8 times the listed size plus 64 MiB, and to the output limit above. Lookups beyond are
+  reported, and AppleDouble files not read by then are listed as files of their own.
 - Folder entries are not listed, and comments and recovery records are ignored. The archive
   is read-only.
 
@@ -761,13 +767,15 @@ and `wasm32` builds). The format is specified in [cab/README.md](cab/README.md).
   `quantum:N` or `lzx:N`.
 - Cabinet sets are read through their first available cabinet, which lists the files of
   every cabinet and joins files split across them. The others are looked up next to it by
-  the names stored in the cabinets and are not listed again. A missing cabinet leaves out
-  only the files that need it.
+  the names stored in the cabinets, without regard to case, and are not listed again. A
+  missing cabinet leaves out only the files that need it.
+- An executable has at most 1024 of its cabinets read.
 - Block checksums are verified. Damage leaves out the files it affects.
 - Names are UTF-8 where flagged, otherwise Windows-1252; names in other code pages, such
   as Shift-JIS, come out garbled.
 - Files are decoded while the cabinet is visited and are not kept. The cabinets of a set
-  are held in memory. The archive is read-only.
+  are held in memory; those beside the opened one may total 4 GiB. On disk they must be
+  regular files, not symbolic links. The archive is read-only.
 
 ## InstallShield Archives
 
@@ -788,7 +796,9 @@ formats are specified in [installshield/](installshield/).
   that ship outside the cabinet are counted, not listed.
 - Names before version 17 have no recorded code page and are read as UTF-8 or
   Windows-1252, so Cyrillic and Japanese ones come out garbled.
-- Sets inside an installer, a cabinet or another archive are found there.
+- Sets inside an installer, a cabinet or another archive are found there. The files of a
+  set beside the opened one may total 4 GiB, and on disk must be regular files, not
+  symbolic links.
 - Missing volumes and damaged files leave out only what they affect. Password-protected
   installers are reported as encrypted. All of these are read-only.
 
@@ -1403,7 +1413,7 @@ Behavior notes:
 
 For which compression methods replacements are verified to retain, see [compression round trips](COMPRESSION-ROUNDTRIPS.md).
 
-Use `Loader::edit()` with `std` and the Cargo feature for each format in the transaction. One transaction can edit files in several nested archives. Use `container()` for one archive boundary or `container_at(&["outer.tar", "inner.zip"])` for several. Each nested view shares its root transaction. Slashes in member names refer to directories within that archive.
+Use `Loader::edit()` with the default `edit` feature (which requires `std`) and the Cargo feature for each format in the transaction. One transaction can edit files in several nested archives. Use `container()` for one archive boundary or `container_at(&["outer.tar", "inner.zip"])` for several. Each nested view shares its root transaction. Slashes in member names refer to directories within that archive.
 
 ```rust,no_run
 use unretro::Loader;
@@ -1433,25 +1443,25 @@ Regular-file deletion is supported in TAR, ZIP, LHA, ARJ, RAR, StuffIt, CompactP
 | WAD | Unique lump names, with additions appended. | Preserves directory order, duplicate names and markers. |
 | iMUSE | Add raw iMUS tracks. Replace or delete existing supported tracks in LB83/LB23, including COMP tracks with block codecs 0–3. | Replacements retain the block codecs. The editor updates lengths and offsets when a track grows or shrinks. |
 | SCUMM, SCUMM speech and Wolf3D VSWAP | Exact-size replacement of indexed chunks, complete VOC clips, or supported pages. | Preserves external offsets and ordinal IDs. |
-| MacBinary I–III, AppleSingle, standalone AppleDouble and BinHex | Replace an existing fork or delete its resource fork. AppleSingle and standalone AppleDouble can also add missing fork descriptors. | Preserves the other fork and supported Finder metadata. Use `name/..namedfork/rsrc` for the resource fork, or `..namedfork/rsrc` in a standalone AppleDouble. |
-| Resource fork | Add, replace or delete by type and signed ID, for example `TEXT/#128`. | Retains names, IDs and map attributes. |
+| MacBinary I–III, AppleSingle, standalone AppleDouble and BinHex | Replace an existing fork or delete its resource fork. AppleSingle and standalone AppleDouble can also add missing fork descriptors, except where that would move records with unknown contents. | Preserves the other fork and supported Finder metadata. A standalone AppleDouble keeps an empty resource fork after deletion, because macOS rejects sidecars without the descriptor. Use `name/..namedfork/rsrc` for the resource fork, or `..namedfork/rsrc` in a standalone AppleDouble. |
+| Resource fork | Add, replace or delete by type and signed ID, for example `TEXT/#128`. | Retains names, IDs and map attributes. Edits that make the fork larger than 16 MiB are rejected, because the Resource Manager cannot open it. |
 | StuffIt and CompactPro | Add files at the root or in existing folders in classic StuffIt, StuffIt 5 and CompactPro. Replace individual forks, delete a resource fork, or delete a file with both forks. | StuffIt retains fork methods 0, 1, 2, 3, 13, 15, and the verified raw-Deflate variant of method 14. CompactPro retains RLE or RLE+LZH. |
 | MBR, GPT, Apple Partition Map, NeXT disk labels | Replace a partition with exactly as many bytes, or enter its filesystem. | Use zero-based slot names such as `p0.img`. Partition tables remain in place. GPT requires consistent primary and backup tables. |
-| FAT12/16/32 | Add, delete or resize regular files in supported writable directories. | Retains the disk size and updates allocation metadata. |
-| ADF, UFS1, BFS and Lisa FS | Same-size replacements on supported layouts. | For Lisa FS, the writable layouts are tagged DiskCopy and direct raw dumps. |
+| FAT12/16/32 | Add, delete or resize regular files in supported writable directories. | Retains the disk size and updates allocation metadata. Replacements keep the stored modification date. Added files are dated 1980-01-01 so that edits are reproducible. Adding to a directory clears any leftover bytes after its end marker. |
+| ADF, UFS1, BFS and Lisa FS | Same-size replacements on supported layouts. | For Lisa FS, the writable layouts are tagged DiskCopy (whose checksums are updated) and direct raw dumps. |
 | HFS, HFS Plus, HFSX and MFS | Same-size replacement of supported contiguous forks. | The editor preserves the volume layout. Supported compressed wrappers include standalone DART data forks (with the `lisa` feature) and single-segment, single-table whole-volume UDIF with raw, ADC, zlib, bzip2 or LZMA (XZ) runs and CRC32 checksums. When recompression would exceed the reader’s expansion limit, the writer adds whitespace to the image’s XML property list. |
 | RAR | Regular files in supported old-format, classic and RAR5 single-volume archives. | Replacement retains the compression method. The editor reconstructs dependent solid members and regenerates their checksums. Supported profiles include RAR 1.5, 2.0, 2.9 LZ and PPMd, and RAR5 algorithms 0 and 1. Encrypted, split, active recovery and quick-open layouts are outside this profile. |
 | ISO 9660 and UDF | Same-size replacements on plain cooked, single-session ISO or closed single physical-partition UDF with supported extents. | Preserves directory and allocation metadata. Optical bridges, bootable ISO, packet writing, and multisession layouts are outside the writable profiles. A Toast sector dump uses the writer for the volume it contains. |
-| Nero NRG and CUE/BIN | Replace supported cooked data or audio tracks with the same byte length. | Preserves track boundaries and pregaps. For CUE, enter the sheet in the enclosing archive or flat Linux directory; the transaction applies track changes to its single sibling BIN. |
+| Nero NRG and CUE/BIN | Replace supported cooked data or audio tracks with the same byte length. | Preserves track boundaries and pregaps. Tracks stored with raw sectors or subchannel data are reported as unsupported members. For CUE, enter the sheet in the enclosing archive or flat Linux directory; the transaction applies track changes to its single sibling BIN. |
 | Quake PAK | Case-insensitive names. New paths can be up to 55 UTF-8 bytes. | Keeps original name fields and member order. |
 
 For GZIP, BZIP2 and Unix compress (`common`), or XZ and legacy LZMA (`xz`), use `replace` on the sole payload or enter it with `container`. For example, `tx.container("release.tar")?.add("notes.txt", b"updated")?` edits the TAR inside `release.tgz`. Concatenated BZIP2 and XZ streams expose one logical payload. Replacements keep the stream count, each BZIP2 stream’s block-size setting, and each XZ stream’s checksum and padding. XZ retains the original filter chains and dictionary declarations when rewriting blocks. GZIP with extra fields and concatenated GZIP members remain outside the writable subset.
 
-The TAR editor rejects sparse archives and unsupported global pax attributes. It copies members with set-ID bits, extended attributes, a local pax size override, or unknown payload-dependent attributes unchanged. The ZIP editor rejects ZIP64, split, prefixed, and aligned archives. Method 95 replacements preserve concatenated XZ streams and their per-stream settings. Encrypted, special, and set-ID members and members with unrecognized extra fields retain their original records unless explicitly deleted.
+The TAR editor rejects sparse archives and unsupported global pax attributes. It copies members with set-ID bits, extended attributes, a local pax size override, or unknown payload-dependent attributes unchanged. A file cannot be replaced while a pax hard link to it stores its own copy of the data. The ZIP editor rejects ZIP64, split, prefixed, and aligned archives. Method 95 replacements preserve concatenated XZ streams and their per-stream settings. Encrypted, special, and set-ID members and members with unrecognized extra fields retain their original records unless explicitly deleted.
 
 Use a normalized relative path with `add`. Existing spellings such as `./notes` reserve the same name as `notes`. The editor reserves implicit directories and rejects file/directory conflicts, ambiguous targets, and overlapping edits. When an unflagged ZIP name has different UTF-8 and code page 437 spellings, both are reserved. Path-addressed edits require an unambiguous stored identity. Traversal includes empty PAK files.
 
-`Loader::edit_with_limits(EditLimits { .. })` accepts transaction-wide limits for the root snapshot, retained decoded and staged data, member count, member names, and bytes emitted during a commit. Edited child archives can spill to temporary storage. Dropping the transaction discards staged changes. For a single-file root, `commit_bytes()` returns the complete edited file on every platform.
+`Loader::edit_with_limits` takes an `EditLimits`: start from `EditLimits::default()` and assign the fields to change. It sets transaction-wide limits for the root snapshot, retained decoded and staged data, member count, member names, and bytes emitted during a commit. Edited child archives can spill to temporary storage. Dropping the transaction discards staged changes. For a single-file root, `commit_bytes()` returns the complete edited file on every platform.
 
 ### Publishing a file
 
@@ -1480,4 +1490,4 @@ Member operations return `Error::Edit` for edit-specific failures. Its `kind` di
 
 Open the named directory with `Loader::from_path(directory).edit()?` to add, replace or delete sibling files in one publication. This works for loose pairs such as a data file and its AppleDouble sidecar, or prebuilt segments of an archive. Use a dedicated flat directory containing only regular files with a single hard link. The caller must control the directory and its parent and coordinate writers. The directory and its files acquire new inodes on a changed commit. Existing files keep their ownership, permissions and supported attributes. New files are owned by the publishing process with mode `0600`.
 
-The filesystem must support unnamed temporary files and atomic directory exchange. The publisher stages and syncs the complete set, exchanges directories, and attempts to sync both parent directories before removing the previous generation. If either sync fails, the new directory is already visible. The error kind is `PublishedDurabilityUnknown`, the previous generation is retained, and `into_parts()` returns `None` for the transaction. Replaying the edits would apply them twice. A crash may leave a hidden sibling staging directory. `commit_bytes()` applies to single-file sources. [Directory publication decision](adrs/003-linux-directory-exchange.md)
+The filesystem must support unnamed temporary files and atomic directory exchange. The publisher stages and syncs the complete set, exchanges directories, and attempts to sync both parent directories before removing the previous generation. If either sync fails, the new directory is already visible. The error kind is `PublishedDurabilityUnknown`, the previous generation is retained, and `into_parts()` returns `None` for the transaction. Replaying the edits would apply them twice. A failure before the exchange removes the staged copy. A directory that denies its owner write access cannot be exchanged by an unprivileged process. A crash may leave a hidden sibling staging directory. `commit_bytes()` applies to single-file sources. [Directory publication decision](adrs/003-linux-directory-exchange.md)

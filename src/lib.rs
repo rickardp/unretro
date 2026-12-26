@@ -13,7 +13,7 @@ use core::fmt;
 
 mod compat;
 #[cfg(all(
-    feature = "std",
+    feature = "edit",
     any(
         feature = "common",
         feature = "game",
@@ -28,7 +28,7 @@ mod compat;
 ))]
 mod edit;
 #[cfg(all(
-    feature = "std",
+    feature = "edit",
     any(
         feature = "common",
         feature = "game",
@@ -408,7 +408,7 @@ pub(crate) trait Container: Send + Sync {
         &[]
     }
 
-    #[cfg(feature = "dos")]
+    #[cfg(any(feature = "macintosh", feature = "dos"))]
     fn sibling_key(&self, path: &str) -> compat::String {
         path.to_lowercase()
     }
@@ -479,6 +479,25 @@ pub(crate) trait Container: Send + Sync {
     #[cfg(any(feature = "macintosh", feature = "dos"))]
     fn has_file(&self, path: &str) -> bool {
         self.get_file(path).is_some()
+    }
+
+    // The path of the file that a set of archives calls `path`.
+    #[cfg(feature = "dos")]
+    fn find_sibling(&self, path: &str) -> Option<compat::String> {
+        self.has_file(path).then(|| path.into())
+    }
+
+    // The file at a path from `find_sibling`, if it has at most `limit` bytes
+    // and `accepts` its first 36.
+    #[cfg(feature = "dos")]
+    fn read_sibling(
+        &self,
+        path: &str,
+        limit: u64,
+        accepts: fn(&[u8]) -> bool,
+    ) -> Option<compat::Cow<'_, [u8]>> {
+        self.read_file(path)
+            .filter(|data| data.len() as u64 <= limit && accepts(&data[..data.len().min(36)]))
     }
 
     /// Whether a directory exists at `path`, for containers that can tell.

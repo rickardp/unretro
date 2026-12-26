@@ -24,7 +24,7 @@ pub(crate) struct Unxz {
 }
 
 #[cfg(all(
-    feature = "std",
+    feature = "edit",
     any(feature = "xz", feature = "common", feature = "macintosh")
 ))]
 pub(crate) mod encode;

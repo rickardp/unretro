@@ -1,5 +1,5 @@
 //! Transactional edits of concatenated BZIP2 streams.
-#![cfg(all(feature = "std", feature = "common"))]
+#![cfg(all(feature = "edit", feature = "common"))]
 
 use bzip2::{Compression, bufread::BzDecoder, write::BzEncoder};
 use std::io::{Read, Write};
@@ -72,13 +72,15 @@ fn validates_later_streams_trailing_bytes_and_aggregate_limits() {
         assert!(Loader::from_bytes(invalid, "item.bz2").edit().is_err());
     }
     for limits in [
-        EditLimits {
-            max_members: 3,
-            ..Default::default()
+        {
+            let mut limits = EditLimits::default();
+            limits.max_members = 3;
+            limits
         },
-        EditLimits {
-            max_retained_bytes: 9,
-            ..Default::default()
+        {
+            let mut limits = EditLimits::default();
+            limits.max_retained_bytes = 9;
+            limits
         },
     ] {
         assert!(matches!(

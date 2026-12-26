@@ -1,5 +1,5 @@
 //! Whole-file transactions on single-member gzip streams.
-#![cfg(all(feature = "common", feature = "std"))]
+#![cfg(all(feature = "common", feature = "edit"))]
 use std::io::{Read, Write};
 
 use flate2::{Compression, GzBuilder, read::GzDecoder};
@@ -48,9 +48,10 @@ fn refuses_concatenation_trailing_data_bad_crc_extra_fields_and_expansion_above_
     ] {
         assert!(Loader::from_bytes(invalid, "a.gz").edit().is_err());
     }
-    let limit = EditLimits {
-        max_retained_bytes: 16,
-        ..EditLimits::default()
+    let limit = {
+        let mut limits = EditLimits::default();
+        limits.max_retained_bytes = 16;
+        limits
     };
     assert!(
         matches!(Loader::from_bytes(source, "a.gz").edit_with_limits(limit), Err(Error::Edit(e)) if e.kind == EditErrorKind::ResourceLimit)

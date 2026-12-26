@@ -265,6 +265,11 @@ impl Header {
     }
 }
 
+/// Whether a file that starts with `head` can be a volume of a library.
+pub(crate) fn starts_volume(head: &[u8]) -> bool {
+    head.starts_with(&LIBRARY_MAGIC)
+}
+
 struct Volume<'a> {
     header: Header,
     data: Cow<'a, [u8]>,

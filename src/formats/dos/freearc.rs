@@ -13,6 +13,7 @@ mod parameters;
 mod ppmd;
 mod tornado;
 mod tta;
+mod work;
 
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -27,6 +28,7 @@ use crate::{Container, ContainerInfo, Entry, Metadata, Timestamp};
 
 use codec::{Decoded, Stream};
 use lookup::{Cache, Lookup, Named, Names};
+use work::Work;
 
 const MAGIC: [u8; 4] = *b"ArC\x01";
 // The archive header block: magic and version, ahead of its descriptor.
@@ -46,6 +48,14 @@ const MAX_DIRECTORY_SIZE: u64 = 256 * 1024 * 1024;
 // streamed, so this bounds time rather than memory.
 const OUTPUT_RATIO: u64 = 1024;
 const OUTPUT_FLOOR: u64 = 16 * 1024 * 1024;
+// What the stages ahead of the last one may produce, relative to that.
+const STAGE_RATIO: u64 = 4;
+// Work of looking for a footer, for all candidates together.
+const FOOTER_WORK: u64 = 8 * 1024 * 1024;
+// Memory for the decoded directory blocks and all they list: as much as the
+// output may have, within these bounds.
+const LISTING_FLOOR: u64 = 64 * 1024 * 1024;
+const MAX_LISTING_MEMORY: u64 = 512 * 1024 * 1024;
 
 // Some builds of the archiver use this reflected polynomial in place of the
 // usual CRC-32 one, for every checksum in the archive.
@@ -114,7 +124,14 @@ impl<'a> Reader<'a> {
         if count > self.data.len() - self.pos {
             return Err(TRUNCATED);
         }
-        (0..count).map(|_| item(self)).collect()
+        let mut items = Vec::new();
+        items
+            .try_reserve_exact(count)
+            .map_err(|_| codec::NO_MEMORY)?;
+        for _ in 0..count {
+            items.push(item(self)?);
+        }
+        Ok(items)
     }
 
     fn count(&mut self) -> Decoded<usize> {
@@ -186,9 +203,10 @@ fn self_extracting(data: &[u8]) -> Option<&'static CrcTables> {
     if !data.starts_with(b"MZ") && !data.starts_with(b"\x7FELF") {
         return None;
     }
+    let work = Work::new(FOOTER_WORK);
     [&IEEE_TABLES, &ALTERNATE_TABLES]
         .into_iter()
-        .find(|tables| match read_footer(data, tables, false) {
+        .find(|tables| match read_footer(data, tables, false, &work) {
             Ok(_) => true,
             Err(why) => why == codec::ENCRYPTED,
         })
@@ -201,6 +219,7 @@ fn read_control(
     control: &Control,
     limit: u64,
     tables: &CrcTables,
+    work: &Work,
 ) -> Decoded<Vec<u8>> {
     let packed = usize::try_from(control.packed)
         .ok()
@@ -209,10 +228,11 @@ fn read_control(
     if control.original > limit {
         return Err("exceeds the size limit");
     }
-    let mut stream = codec::open(&control.method, packed, control.original)?;
+    let mut stream = codec::open(&control.method, packed, control.original, work)?;
     let mut out = Vec::new();
     let mut piece = Vec::new();
     while stream.next(&mut piece)? {
+        work.charge(piece.len() as u64)?;
         if (out.len() + piece.len()) as u64 > control.original {
             return Err("is longer than declared");
         }
@@ -235,7 +255,7 @@ struct Footer {
 }
 
 // Reads the footer whose descriptor is at `at`.
-fn footer_at(data: &[u8], at: usize, tables: &CrcTables) -> Decoded<Footer> {
+fn footer_at(data: &[u8], at: usize, tables: &CrcTables, work: &Work) -> Decoded<Footer> {
     const NONE: &str = "is missing";
     let (control, _) = read_descriptor(&data[at..], tables).map_err(|_| NONE)?;
     if control.kind != BLOCK_FOOTER {
@@ -245,7 +265,7 @@ fn footer_at(data: &[u8], at: usize, tables: &CrcTables) -> Decoded<Footer> {
         .ok()
         .and_then(|len| at.checked_sub(len))
         .ok_or(TRUNCATED)?;
-    let footer = read_control(data, start, &control, MAX_FOOTER_SIZE, tables)?;
+    let footer = read_control(data, start, &control, MAX_FOOTER_SIZE, tables, work)?;
     Ok(Footer {
         start,
         controls: read_footer_records(&footer)?,
@@ -254,15 +274,15 @@ fn footer_at(data: &[u8], at: usize, tables: &CrcTables) -> Decoded<Footer> {
 
 // The last footer that belongs to the archive: at offset 0, or with `leading`
 // unset, wherever the footer puts a valid header.
-fn read_footer(data: &[u8], tables: &CrcTables, leading: bool) -> Decoded<Footer> {
+fn read_footer(data: &[u8], tables: &CrcTables, leading: bool, work: &Work) -> Decoded<Footer> {
     let from = data.len().saturating_sub(FOOTER_SEARCH);
     let mut problem = "is missing";
     for at in (from..data.len()).rev() {
         if !data[at..].starts_with(&MAGIC) {
             continue;
         }
-        let footer = match footer_at(data, at, tables) {
-            Err(codec::ENCRYPTED) => return Err(codec::ENCRYPTED),
+        let footer = match footer_at(data, at, tables, work) {
+            Err(why @ (codec::ENCRYPTED | codec::NO_BUDGET)) => return Err(why),
             Err(why) => {
                 problem = why;
                 continue;
@@ -292,8 +312,12 @@ fn read_footer(data: &[u8], tables: &CrcTables, leading: bool) -> Decoded<Footer
 }
 
 struct Member {
-    directory: usize,
+    // Index into `FreeArcContainer::directories`.
+    directory: u32,
+    // Safe to use in a path.
     name: String,
+    // Position in the decoded block.
+    offset: u64,
     size: u64,
     modified: u32,
     crc: u32,
@@ -305,9 +329,53 @@ struct Block {
     method: String,
     start: usize,
     packed: usize,
-    // Indexes into `FreeArcContainer::directories`.
     members: Vec<Member>,
 }
+
+// Memory left for what the directory blocks list.
+struct Memory(u64);
+
+impl Memory {
+    const fn new(archive: &[u8]) -> Self {
+        let bytes = (archive.len() as u64).saturating_mul(OUTPUT_RATIO);
+        Self(if bytes < LISTING_FLOOR {
+            LISTING_FLOOR
+        } else if bytes > MAX_LISTING_MEMORY {
+            MAX_LISTING_MEMORY
+        } else {
+            bytes
+        })
+    }
+
+    fn take(&mut self, count: usize, each: usize) -> Decoded<()> {
+        self.0 = (count as u64)
+            .checked_mul(each as u64)
+            .and_then(|bytes| self.0.checked_sub(bytes))
+            .ok_or("lists more than the memory limit allows")?;
+        Ok(())
+    }
+
+    // Copies `raw`, with an allowance for the allocation.
+    fn text(&mut self, raw: &[u8]) -> Decoded<String> {
+        let text = String::from_utf8_lossy(raw);
+        self.take(1, text.len() + 16)?;
+        Ok(text.into_owned())
+    }
+
+    fn path(&mut self, raw: &[u8]) -> Decoded<String> {
+        let path = self.text(raw)?;
+        Ok(match sanitize_archive_path(&path) {
+            Cow::Owned(safe) => safe,
+            Cow::Borrowed(_) => path,
+        })
+    }
+}
+
+// Memory for each item: what is kept, and the columns while they are read.
+const BLOCK_MEMORY: usize = size_of::<Block>() + size_of::<(&[u8], usize, u64, usize)>();
+const FOLDER_MEMORY: usize = size_of::<String>() + size_of::<&[u8]>();
+const FILE_MEMORY: usize =
+    size_of::<Member>() + size_of::<(&[u8], usize, u64, u32, u32)>() + Names::ENTRY;
 
 // Reads the directory block found at `start`, appending what it lists.
 fn read_directory(
@@ -315,15 +383,18 @@ fn read_directory(
     start: usize,
     directories: &mut Vec<String>,
     blocks: &mut Vec<Block>,
+    memory: &mut Memory,
 ) -> Decoded<()> {
     let mut reader = Reader::new(data);
     let count = reader.count()?;
+    memory.take(count, BLOCK_MEMORY)?;
     let file_counts = reader.list(count, Reader::count)?;
     let methods = reader.list(count, Reader::string)?;
     let offsets = reader.list(count, Reader::number)?;
     let packed = reader.list(count, Reader::count)?;
 
     let directory_count = reader.count()?;
+    memory.take(directory_count, FOLDER_MEMORY)?;
     let names = reader.list(directory_count, Reader::string)?;
     let first_directory = directories.len();
 
@@ -331,6 +402,7 @@ fn read_directory(
         .iter()
         .try_fold(0usize, |sum, &files| sum.checked_add(files))
         .ok_or(TRUNCATED)?;
+    memory.take(total, FILE_MEMORY)?;
     let file_names = reader.list(total, Reader::string)?;
     let parents = reader.list(total, Reader::count)?;
     let sizes = reader.list(total, Reader::number)?;
@@ -342,6 +414,9 @@ fn read_directory(
         return Err("names a folder that does not exist");
     }
     let mut found = Vec::new();
+    found
+        .try_reserve_exact(count)
+        .map_err(|_| codec::NO_MEMORY)?;
     let mut next = 0;
     for (index, &files) in file_counts.iter().enumerate() {
         // Block positions count back from the start of the directory block.
@@ -350,36 +425,44 @@ fn read_directory(
             .and_then(|offset| start.checked_sub(offset))
             .filter(|&at| packed[index] <= start - at)
             .ok_or("places a data block outside the archive")?;
+        let mut members = Vec::new();
+        members
+            .try_reserve_exact(files)
+            .map_err(|_| codec::NO_MEMORY)?;
+        let mut offset = 0u64;
+        for file in next..next + files {
+            members.push(Member {
+                directory: u32::try_from(first_directory + parents[file])
+                    .map_err(|_| codec::NO_MEMORY)?,
+                name: memory.path(file_names[file])?,
+                offset,
+                size: sizes[file],
+                modified: times[file],
+                crc: checksums[file],
+                is_directory: kinds[file] != 0,
+            });
+            offset = offset.saturating_add(sizes[file]);
+        }
         found.push(Block {
-            method: text(methods[index]),
+            method: memory.text(methods[index])?,
             start: block_start,
             packed: packed[index],
-            members: (next..next + files)
-                .map(|file| Member {
-                    directory: first_directory + parents[file],
-                    name: text(file_names[file]),
-                    size: sizes[file],
-                    modified: times[file],
-                    crc: checksums[file],
-                    is_directory: kinds[file] != 0,
-                })
-                .collect(),
+            members,
         });
         next += files;
     }
-    directories.extend(names.into_iter().map(text));
+    let folders = names
+        .into_iter()
+        .map(|name| memory.path(name))
+        .collect::<Decoded<Vec<_>>>()?;
+    directories.extend(folders);
     blocks.append(&mut found);
     Ok(())
 }
 
 // The path of a member as its entry has it, without the archive's own.
-fn relative_path(directories: &[String], member: &Member) -> String {
-    let path = member_path(directories, member);
-    sanitize_archive_path(&path).to_string()
-}
-
 fn member_path(directories: &[String], member: &Member) -> String {
-    let directory = &directories[member.directory];
+    let directory = &directories[member.directory as usize];
     if directory.is_empty() {
         member.name.clone()
     } else {
@@ -401,12 +484,15 @@ pub struct FreeArcContainer {
     source: Source,
     prefix: String,
     tables: &'static CrcTables,
+    // Safe to use in a path.
     directories: Vec<String>,
     blocks: Vec<Block>,
-    // Files by their path, for lookups while the archive is visited, and what
-    // those may still decode.
+    file_count: usize,
+    // Files by their path, for lookups while the archive is visited, what
+    // those may still decode, and how many failed for want of that.
     names: Names,
     lookup_work: AtomicUsize,
+    refused: AtomicUsize,
     cache: Cache,
     // Directory blocks that could not be read.
     damage: Option<String>,
@@ -423,7 +509,7 @@ const REASONS: [&str; 9] = [
     "has damaged compressed data",
     "fails its CRC check",
     "exceeds the size limit",
-    "exceeds the output budget of the archive",
+    codec::NO_BUDGET,
     "is truncated",
     codec::ENCRYPTED,
     codec::NO_DATA,
@@ -445,6 +531,7 @@ fn reason(why: &str) -> usize {
         codec::ENCRYPTED => ENCRYPTED,
         codec::NO_DATA => NO_DATA,
         codec::NO_MEMORY => NO_MEMORY,
+        codec::NO_BUDGET => OVER_BUDGET,
         _ => DAMAGED,
     }
 }
@@ -457,14 +544,19 @@ struct Solid<'a> {
 }
 
 impl<'a> Solid<'a> {
-    fn open(block: &Block, archive: &'a [u8]) -> Self {
+    // Without a `budget` or work left, nothing is decoded.
+    fn open(block: &Block, archive: &'a [u8], budget: u64, work: &'a Work) -> Self {
         let packed = &archive[block.start..block.start + block.packed];
         let size = block
             .members
             .iter()
             .fold(0u64, |sum, member| sum.saturating_add(member.size));
         Self {
-            stream: codec::open(&block.method, packed, size).map_err(reason),
+            stream: if budget == 0 || work.left() == 0 {
+                Err(OVER_BUDGET)
+            } else {
+                codec::open(&block.method, packed, size, work).map_err(reason)
+            },
             piece: Vec::new(),
             used: 0,
         }
@@ -495,7 +587,8 @@ impl<'a> Solid<'a> {
                     continue;
                 }
                 if self.piece.len() as u64 > *budget {
-                    self.piece.clear();
+                    *budget = 0;
+                    self.piece = Vec::new();
                     self.stream = Err(OVER_BUDGET);
                     continue;
                 }
@@ -549,7 +642,8 @@ impl FreeArcContainer {
             .ok_or_else(|| Error::invalid_format("Not a FreeArc archive"))?;
         let encrypted =
             || Error::unsupported("encrypted FreeArc archive: nothing in it can be listed");
-        let footer = read_footer(data, tables, header.is_some()).map_err(|why| {
+        let work = Work::new(FOOTER_WORK);
+        let footer = read_footer(data, tables, header.is_some(), &work).map_err(|why| {
             if why == codec::ENCRYPTED {
                 encrypted()
             } else {
@@ -561,7 +655,8 @@ impl FreeArcContainer {
         let mut blocks = Vec::new();
         let mut damage = None;
         let mut readable = 0;
-        let mut budget = MAX_DIRECTORY_SIZE;
+        let mut memory = Memory::new(data);
+        let work = Work::new(memory.0.saturating_mul(STAGE_RATIO));
         let mut locked = false;
         for (control, offset) in footer.controls {
             if control.kind != BLOCK_DIRECTORY {
@@ -572,9 +667,18 @@ impl FreeArcContainer {
                 .and_then(|offset| footer.start.checked_sub(offset))
                 .ok_or(TRUNCATED)
                 .and_then(|start| {
-                    let directory = read_control(data, start, &control, budget, tables)?;
-                    budget -= control.original;
-                    read_directory(&directory, start, &mut directories, &mut blocks)
+                    // Paid for whether or not it turns out to be good.
+                    let size = usize::try_from(control.original).unwrap_or(usize::MAX);
+                    memory.take(1, size)?;
+                    let limit = MAX_DIRECTORY_SIZE;
+                    let directory = read_control(data, start, &control, limit, tables, &work)?;
+                    read_directory(
+                        &directory,
+                        start,
+                        &mut directories,
+                        &mut blocks,
+                        &mut memory,
+                    )
                 });
             match read {
                 Ok(()) => readable += 1,
@@ -593,11 +697,19 @@ impl FreeArcContainer {
             }
         }
 
-        let names = Names::new(&blocks, |member| relative_path(&directories, member));
+        let names = Names::new(&blocks, &directories)
+            .ok_or_else(|| Error::decompression("FreeArc: cannot allocate the file index"))?;
+        let file_count = blocks
+            .iter()
+            .flat_map(|block| &block.members)
+            .filter(|member| !member.is_directory)
+            .count();
         let lookup_work = lookup::work(&blocks, output_budget(data));
         Ok(Self {
             names,
+            file_count,
             lookup_work: AtomicUsize::new(lookup_work),
+            refused: AtomicUsize::new(0),
             cache: Cache::default(),
             source,
             prefix,
@@ -628,16 +740,25 @@ impl FreeArcContainer {
         }
     }
 
+    fn find(&self, path: &str) -> Option<Named> {
+        self.names.find(path, &self.blocks, &self.directories)
+    }
+
     fn read_named(&self, named: Named) -> Option<Cow<'_, [u8]>> {
         let before = self.lookup_work.load(Ordering::Relaxed);
         let budget = lookup::bytes(before);
-        let mut left = budget;
-        let data = self.lookup().read(named, &mut left);
-        let spent = lookup::units(budget - left);
+        let stages = budget.saturating_mul(STAGE_RATIO);
+        let (mut left, work) = (budget, Work::new(stages));
+        let data = self.lookup().read(named, &mut left, &work);
+        let spent = (budget - left).max((stages - work.left()) / STAGE_RATIO);
+        let spent = lookup::units(spent);
         // An update lost to another thread only makes the bound looser.
         self.lookup_work
             .store(before.saturating_sub(spent), Ordering::Relaxed);
-        data
+        if matches!(data, Err(OVER_BUDGET)) {
+            self.refused.fetch_add(1, Ordering::Relaxed);
+        }
+        data.ok()
     }
 
     fn visit_members(
@@ -647,13 +768,14 @@ impl FreeArcContainer {
     ) -> Result<()> {
         let archive = self.source.as_slice();
         let mut budget = output_budget(archive);
+        let work = Work::new(budget.saturating_mul(STAGE_RATIO));
         let mut index = 0;
         let mut data = Vec::new();
         for block in &self.blocks {
             if block.members.iter().all(|member| member.is_directory) {
                 continue;
             }
-            let mut solid = Solid::open(block, archive);
+            let mut solid = Solid::open(block, archive, budget, &work);
             // Its data was taken for stored: right if the checksums match.
             let unknown = codec::obstacle(&block.method).is_some();
             for member in &block.members {
@@ -667,19 +789,22 @@ impl FreeArcContainer {
                 index += 1;
                 let verdict = read.and_then(|()| {
                     if !keep {
-                        Err(TOO_LARGE)
-                    } else if checksum(self.tables, &data) != member.crc {
-                        Err(BAD_CRC)
-                    } else {
-                        Ok(())
+                        return Err(TOO_LARGE);
                     }
+                    if checksum(self.tables, &data) != member.crc {
+                        return Err(BAD_CRC);
+                    }
+                    // Folders and methods can be long and shared by many files.
+                    let folder = &self.directories[member.directory as usize];
+                    let text = folder.len() + member.name.len() + block.method.len();
+                    work.charge(text as u64).map_err(reason)
                 });
                 if let Err(reason) = verdict {
                     let guessed = unknown && matches!(reason, BAD_CRC | DAMAGED | CUT_SHORT);
                     note(number, if guessed { UNSUPPORTED } else { reason });
                     continue;
                 }
-                let relative = relative_path(&self.directories, member);
+                let relative = member_path(&self.directories, member);
                 let path = format!("{}/{relative}", self.prefix);
                 let metadata = Metadata::new()
                     .with_compression_method(block.method.as_str())
@@ -722,11 +847,11 @@ impl Container for FreeArcContainer {
     }
 
     fn read_file(&self, path: &str) -> Option<Cow<'_, [u8]>> {
-        self.read_named(self.names.find(path)?)
+        self.read_named(self.find(path)?)
     }
 
     fn has_file(&self, path: &str) -> bool {
-        self.names.find(path).is_some()
+        self.find(path).is_some()
     }
 
     fn read_cue_file(&self, sheet: &str, name: &str, limit: u64) -> Option<Cow<'_, [u8]>> {
@@ -734,21 +859,21 @@ impl Container for FreeArcContainer {
             Some((directory, _)) => format!("{directory}/{name}"),
             None => name.to_string(),
         };
-        let named = self.names.find(&path)?;
+        let named = self.find(&path)?;
         if self.lookup().size(named) > limit {
             return None;
         }
         self.read_named(named)
     }
 
-    // The key the names are found by.
+    // The names are found regardless of case.
     fn sibling_key(&self, path: &str) -> String {
         path.to_lowercase()
     }
 
     // Members are not kept, so a name must lead back to the entry it is of.
     fn replay_matches(&self, path: &str, _data: &[u8]) -> bool {
-        self.names.find(path).is_some_and(|named| named.alone)
+        self.find(path).is_some_and(|named| named.alone)
     }
 
     fn visit(&self, visitor: &mut dyn FnMut(&Entry<'_>) -> Result<bool>) -> Result<()> {
@@ -782,7 +907,7 @@ impl Container for FreeArcContainer {
                     codec::obstacle(&block.method).map_or(block.method.as_str(), |(link, _)| link);
                 let reason = match reason {
                     UNSUPPORTED => format!("uses unsupported compression method '{link}'"),
-                    // The parameters are key material.
+                    // The parameters (salt, check code) say nothing useful here.
                     ENCRYPTED => {
                         let cipher = link.split(':').next().unwrap_or_default();
                         format!("is encrypted with {cipher}")
@@ -803,6 +928,17 @@ impl Container for FreeArcContainer {
                 });
             }
         }
+        let refused = self.refused.load(Ordering::Relaxed);
+        if refused > 0 {
+            let text = format!(
+                "{refused} lookups of files by name exceed their budget; \
+                 sets of files and Mac metadata may be incomplete"
+            );
+            message = Some(match message {
+                Some(other) => format!("{other}; {text}"),
+                None => text,
+            });
+        }
         message
     }
 
@@ -810,7 +946,7 @@ impl Container for FreeArcContainer {
         ContainerInfo {
             path: self.prefix.clone(),
             format: ContainerFormat::FreeArc,
-            entry_count: Some(self.files().count()),
+            entry_count: Some(self.file_count),
         }
     }
 }

@@ -4,7 +4,7 @@ use crate::format::ContainerFormat;
 use crate::sanitize_archive_path;
 use crate::{Container, ContainerInfo, Entry};
 
-#[cfg(feature = "std")]
+#[cfg(feature = "edit")]
 pub(crate) mod edit;
 
 const PAK_MAGIC: &[u8; 4] = b"PACK";

@@ -70,7 +70,7 @@ pub fn open(py: Python<'_>, path: &str, max_depth: u32) -> PyResult<PyEntry> {
     });
 
     // Wait for result, releasing GIL
-    let result = py.allow_threads(|| receiver.recv());
+    let result = py.detach(|| receiver.recv());
 
     match result {
         Ok(Ok(info)) => {
@@ -167,7 +167,7 @@ impl PyWalkResult {
         3
     }
 
-    fn __getitem__(&self, py: Python<'_>, idx: isize) -> PyResult<PyObject> {
+    fn __getitem__(&self, py: Python<'_>, idx: isize) -> PyResult<Py<PyAny>> {
         let idx = if idx < 0 { 3 + idx } else { idx };
         match idx {
             0 => Ok(self.dirpath.clone().into_pyobject(py)?.into_any().unbind()),
@@ -206,7 +206,7 @@ impl PyWalkIterator {
     fn __next__(&mut self, py: Python<'_>) -> PyResult<Option<PyWalkResult>> {
         // Release GIL while waiting for next result from background thread
         loop {
-            match py.allow_threads(|| self.receiver.recv()) {
+            match py.detach(|| self.receiver.recv()) {
                 Ok(Ok(WalkEvent::Item(item))) => return Ok(Some(item)),
                 Ok(Ok(WalkEvent::Warning(message))) => emit_python_warning(py, &message)?,
                 Ok(Err(err)) => return Err(PyRuntimeError::new_err(err)),
@@ -356,7 +356,7 @@ pub fn listdir(py: Python<'_>, path: &str) -> PyResult<Py<PyList>> {
 
     // Release GIL during archive traversal to allow other Python threads to run
     let (entries, report) = py
-        .allow_threads(move || -> unretro::Result<(Vec<String>, VisitReport)> {
+        .detach(move || -> unretro::Result<(Vec<String>, VisitReport)> {
             let mut entries: Vec<String> = Vec::new();
 
             // Use max_depth=1 to only see immediate children

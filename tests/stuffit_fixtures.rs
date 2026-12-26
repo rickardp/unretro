@@ -9,7 +9,7 @@
 //! In both, the `ref_*` columns (from the independent `unar` tool) are the
 //! expected results; the crate-derived columns are used only where `ref_*` is
 //! empty.
-#![cfg(feature = "full")]
+#![cfg(all(feature = "edit", feature = "full"))]
 
 mod common;
 

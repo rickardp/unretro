@@ -9,6 +9,7 @@ use crate::{
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::{self, Read, Seek, SeekFrom, Write},
+    ops::Range,
 };
 
 struct Record {
@@ -18,11 +19,36 @@ struct Record {
     protected: bool,
     first: u32,
     size: usize,
+    slot: usize,
 }
 pub(crate) struct FatEditor {
     entries: Vec<Record>,
-    directories: BTreeSet<String>,
+    // Writable directories, with any nonzero bytes stored after the end marker.
+    directories: BTreeMap<String, Vec<Range<usize>>>,
     fsinfo_backup: Option<(u64, u64)>,
+}
+// Edits must not depend on the clock. New files get the earliest FAT date.
+#[derive(Debug)]
+struct FixedDate;
+impl fatfs::TimeProvider for FixedDate {
+    fn get_current_date(&self) -> fatfs::Date {
+        self.get_current_date_time().date
+    }
+    fn get_current_date_time(&self) -> fatfs::DateTime {
+        fatfs::DateTime {
+            date: fatfs::Date {
+                year: 1980,
+                month: 1,
+                day: 1,
+            },
+            time: fatfs::Time {
+                hour: 0,
+                min: 0,
+                sec: 0,
+                millis: 0,
+            },
+        }
+    }
 }
 fn invalid(reason: &str) -> Error {
     Error::invalid_format(format!("FAT: {reason}"))
@@ -113,7 +139,7 @@ impl FatEditor {
             keys: BTreeSet::new(),
             editor: Self {
                 entries: Vec::new(),
-                directories: BTreeSet::from([String::new()]),
+                directories: BTreeMap::from([(String::new(), Vec::new())]),
                 fsinfo_backup: None,
             },
         };
@@ -224,10 +250,21 @@ impl<'a> Scan<'a, '_> {
     ) -> Result<()> {
         let mut lfn = Vec::<&[u8]>::new();
         let mut dots = [false; 2];
-        'slots: for part in parts {
-            for s in part.chunks_exact(32) {
-                if s[0] == 0 {
-                    break 'slots;
+        let mut tail = Vec::<Range<usize>>::new();
+        let mut ended = false;
+        for part in parts {
+            let base = part.as_ptr() as usize - self.vol.data.as_ptr() as usize;
+            for (i, s) in part.chunks_exact(32).enumerate() {
+                let slot = base + i * 32;
+                ended |= s[0] == 0;
+                if ended {
+                    if s.iter().any(|b| *b != 0) {
+                        match tail.last_mut() {
+                            Some(r) if r.end == slot => r.end += 32,
+                            _ => tail.push(slot..slot + 32),
+                        }
+                    }
+                    continue;
                 }
                 if s[0] == 0xe5 {
                     if !lfn.is_empty() {
@@ -310,6 +347,7 @@ impl<'a> Scan<'a, '_> {
                     protected: locked,
                     first: cluster,
                     size,
+                    slot,
                 })?;
                 if !short.eq_ignore_ascii_case(&name) {
                     self.record(Record {
@@ -319,6 +357,7 @@ impl<'a> Scan<'a, '_> {
                         protected: true,
                         first: 0,
                         size: 0,
+                        slot,
                     })?;
                 }
                 if directory {
@@ -326,7 +365,9 @@ impl<'a> Scan<'a, '_> {
                         return Err(invalid("nonzero directory length"));
                     }
                     if !locked {
-                        self.editor.directories.insert(path.to_ascii_lowercase());
+                        self.editor
+                            .directories
+                            .insert(path.to_ascii_lowercase(), Vec::new());
                     }
                     self.dir(
                         &path,
@@ -348,6 +389,13 @@ impl<'a> Scan<'a, '_> {
         }
         if !lfn.is_empty() || (!parent.is_empty() && dots != [true, true]) {
             return Err(invalid("incomplete directory"));
+        }
+        if let Some(stale) = self
+            .editor
+            .directories
+            .get_mut(&parent.to_ascii_lowercase())
+        {
+            *stale = tail;
         }
         Ok(())
     }
@@ -398,7 +446,7 @@ impl ArchiveEditor for FatEditor {
     }
     fn validate_add(&self, path: &str) -> Result<()> {
         let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
-        if !valid_name(name) || !self.directories.contains(&parent.to_ascii_lowercase()) {
+        if !valid_name(name) || !self.directories.contains_key(&parent.to_ascii_lowercase()) {
             return Err(Error::edit(
                 EditErrorKind::InvalidPath,
                 path,
@@ -449,8 +497,23 @@ impl ArchiveEditor for FatEditor {
     ) -> Result<()> {
         let mut disk = tempfile::tempfile()?;
         disk.write_all(bytes)?;
+        // A new entry can overwrite the end marker and expose stale slots after it.
+        let parents: BTreeSet<_> = adds
+            .iter()
+            .map(|(name, _)| name.rsplit_once('/').map_or("", |(parent, _)| parent))
+            .map(str::to_ascii_lowercase)
+            .collect();
+        for range in parents
+            .iter()
+            .filter_map(|parent| self.directories.get(parent))
+            .flatten()
+        {
+            disk.seek(SeekFrom::Start(range.start as u64))?;
+            io::copy(&mut io::repeat(0).take(range.len() as u64), &mut disk)?;
+        }
         disk.rewind()?;
-        let fs = fatfs::FileSystem::new(&mut disk, fatfs::FsOptions::new())?;
+        let options = fatfs::FsOptions::new().time_provider(&FixedDate);
+        let fs = fatfs::FileSystem::new(&mut disk, options)?;
         {
             let root = fs.root_dir();
             for &index in deleted {
@@ -479,6 +542,12 @@ impl ArchiveEditor for FatEditor {
             }
         }
         fs.unmount()?;
+        // Replacements keep the stored modification time and date.
+        for &i in changes.keys() {
+            let at = self.entries[i].slot + 22;
+            disk.seek(SeekFrom::Start(at as u64))?;
+            disk.write_all(&bytes[at..at + 4])?;
+        }
         if let Some((source, backup)) = self.fsinfo_backup {
             let mut hints = [0u8; 8];
             disk.seek(SeekFrom::Start(source))?;

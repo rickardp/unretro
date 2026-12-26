@@ -1,5 +1,5 @@
 //! Whole-file edits in LHA and single-volume ARJ.
-#![cfg(all(feature = "std", any(feature = "amiga", feature = "dos")))]
+#![cfg(all(feature = "edit", any(feature = "amiga", feature = "dos")))]
 use std::process::Command;
 use unretro::{EntryType, Loader, VisitAction};
 
@@ -240,9 +240,10 @@ fn edit_blank_disk_sibling(original: &[u8], filename: &str) {
         }
     }
     let mut limited = Loader::from_bytes(original.to_vec(), filename)
-        .edit_with_limits(unretro::EditLimits {
-            max_retained_bytes: blank.0 as u64,
-            ..Default::default()
+        .edit_with_limits({
+            let mut limits = unretro::EditLimits::default();
+            limits.max_retained_bytes = blank.0 as u64;
+            limits
         })
         .unwrap();
     limited.replace("other.bin", vec![0; 512]).unwrap();

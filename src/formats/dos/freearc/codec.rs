@@ -10,6 +10,7 @@ use super::parameters;
 use super::ppmd::Ppmd;
 use super::tornado::Tornado;
 use super::tta::Tta;
+use super::work::Work;
 use crate::compat::{Box, String, ToString, Vec};
 use crate::formats::common::lzma::{LzmaProps, LzmaStream, MAX_SYMBOL_INPUT};
 use crate::limits::max_decompressed_size;
@@ -25,6 +26,7 @@ const BAD_LZMA: &str = "has invalid LZMA data";
 const BAD_LZ4: &str = "has invalid LZ4 data";
 const BAD_CHUNK: &str = "has an invalid REP chunk";
 pub(super) const NO_MEMORY: &str = "needs more memory than is available";
+pub(super) const NO_BUDGET: &str = "exceeds the output budget of the archive";
 
 // Largest piece the stored and REP stages hand out at a time.
 pub(super) const PIECE: usize = 1 << 20;
@@ -32,8 +34,6 @@ pub(super) const PIECE: usize = 1 << 20;
 // is held in memory.
 pub(super) const MAX_FRAME: usize = 1 << 28;
 const MAX_METHOD_LEN: usize = 2048;
-// What a stage before the last may produce, besides twice the block's size.
-const INTERMEDIATE_FLOOR: u64 = 64 << 20;
 
 // Every link may hold a window or model of its own.
 const MAX_LINKS: usize = 8;
@@ -65,10 +65,16 @@ pub(super) enum Stream<'a> {
 }
 
 // Opens `packed`, compressed with `method`, which decodes to `size` bytes.
+// `work` pays for everything but the result.
 //
 // A method is a chain in the order the compressor applied it; each link is a
 // name and `:`-separated parameters.
-pub(super) fn open<'a>(method: &str, packed: &'a [u8], size: u64) -> Decoded<Stream<'a>> {
+pub(super) fn open<'a>(
+    method: &str,
+    packed: &'a [u8],
+    size: u64,
+    work: &'a Work,
+) -> Decoded<Stream<'a>> {
     if method.len() > MAX_METHOD_LEN || links(method).count() > MAX_LINKS {
         return Err(UNSUPPORTED);
     }
@@ -78,12 +84,11 @@ pub(super) fn open<'a>(method: &str, packed: &'a [u8], size: u64) -> Decoded<Str
         Some((_, Obstacle::NoData)) => return Err(NO_DATA),
         _ => {}
     }
-    let limit = size.saturating_mul(2).saturating_add(INTERMEDIATE_FLOOR);
     let mut stream = Stream::Stored(packed);
     let mut links = links(method).rev().peekable();
     while let Some(link) = links.next() {
         let last = links.peek().is_none();
-        stream = transform(link, stream, last.then_some(size), limit)?;
+        stream = transform(link, stream, last.then_some(size), work)?;
     }
     Ok(stream)
 }
@@ -147,19 +152,20 @@ pub(super) fn obstacle(method: &str) -> Option<(&str, Obstacle)> {
     })
 }
 
-// Puts the codec of `link` behind `stream`, which may produce `limit` bytes.
+// Puts the codec of `link` behind `stream`.
 // `size` is the size of the result, if known.
 fn transform<'a>(
     link: &str,
     stream: Stream<'a>,
     size: Option<u64>,
-    limit: u64,
+    work: &'a Work,
 ) -> Decoded<Stream<'a>> {
     let (name, parameters) = link.split_once(':').unwrap_or((link, ""));
     if matches!(name, "storing" | "copy") {
         return Ok(stream);
     }
-    let mut input = Input::new(stream).limited(limit);
+    work.setup()?;
+    let mut input = Input::new(stream, work);
     Ok(match name {
         "lzma" => Stream::Lzma(Box::new(Lzma::new(input, parameters, size)?)),
         "rep" => Stream::Rep(Box::new(Rep::new(input))),
@@ -394,7 +400,7 @@ impl<'a> Frames<'a> {
         self.left = u64::from(original);
         if let Some(link) = &self.link {
             let body = Stream::Owned(core::mem::take(&mut self.body), 0);
-            let frame = transform(link, body, Some(self.left), u64::MAX)?;
+            let frame = transform(link, body, Some(self.left), self.input.work())?;
             self.frame = Some(Box::new(frame));
             return Ok(true);
         }
@@ -723,6 +729,10 @@ impl<'a> Rep<'a> {
         out.extend_from_slice(&self.window[at..at + len]);
         self.match_left -= len;
         self.total += len as u64;
+        // The match repeats what it has just copied, so take more at a time.
+        if len == distance && distance <= self.size / 2 {
+            self.distance = 2 * distance;
+        }
         Ok(())
     }
 }

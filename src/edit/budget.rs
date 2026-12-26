@@ -4,7 +4,10 @@ use crate::{EditErrorKind, Error, Result};
 use std::sync::{Arc, Mutex};
 
 /// Limits for one whole-file edit transaction, shared across nested archives.
+///
+/// Start from [`EditLimits::default`] and set the fields to change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct EditLimits {
     /// Maximum size of the original root snapshot.
     pub max_input_bytes: u64,

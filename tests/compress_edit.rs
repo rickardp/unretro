@@ -1,5 +1,5 @@
 //! Transactional Unix compress writer interoperability tests.
-#![cfg(all(feature = "std", feature = "common"))]
+#![cfg(all(feature = "edit", feature = "common"))]
 
 use std::process::Command;
 use unretro::{EditErrorKind, EditLimits, EntryType, Error, Loader, VisitAction};
@@ -54,9 +54,10 @@ fn rejects_invalid_input_and_bounds_the_nested_decode() {
     );
     let source = replacement(0x90, &[65; 4096]);
     let mut tx = Loader::from_bytes(source.clone(), "nested.taz")
-        .edit_with_limits(EditLimits {
-            max_retained_bytes: 4095,
-            ..Default::default()
+        .edit_with_limits({
+            let mut limits = EditLimits::default();
+            limits.max_retained_bytes = 4095;
+            limits
         })
         .unwrap();
     assert!(

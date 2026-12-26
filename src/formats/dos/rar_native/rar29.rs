@@ -372,7 +372,7 @@ impl Decoder {
         }
     }
 
-    #[cfg(feature = "std")]
+    #[cfg(feature = "edit")]
     pub(crate) fn starts_with_ppmd(&self, packed: &[u8], solid: bool) -> bool {
         (!solid || self.group.as_ref().is_none_or(|g| g.header_pending))
             && packed.first().is_some_and(|b| b & 0x80 != 0)

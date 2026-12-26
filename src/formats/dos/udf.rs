@@ -3,7 +3,7 @@
 //! Physical, virtual (VAT), sparable and metadata partitions, in cooked
 //! images and raw 2352-byte sector dumps.
 
-#[cfg(feature = "std")]
+#[cfg(feature = "edit")]
 pub(crate) mod edit;
 
 use crate::compat::{Cow, FastMap, String, Vec, format};

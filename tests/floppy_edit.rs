@@ -1,5 +1,5 @@
 //! Transactional disk-image edits on FAT and AmigaDOS.
-#![cfg(all(feature = "std", feature = "amiga", feature = "dos"))]
+#![cfg(all(feature = "edit", feature = "amiga", feature = "dos"))]
 use std::{
     io::{Cursor, Read},
     process::Command,
@@ -207,4 +207,109 @@ fn full_fat_volume_can_reallocate_between_replacements_in_either_order() {
         too_big.replace("a", &large[..]).unwrap();
         assert!(too_big.commit_bytes().is_err());
     }
+}
+
+fn notes_12() -> Vec<u8> {
+    let mut image = Vec::new();
+    flate2::read::GzDecoder::new(&include_bytes!("../testdata/fat/notes-12.img.gz")[..])
+        .read_to_end(&mut image)
+        .unwrap();
+    image
+}
+
+fn fat_names(image: &[u8], dir: &str) -> Vec<String> {
+    let fs = fatfs::FileSystem::new(Cursor::new(image.to_vec()), fatfs::FsOptions::new()).unwrap();
+    let root = fs.root_dir();
+    let dir = if dir.is_empty() {
+        root
+    } else {
+        root.open_dir(dir).unwrap()
+    };
+    dir.iter()
+        .map(|e| e.unwrap().file_name())
+        .filter(|n| n != "." && n != "..")
+        .collect()
+}
+
+fn assert_clean_fat(image: &[u8]) {
+    Loader::from_bytes(image.to_vec(), "clean.img")
+        .edit()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clean.img");
+    std::fs::write(&path, image).unwrap();
+    checked("fsck_msdos", &["-n", path.to_str().unwrap()]);
+}
+
+#[test]
+fn fat_additions_do_not_revive_slots_after_the_end_marker() {
+    // Root: the marker is slot 1, followed by entries that alias cluster 3.
+    let mut image = notes_12();
+    let root = 19 * 512;
+    assert_eq!(image[root + 32], 0);
+    for i in 2..6 {
+        let slot = &mut image[root + i * 32..][..32];
+        slot[..11].copy_from_slice(format!("STALE{i}  BIN").as_bytes());
+        slot[11] = 0x20;
+        slot[26] = 3;
+        slot[28] = 100;
+    }
+    let mut tx = Loader::from_bytes(image.clone(), "a.img").edit().unwrap();
+    tx.add("NEW.TXT", b"new").unwrap();
+    let output = tx.commit_bytes().unwrap();
+    assert_eq!(fat_names(&output, ""), ["notes", "NEW.TXT"]);
+    assert_clean_fat(&output);
+    // Directories without additions keep their bytes.
+    let mut tx = Loader::from_bytes(image.clone(), "a.img").edit().unwrap();
+    tx.add("notes/new.txt", b"new").unwrap();
+    let output = tx.commit_bytes().unwrap();
+    assert_eq!(output[root + 32..root + 512], image[root + 32..root + 512]);
+
+    // Subdirectory: stale slots continue in later clusters of its chain.
+    let mut tx = Loader::from_bytes(notes_12(), "a.img").edit().unwrap();
+    for i in 0..40 {
+        tx.add(&format!("notes/OLD{i}.TXT"), []).unwrap();
+    }
+    let mut image = tx.commit_bytes().unwrap();
+    let mut marker = image.windows(11).position(|w| w == b"OLD0    TXT").unwrap();
+    if image[marker - 32 + 11] == 0xf {
+        marker -= 32; // Its long name slot.
+    }
+    image[marker] = 0;
+    let before = fat_names(&image, "notes");
+    assert_eq!(before.len(), 2);
+    let mut tx = Loader::from_bytes(image, "a.img").edit().unwrap();
+    for i in 0..18 {
+        tx.add(&format!("notes/NEW{i}.TXT"), b"x").unwrap();
+    }
+    let output = tx.commit_bytes().unwrap();
+    let mut expected = before;
+    expected.extend((0..18).map(|i| format!("NEW{i}.TXT")));
+    assert_eq!(fat_names(&output, "notes"), expected);
+    assert_clean_fat(&output);
+}
+
+#[test]
+fn fat_replacements_keep_dates_and_additions_get_a_fixed_date() {
+    let image = notes_12();
+    let slot = |b: &[u8], name: &[u8; 11]| b.windows(11).position(|w| w == name).unwrap();
+    let edit = || {
+        let mut tx = Loader::from_bytes(image.clone(), "a.img").edit().unwrap();
+        tx.replace("notes/keep.txt", vec![7; 3000]).unwrap();
+        tx.replace("notes/existing-long-name.txt", []).unwrap();
+        tx.add("notes/NEW.TXT", b"new").unwrap();
+        tx.commit_bytes().unwrap()
+    };
+    let output = edit();
+    assert_eq!(output, edit());
+    for name in [b"KEEP    TXT", b"EXISTI~1TXT"] {
+        let at = slot(&image, name);
+        assert_eq!(at, slot(&output, name));
+        assert_ne!(image[at + 22..at + 26], [0; 4]);
+        assert_eq!(output[at + 11..at + 26], image[at + 11..at + 26]);
+    }
+    let new = &output[slot(&output, b"NEW     TXT")..][..32];
+    assert_eq!(new[13..20], [0, 0, 0, 0x21, 0, 0x21, 0]);
+    assert_eq!(new[22..26], [0, 0, 0x21, 0]);
+    assert_clean_fat(&output);
 }

@@ -1,9 +1,15 @@
 #[cfg(any(feature = "macintosh", feature = "dos"))]
 use std::borrow::Cow;
+#[cfg(feature = "dos")]
+use std::collections::HashMap;
 use std::fs;
+#[cfg(feature = "dos")]
+use std::io::Read;
 #[cfg(any(feature = "macintosh", feature = "dos"))]
 use std::path::Component;
 use std::path::{Path, PathBuf};
+#[cfg(feature = "dos")]
+use std::sync::Mutex;
 
 use crate::error::{Error, Result};
 use crate::format::ContainerFormat;
@@ -11,6 +17,102 @@ use crate::{Container, ContainerInfo, Entry};
 
 #[cfg(feature = "macintosh")]
 use crate::formats::macintosh::resource_fork;
+
+#[cfg(feature = "dos")]
+type Names = HashMap<String, Vec<String>>;
+
+// Regular files beside an archive on disk, found by names that may differ in
+// case from those on disk.
+#[cfg(feature = "dos")]
+#[derive(Default)]
+pub(crate) struct SiblingFiles {
+    // The directory looked into last, and its names by lower case.
+    last: Mutex<Option<(PathBuf, Names)>>,
+}
+
+#[cfg(feature = "dos")]
+impl SiblingFiles {
+    pub(crate) fn find(&self, path: &Path) -> Option<PathBuf> {
+        let wanted = path.file_name()?.to_str()?;
+        let directory = path
+            .parent()
+            .filter(|directory| !directory.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let mut last = self.last.lock().ok()?;
+        if last.as_ref().is_none_or(|(known, _)| known != directory) {
+            *last = Some((directory.to_path_buf(), names_in(directory)));
+        }
+        let names = last.as_ref()?.1.get(&wanted.to_lowercase());
+        // Not listed if the system knows it by another form of its letters.
+        let name = names.and_then(|names| pick(names, wanted));
+        let found = path.with_file_name(name.unwrap_or(wanted));
+        let is_regular = fs::symlink_metadata(&found).ok()?.is_file();
+        is_regular.then_some(found)
+    }
+
+    pub(crate) fn read(
+        &self,
+        path: &Path,
+        limit: u64,
+        accepts: fn(&[u8]) -> bool,
+    ) -> Option<Vec<u8>> {
+        read_regular(&self.find(path)?, limit, accepts)
+    }
+}
+
+// Out of `names`, which differ in case only.
+#[cfg(feature = "dos")]
+fn pick<'a>(names: &'a [String], wanted: &str) -> Option<&'a str> {
+    let exact = names.iter().find(|name| *name == wanted);
+    exact.or(names.first()).map(String::as_str)
+}
+
+#[cfg(feature = "dos")]
+fn names_in(directory: &Path) -> Names {
+    let mut names = Names::new();
+    for entry in fs::read_dir(directory).into_iter().flatten().flatten() {
+        if let Ok(name) = entry.file_name().into_string() {
+            names.entry(name.to_lowercase()).or_default().push(name);
+        }
+    }
+    for spellings in names.values_mut() {
+        spellings.sort();
+    }
+    names
+}
+
+// The name of `path` comes from an archive, so nothing but a regular file is
+// opened, and only its start is read unless `accepts` agrees.
+#[cfg(feature = "dos")]
+fn read_regular(path: &Path, limit: u64, accepts: fn(&[u8]) -> bool) -> Option<Vec<u8>> {
+    if !fs::symlink_metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let mut file = options.open(path).ok()?;
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || metadata.len() > limit {
+        return None;
+    }
+    let mut data = Vec::new();
+    file.by_ref().take(36).read_to_end(&mut data).ok()?;
+    if !accepts(&data) {
+        return None;
+    }
+    let rest = usize::try_from(metadata.len()).ok()?;
+    data.try_reserve(rest.saturating_sub(data.len())).ok()?;
+    // It may have grown since.
+    file.take(limit.saturating_sub(data.len() as u64).saturating_add(1))
+        .read_to_end(&mut data)
+        .ok()?;
+    (data.len() as u64 <= limit).then_some(data)
+}
 
 struct DirEntry {
     path: PathBuf,
@@ -20,6 +122,8 @@ struct DirEntry {
 pub struct DirectoryContainer {
     #[cfg(any(feature = "macintosh", feature = "dos"))]
     root: PathBuf,
+    #[cfg(feature = "dos")]
+    siblings: SiblingFiles,
     prefix: String,
     entries: Vec<DirEntry>,
     depth: u32,
@@ -69,6 +173,8 @@ impl DirectoryContainer {
         Ok(Self {
             #[cfg(any(feature = "macintosh", feature = "dos"))]
             root: path.to_path_buf(),
+            #[cfg(feature = "dos")]
+            siblings: SiblingFiles::default(),
             prefix,
             entries,
             depth,
@@ -116,6 +222,23 @@ impl Container for DirectoryContainer {
     }
 
     #[cfg(feature = "dos")]
+    fn find_sibling(&self, path: &str) -> Option<String> {
+        let found = self.siblings.find(&self.sibling_path(path)?)?;
+        let directory = &path[..path.rfind('/').map_or(0, |at| at + 1)];
+        Some(format!("{directory}{}", found.file_name()?.to_str()?))
+    }
+
+    #[cfg(feature = "dos")]
+    fn read_sibling(
+        &self,
+        path: &str,
+        limit: u64,
+        accepts: fn(&[u8]) -> bool,
+    ) -> Option<Cow<'_, [u8]>> {
+        read_regular(&self.sibling_path(path)?, limit, accepts).map(Cow::Owned)
+    }
+
+    #[cfg(any(feature = "macintosh", feature = "dos"))]
     fn sibling_key(&self, path: &str) -> String {
         let Some(full) = self.sibling_path(path) else {
             return path.to_string();
@@ -230,5 +353,76 @@ impl Container for DirectoryContainer {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(all(test, feature = "dos"))]
+mod tests {
+    use super::*;
+
+    fn accepts(head: &[u8]) -> bool {
+        head.starts_with(b"good") && head.len() <= 36
+    }
+
+    #[test]
+    fn siblings_are_found_without_regard_to_case() {
+        let scratch = tempfile::tempdir().unwrap();
+        let inner = scratch.path().join("Sub");
+        fs::create_dir(&inner).unwrap();
+        fs::write(inner.join("SPLIT-2.CAB"), b"good data").unwrap();
+        let container = DirectoryContainer::open(scratch.path(), 4).unwrap();
+        // The name on disk, also where the file system ignores case itself.
+        for wanted in ["Sub/Split-2.CAB", "Sub/split-2.cab", "Sub/SPLIT-2.CAB"] {
+            let found = container.find_sibling(wanted);
+            assert_eq!(found.as_deref(), Some("Sub/SPLIT-2.CAB"));
+        }
+        assert_eq!(container.find_sibling("Sub/split-3.cab"), None);
+        assert_eq!(container.find_sibling("../split-2.cab"), None);
+        let data = container.read_sibling("Sub/SPLIT-2.CAB", 9, accepts);
+        assert_eq!(data.as_deref(), Some(&b"good data"[..]));
+    }
+
+    #[test]
+    fn an_exact_name_comes_first() {
+        let names = vec!["A.CAB".to_string(), "a.cab".to_string()];
+        assert_eq!(pick(&names, "a.cab"), Some("a.cab"));
+        assert_eq!(pick(&names, "A.cab"), Some("A.CAB"));
+        assert_eq!(pick(&[], "a.cab"), None);
+    }
+
+    #[test]
+    fn siblings_are_checked_before_they_are_read() {
+        let scratch = tempfile::tempdir().unwrap();
+        let path = scratch.path().join("file");
+        fs::write(&path, [&b"good"[..], &[7; 96]].concat()).unwrap();
+        let files = SiblingFiles::default();
+        assert_eq!(files.read(&path, 100, accepts).unwrap().len(), 100);
+        assert_eq!(files.read(&path, 99, accepts), None);
+        // Takes no space on disk, but would in memory.
+        let file = fs::File::create(&path).unwrap();
+        file.set_len(8 << 30).unwrap();
+        assert_eq!(files.read(&path, u64::MAX, accepts), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_regular_files_are_siblings() {
+        let scratch = tempfile::tempdir().unwrap();
+        let path = |name: &str| scratch.path().join(name);
+        fs::write(path("file"), b"good").unwrap();
+        std::os::unix::fs::symlink(path("file"), path("link")).unwrap();
+        std::os::unix::fs::symlink("/dev/zero", path("zero")).unwrap();
+        fs::create_dir(path("directory")).unwrap();
+        let made = std::process::Command::new("mkfifo")
+            .arg(path("fifo"))
+            .status();
+        assert!(made.unwrap().success());
+        let files = SiblingFiles::default();
+        for name in ["link", "zero", "directory", "fifo"] {
+            assert_eq!(files.find(&path(name)), None, "{name}");
+            assert_eq!(files.read(&path(name), 100, |_| true), None, "{name}");
+            assert_eq!(read_regular(&path(name), 100, |_| true), None, "{name}");
+        }
+        assert!(files.read(&path("file"), 100, accepts).is_some());
     }
 }

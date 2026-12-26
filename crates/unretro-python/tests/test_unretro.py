@@ -1097,6 +1097,20 @@ def test_edit_only_prepublication_failures_allow_retry(simple_zip_bytes):
         inner.read("hello.txt")
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="directory transactions require Linux")
+def test_directory_commit_bytes_keeps_the_transaction(tmp_path):
+    source = tmp_path / "set"
+    source.mkdir()
+    (source / "a").write_bytes(b"old")
+    tx = unretro.Loader(path=str(source)).edit()
+    tx.replace("a", b"new")
+    with pytest.raises(ValueError, match="no single-file byte representation"):
+        tx.commit_bytes()
+    assert tx.read("a") == b"new"
+    tx.commit()
+    assert (source / "a").read_bytes() == b"new"
+
+
 def test_edit_unwrapped_root_errors_keep_their_exception_types(tmp_path):
     with pytest.raises(OSError):
         unretro.Loader(path=str(tmp_path / "missing.zip")).edit()

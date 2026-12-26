@@ -138,6 +138,22 @@ fn a_set_in_a_directory_is_listed_once() {
     assert!(!listed("set-2.cab"));
 }
 
+// The header of set-1.cab names set-2.cab in lower case.
+#[test]
+fn a_set_in_a_directory_is_joined_whatever_the_case_of_its_names() {
+    let scratch = tempfile::tempdir().unwrap();
+    for (from, to) in [("set-1.cab", "SET-1.CAB"), ("set-2.cab", "Set-2.Cab")] {
+        std::fs::copy(fixture(from), scratch.path().join(to)).unwrap();
+    }
+    let expected = manifest(&fixture(""))["set-1.cab"].len();
+    for path in [scratch.path().join("SET-1.CAB"), scratch.path().into()] {
+        let (found, report) = visit(Loader::from_path(&path));
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        let members = found.iter().filter(|leaf| leaf.method.is_some()).count();
+        assert_eq!(members, expected);
+    }
+}
+
 // A cabinet with one folder of uncompressed files.
 fn cabinet_of(files: &[(String, Vec<u8>)]) -> Vec<u8> {
     let contents: Vec<u8> = files.iter().flat_map(|(_, data)| data.clone()).collect();

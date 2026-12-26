@@ -779,9 +779,10 @@ impl ArchiveNode {
         self.with_replacements(&mut remaining, |changes, remain| {
             let mut send =
                 |name: &str, index: Option<usize>, payload: Payload<'_>, changed: bool| {
-                    *remain = remain
-                        .checked_sub(payload.len() as u64)
-                        .ok_or_else(|| limit_error("directory output"))?;
+                    *remain = remain.checked_sub(payload.len() as u64).ok_or_else(|| {
+                        let err = limit_error("directory output");
+                        self.location.error(err, name, EditErrorKind::ResourceLimit)
+                    })?;
                     emit(name, index, payload, changed)
                 };
             for (i, m) in self.backend.members().enumerate() {

@@ -148,6 +148,7 @@ impl TarEditor {
                 {
                     return Err(malformed("incomplete end marker or trailing TAR records"));
                 }
+                protect_linked_data(&mut members);
                 return Ok(Self {
                     members,
                     trailer: at,
@@ -288,7 +289,7 @@ impl ArchiveEditor for TarEditor {
             return Err(Error::edit(
                 EditErrorKind::UnsupportedMember,
                 &member.name,
-                "special, privileged or extended TAR member",
+                "special, privileged, extended or separately linked TAR member",
             ));
         }
         Ok(())
@@ -320,6 +321,7 @@ impl ArchiveEditor for TarEditor {
             .collect();
         let mut targets = BTreeMap::new();
         let mut promoted = BTreeMap::new();
+        let mut pax_added = false;
         let preserve_pax_format = !removed.is_empty()
             && self
                 .members
@@ -350,7 +352,7 @@ impl ArchiveEditor for TarEditor {
                 cursor = member.next;
                 if let Some((source, alias)) = original_target {
                     if let Some(target) = alias.or_else(|| promoted.get(&source).copied()) {
-                        write_relocated(
+                        pax_added |= write_relocated(
                             bytes,
                             member,
                             &member.name,
@@ -360,7 +362,7 @@ impl ArchiveEditor for TarEditor {
                         )?;
                     } else {
                         let source_member = &self.members[source];
-                        write_relocated(
+                        pax_added |= write_relocated(
                             bytes,
                             source_member,
                             &member.name,
@@ -381,6 +383,22 @@ impl ArchiveEditor for TarEditor {
                 header.copy_from_slice(&bytes[member.header..member.data.start]);
                 write_record(out, header, payload)?;
                 cursor = member.next;
+            } else if pax_added
+                && member.hardlink
+                && member.data.is_empty()
+                && self.first_pax.is_none_or(|at| at > member.header)
+            {
+                // Old writers store the target's size on links without data.
+                // After a pax header it would announce data.
+                out.write_all(&bytes[cursor..member.header])?;
+                let mut header = [0; BLOCK];
+                header.copy_from_slice(&bytes[member.header..member.data.start]);
+                if parse_number(field(&header, SIZE)) == Some(0) {
+                    out.write_all(&header)?;
+                } else {
+                    write_record(out, header, &Payload::Slice(&[]))?;
+                }
+                cursor = member.next;
             }
         }
         out.write_all(&bytes[cursor..self.trailer])?;
@@ -399,6 +417,34 @@ impl ArchiveEditor for TarEditor {
     }
 }
 
+// A pax hard link can carry its own copy of the data, which extraction writes
+// over the target. Replacing only the target would be undone.
+fn protect_linked_data(members: &mut [Member]) {
+    let mut pending: Vec<usize> = (0..members.len())
+        .filter(|&i| members[i].hardlink && !members[i].data.is_empty())
+        .collect();
+    if pending.is_empty() {
+        return;
+    }
+    let mut names = BTreeMap::<_, Vec<usize>>::new();
+    for (i, member) in members.iter().enumerate() {
+        names.entry(link_key(&member.name)).or_default().push(i);
+    }
+    while let Some(i) = pending.pop() {
+        let target = members[i].link.as_deref().map(link_key);
+        // Taking the entry visits each name once, also in a cycle.
+        for i in target
+            .and_then(|key| names.remove(&key))
+            .unwrap_or_default()
+        {
+            members[i].replaceable = false;
+            if members[i].hardlink {
+                pending.push(i);
+            }
+        }
+    }
+}
+
 fn link_key(path: &str) -> String {
     let mut components = Vec::new();
     for part in path.split('/') {
@@ -414,7 +460,8 @@ fn link_key(path: &str) -> String {
 }
 
 // When an unlink leaves other names for the same inode, promote one name to
-// carry its data and point the surviving hard links at that name.
+// carry its data and point the surviving hard links at that name. Returns
+// whether that took a pax header.
 fn write_relocated(
     bytes: &[u8],
     source: &Member,
@@ -422,7 +469,7 @@ fn write_relocated(
     target: Option<&str>,
     payload: &[u8],
     out: &mut dyn Write,
-) -> Result<()> {
+) -> Result<bool> {
     let mut header: [u8; BLOCK] = bytes[source.header..source.data.start].try_into().unwrap();
     let mut pax = Vec::new();
     for r in &source.extensions {
@@ -463,7 +510,8 @@ fn write_relocated(
         set_path(&mut ext, "PaxHeaders/unretro");
         write_record(out, ext, &Payload::Slice(&pax))?;
     }
-    write_record(out, header, &Payload::Slice(payload))
+    write_record(out, header, &Payload::Slice(payload))?;
+    Ok(!pax.is_empty())
 }
 
 fn new_header(flag: u8) -> [u8; BLOCK] {
@@ -769,5 +817,95 @@ mod tests {
         let edit = TarEditor::open(&result).unwrap();
         assert_eq!(edit.members.len(), 1);
         assert_eq!(edit.members[0].name, "survivor");
+    }
+
+    fn raw(name: &str, flag: u8, size: &[u8; 12], link: &str, data: &[u8]) -> Vec<u8> {
+        let mut header = new_header(flag);
+        set_path(&mut header, name);
+        header[124..136].copy_from_slice(size);
+        header[157..157 + link.len()].copy_from_slice(link.as_bytes());
+        header[148..156].fill(b' ');
+        let sum: u32 = header.iter().map(|&b| u32::from(b)).sum();
+        header[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+        let mut out = header.to_vec();
+        out.extend_from_slice(data);
+        out.resize(out.len().next_multiple_of(BLOCK), 0);
+        out
+    }
+
+    fn edit(bytes: &[u8]) -> crate::EditTransaction {
+        crate::Loader::from_bytes(bytes.to_vec(), "links.tar")
+            .edit()
+            .unwrap()
+    }
+
+    #[test]
+    fn long_promoted_link_keeps_later_sized_links_readable() {
+        let (none, four) = (b"00000000000\0", b"00000000004\0");
+        let long = format!("d/{}", "n".repeat(120));
+        let mut long_name = long.clone().into_bytes();
+        long_name.push(0);
+        let long_size = format!("{:011o}\0", long_name.len());
+        let bytes = [
+            raw("owner", b'0', four, "", b"DATA"),
+            raw(
+                "././@LongLink",
+                b'L',
+                long_size.as_bytes().try_into().unwrap(),
+                "",
+                &long_name,
+            ),
+            raw("short", b'1', none, "owner", b""),
+            raw("other", b'0', four, "", b"next"),
+            raw("sized", b'1', four, "other", b""),
+            raw("tail", b'0', four, "", b"last"),
+            vec![0; 1024],
+        ]
+        .concat();
+        let mut tx = edit(&bytes);
+        tx.delete("owner").unwrap();
+        let output = tx.commit_bytes().unwrap();
+        let tx = edit(&output);
+        assert_eq!(tx.read(&long).unwrap(), b"DATA");
+        assert_eq!(tx.read("other").unwrap(), b"next");
+        assert_eq!(tx.read("tail").unwrap(), b"last");
+
+        let mut archive = Archive::new(output.as_slice());
+        let names: Vec<_> = archive
+            .entries()
+            .unwrap()
+            .map(|e| e.unwrap().path().unwrap().to_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(names, [long.as_str(), "other", "sized", "tail"]);
+    }
+
+    #[test]
+    fn data_on_a_pax_link_blocks_replacing_its_targets() {
+        let (none, four) = (b"00000000000\0", b"00000000004\0");
+        let bytes = [
+            raw("global", b'g', none, "", b""),
+            raw("owner", b'0', four, "", b"DATA"),
+            raw("middle", b'1', none, "./owner", b""),
+            raw("copy", b'1', four, "middle", b"DATA"),
+            raw("plain", b'0', four, "", b"free"),
+            raw("link", b'1', none, "plain", b""),
+            // A cycle must not hang the scan.
+            raw("a", b'1', four, "b", b"loop"),
+            raw("b", b'1', four, "a", b"loop"),
+            vec![0; 1024],
+        ]
+        .concat();
+        let mut tx = edit(&bytes);
+        let error = tx.replace("owner", b"new").unwrap_err();
+        assert!(matches!(error, Error::Edit(e) if e.kind == EditErrorKind::UnsupportedMember));
+        tx.replace("plain", b"new").unwrap();
+        let output = tx.commit_bytes().unwrap();
+        let mut tx = edit(&output);
+        assert_eq!(tx.read("plain").unwrap(), b"new");
+        assert_eq!(tx.read("owner").unwrap(), b"DATA");
+        // Without the copies the target can change again.
+        tx.delete("copy").unwrap();
+        let output = tx.commit_bytes().unwrap();
+        edit(&output).replace("owner", b"new").unwrap();
     }
 }

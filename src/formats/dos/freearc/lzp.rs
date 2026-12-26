@@ -3,6 +3,7 @@
 use super::codec::{Decoded, NO_MEMORY, UNSUPPORTED};
 use super::input::{Input, TRUNCATED};
 use super::parameters::{integer, size};
+use super::work::Work;
 use crate::compat::Vec;
 
 const BAD: &str = "has invalid LZP data";
@@ -38,9 +39,10 @@ impl Positions {
     }
 
     // Starts a block with 2^`bits` slots and positions up to `limit`.
-    pub(super) fn reset(&mut self, bits: u32, limit: usize) -> Decoded<()> {
+    pub(super) fn reset(&mut self, bits: u32, limit: usize, work: &Work) -> Decoded<()> {
         let slots = 1usize << bits;
         if self.table.len() < slots {
+            work.table(slots * size_of::<u32>())?;
             self.table = Vec::new();
             self.table.try_reserve_exact(slots).map_err(|_| NO_MEMORY)?;
             self.table.resize(slots, 0);
@@ -154,7 +156,8 @@ impl<'a> Lzp<'a> {
         }
         self.packed.clear();
         self.input.read_exact(len, &mut self.packed)?;
-        self.positions.reset(self.hash_bits, self.max_block)?;
+        self.positions
+            .reset(self.hash_bits, self.max_block, self.input.work())?;
         self.block(out)?;
         Ok(true)
     }

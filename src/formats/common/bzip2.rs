@@ -2,7 +2,7 @@ use crate::compat::Vec;
 use crate::error::{Error, Result};
 use crate::limits::prealloc_hint;
 
-#[cfg(feature = "std")]
+#[cfg(feature = "edit")]
 pub(crate) mod encode;
 
 pub(crate) struct Bunzipped {

@@ -19,7 +19,7 @@ use crate::compat::{String, Vec, format};
 use crate::error::{Error, Result};
 use crate::limits::{OutputBudget, max_decompressed_size};
 
-#[cfg(feature = "std")]
+#[cfg(feature = "edit")]
 pub(crate) use crc::{crc16, crc16_update};
 pub(crate) use names::safe_component;
 

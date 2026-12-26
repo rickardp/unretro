@@ -1,4 +1,4 @@
-#[cfg(feature = "std")]
+#[cfg(feature = "edit")]
 pub(crate) mod edit;
 
 use crate::compat::{String, Vec, format};
@@ -449,7 +449,7 @@ mod tests {
         file(&stream)
     }
 
-    #[cfg(feature = "std")]
+    #[cfg(feature = "edit")]
     #[test]
     fn writer_replaces_both_forks_and_preserves_finder_info() {
         use std::{io::Write, process::Command};
@@ -486,7 +486,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "std")]
+    #[cfg(feature = "edit")]
     #[test]
     fn writer_keeps_untouched_fork_and_rejects_bad_envelopes() {
         let orig = plain_file(b"file", b"original", b"keep resource");
@@ -514,7 +514,34 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "std")]
+    #[cfg(feature = "edit")]
+    #[test]
+    fn writer_accepts_one_extra_zero_symbol() {
+        // Data lengths cover every count of padding bits; macOS adds the symbol after two.
+        for len in 0..3 {
+            let mut input = plain_file(b"file", &b"abc"[..len], b"rsrc");
+            let colon = input.len() - 1;
+            input.insert(colon, b'!');
+            let mut tx = crate::Loader::from_bytes(input.clone(), "a.hqx")
+                .edit()
+                .unwrap();
+            tx.replace("file", b"new data").unwrap();
+            let out = decode(&tx.commit_bytes().unwrap()).unwrap();
+            assert_eq!(out.data_fork, b"new data");
+            assert_eq!(out.resource_fork, b"rsrc");
+
+            for extra in [&b"!!"[..], b"\""] {
+                let mut bad = input.clone();
+                bad.splice(colon..colon, extra.iter().copied());
+                assert!(
+                    crate::Loader::from_bytes(bad, "a.hqx").edit().is_err(),
+                    "{len} {extra:?}"
+                );
+            }
+        }
+    }
+
+    #[cfg(feature = "edit")]
     #[test]
     fn corpus_writer_keeps_the_fork_and_original_mail_preamble() {
         let Some(root) = std::env::var_os("UNRETRO_SAMPLES") else {

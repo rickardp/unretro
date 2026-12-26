@@ -48,6 +48,7 @@ use alloc::string::String;
     not(feature = "std"),
     any(
         feature = "common",
+        feature = "xz",
         feature = "amiga",
         feature = "game",
         feature = "dos",

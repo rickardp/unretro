@@ -226,10 +226,26 @@ impl ForkEditor {
         table_end: usize,
         out: &mut dyn Write,
     ) -> Result<()> {
-        let count = (table_end - 26) / 12 - deleted.len() + adds.len();
+        // macOS rejects a sidecar without a resource descriptor: empty it instead.
+        let keep_descriptor = matches!(self.layout, Layout::Apple { double: true, .. });
+        let dropped = if keep_descriptor { 0 } else { deleted.len() };
+        let count = (table_end - 26) / 12 - dropped + adds.len();
         let count = u16::try_from(count).map_err(|_| invalid())?;
         let new_end = 26 + usize::from(count) * 12;
-        let mut cursor = bytes.len().max(new_end);
+        let rows = || bytes[26..table_end].chunks_exact(12).enumerate();
+        // Without opaque records, which can hold absolute offsets, the body moves as a
+        // whole. Streaming decoders need the name to stay ahead of the forks.
+        let movable = rows().all(|(_, row)| match be32(&row[..4]) {
+            1..=8 | 10..=15 => true,
+            9 => be32(&row[8..]) <= 32,
+            _ => false,
+        });
+        let shift = if movable {
+            new_end.saturating_sub(table_end)
+        } else {
+            0
+        };
+        let mut cursor = (bytes.len() + shift).max(new_end);
         let mut table = bytes[..26].to_vec();
         table[24..26].copy_from_slice(&count.to_be_bytes());
         let mut clears = Vec::new();
@@ -240,27 +256,30 @@ impl ForkEditor {
             table.extend(u32::try_from(len).map_err(|_| invalid())?.to_be_bytes());
             Ok(())
         };
-        for (j, row) in bytes[26..table_end].chunks_exact(12).enumerate() {
+        for (j, row) in rows() {
             let id = be32(&row[..4]) as u32;
             let start = be32(&row[4..8]);
             let len = be32(&row[8..]);
             let index = self.forks.iter().position(|f| f.descriptor == 26 + j * 12);
             let removed = index.is_some_and(|i| deleted.contains(&i));
             let change = index.and_then(|i| changes.get(&i));
-            let move_data = len != 0 && start < new_end;
-            if move_data && !matches!(id, 1..=8 | 10..=15) && !(id == 9 && len <= 32) {
+            let move_data = len != 0 && start + shift < new_end;
+            if move_data && !matches!(id, 1 | 2) {
                 return Err(Error::unsupported(
-                    "expanding the AppleSingle/Double table would relocate opaque metadata",
+                    "expanding the AppleSingle/Double table would relocate metadata",
                 ));
             }
             if !removed && change.is_none() && !move_data {
-                table.extend(row);
+                push(&mut table, id, start + shift, len)?;
                 continue;
             }
-            if len > 0 && start + len > new_end {
-                clears.push(start.max(new_end)..start + len);
+            if len > 0 && start + shift + len > new_end {
+                clears.push((start + shift).max(new_end)..start + shift + len);
             }
             if removed {
+                if keep_descriptor {
+                    push(&mut table, id, start + shift, 0)?;
+                }
                 continue;
             }
             let data = change
@@ -284,12 +303,12 @@ impl ForkEditor {
         }
         clears.sort_by_key(|r| r.start);
         for r in clears {
-            out.write_all(&bytes[at..r.start])?;
+            out.write_all(&bytes[at - shift..r.start - shift])?;
             write_zeros(out, r.len())?;
             at = r.end;
         }
-        if at < bytes.len() {
-            out.write_all(&bytes[at..])?;
+        if at - shift < bytes.len() {
+            out.write_all(&bytes[at - shift..])?;
         }
         for payload in appends {
             payload.write_to(out)?;
@@ -613,11 +632,47 @@ mod tests {
             for (i, (_, original)) in fields.iter().enumerate() {
                 assert_eq!(extract(&out, i), *original);
             }
-            let mut tx = Loader::from_bytes(out, "sidecar").edit().unwrap();
-            assert!(tx.read(path).is_err());
-            tx.add(path, resource.as_slice()).unwrap();
-            assert!(tx.commit_bytes().is_ok());
+            let mut tx = Loader::from_bytes(out.clone(), "sidecar").edit().unwrap();
+            if magic == 0x51607 {
+                // macOS needs both descriptors in a sidecar.
+                assert_eq!(out[24..26], [0, 2]);
+                assert_eq!(tx.read(path).unwrap(), b"");
+                tx.replace(path, resource.as_slice()).unwrap();
+            } else {
+                assert!(tx.read(path).is_err());
+                tx.add(path, resource.as_slice()).unwrap();
+            }
+            let out = tx.commit_bytes().unwrap();
+            let tx = Loader::from_bytes(out, "sidecar").edit().unwrap();
+            assert_eq!(tx.read(path).unwrap(), resource);
         }
+    }
+
+    #[test]
+    fn added_resource_fork_follows_the_name_and_data_fork() {
+        let fields: &[(u32, &[u8])] = &[(3, b"Game"), (9, &[7; 32]), (1, b"body")];
+        for data in [None, Some(b"replaced body".as_slice())] {
+            let mut tx = Loader::from_bytes(apple(0x51600, fields), "Game.as")
+                .edit()
+                .unwrap();
+            if let Some(data) = data {
+                tx.replace("Game", data).unwrap();
+            }
+            tx.add("Game/..namedfork/rsrc", b"fork").unwrap();
+            let out = tx.commit_bytes().unwrap();
+            assert_eq!(extract(&out, 0), b"Game");
+            assert_eq!(extract(&out, 1), [7; 32]);
+            assert_eq!(extract(&out, 2), data.unwrap_or(b"body"));
+            assert_eq!(extract(&out, 3), b"fork");
+            let offsets: Vec<_> = (0..4).map(|i| be32(&out[26 + 12 * i + 4..][..4])).collect();
+            assert!(offsets.is_sorted(), "{offsets:?}");
+        }
+
+        // An opaque record pins the body, so the name cannot make room for a descriptor.
+        let opaque = apple(0x51600, &[(3, b"Game"), (1, b"body"), (42, b"offsets")]);
+        let mut tx = Loader::from_bytes(opaque, "Game.as").edit().unwrap();
+        tx.add("Game/..namedfork/rsrc", b"fork").unwrap();
+        assert!(tx.commit_bytes().is_err());
     }
 
     #[test]

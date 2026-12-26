@@ -1,4 +1,5 @@
 use super::codec::{Decoded, Stream, UNSUPPORTED, open};
+use super::work::Work;
 use crate::compat::{String, Vec, vec};
 use crate::formats::common::crc32::{crc32, crc32_update};
 use std::path::PathBuf;
@@ -64,7 +65,7 @@ fn drain(mut stream: Stream<'_>, limit: u64) -> Decoded<(u64, u32)> {
 }
 
 fn decode(method: &str, packed: &[u8], limit: u64) -> Decoded<(u64, u32)> {
-    drain(open(method, packed, limit)?, limit)
+    drain(open(method, packed, limit, &Work::new(1 << 30))?, limit)
 }
 
 fn noise(seed: &mut u32) -> u32 {

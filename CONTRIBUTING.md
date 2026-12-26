@@ -45,18 +45,23 @@ Run these before opening a PR when relevant to your changes.
 ```bash
 cargo test
 cargo test --no-default-features
-cargo test --no-default-features --features std,common
-cargo test --no-default-features --features std,xz
-cargo test --no-default-features --features std,macintosh
-cargo test --no-default-features --features std,amiga
-cargo test --no-default-features --features std,game
-cargo test --no-default-features --features std,dos
-cargo test --no-default-features --features std,next
-cargo test --no-default-features --features std,beos
-cargo test --no-default-features --features std,lisa
+cargo test --no-default-features --features std,edit,common
+cargo test --no-default-features --features std,edit,xz
+cargo test --no-default-features --features std,edit,macintosh
+cargo test --no-default-features --features std,edit,amiga
+cargo test --no-default-features --features std,edit,game
+cargo test --no-default-features --features std,edit,dos
+cargo test --no-default-features --features std,edit,next
+cargo test --no-default-features --features std,edit,beos
+cargo test --no-default-features --features std,edit,lisa
 cargo clippy --all-targets --all-features
+cargo clippy --all-targets --no-default-features --features std,full
 cargo fmt --all -- --check
 cargo check --lib --target wasm32-unknown-unknown --no-default-features --features no_std,wasm
+for family in common xz macintosh amiga game dos next beos lisa; do
+  cargo check --lib --target wasm32-unknown-unknown --no-default-features --features "no_std,$family"
+done
+RUSTDOCFLAGS=-Dwarnings cargo doc --no-deps --lib --features full
 ```
 
 CI runs all of these. The last one guards the `no_std` + `wasm32` build of the native
@@ -284,7 +289,7 @@ wrong against the test data, fix the specification first.
     lists). The samples hold one real image; an image that is absent is not checked.
   - `corpus/rar/`: see the RAR notes above; `sets.tsv` lists the sets for the ignored
     end-to-end drivers.
-- The single-feature runs (`--features std,next`, `std,beos`, `std,lisa`) compile each
+- The single-feature runs (`--features std,edit,next`, `std,edit,beos`, `std,edit,lisa`) compile each
   reader without the other families. Tests that reach a fixture through another layer
   are gated on that layer's feature (`common` for the gzip-packed BFS fixtures and the
   nested checks, `dos` for the MBR cases, `macintosh` for `tests/diskcopy_fixtures.rs`),

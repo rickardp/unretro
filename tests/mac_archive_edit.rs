@@ -1,5 +1,5 @@
 //! Classic Macintosh archive fork edits checked with unar.
-#![cfg(all(feature = "std", feature = "macintosh"))]
+#![cfg(all(feature = "edit", feature = "macintosh"))]
 use std::process::Command;
 use unretro::{EntryType, Loader, VisitAction};
 

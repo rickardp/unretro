@@ -1,5 +1,5 @@
 //! Fixed-layout game page and speech transactions.
-#![cfg(all(feature = "std", feature = "game"))]
+#![cfg(all(feature = "edit", feature = "game"))]
 use unretro::Loader;
 
 fn vswap() -> Vec<u8> {

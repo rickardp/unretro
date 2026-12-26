@@ -1,4 +1,4 @@
-#[cfg(feature = "std")]
+#[cfg(feature = "edit")]
 pub(crate) mod edit;
 
 use super::hfsplus;

@@ -1,9 +1,22 @@
 use super::{Resource, be16, be32, validate_resource_fork};
 use crate::{
     Error, Result,
-    edit::{ArchiveEditor, MemberData, MemberName, Payload, budget::Budget},
+    edit::{
+        ArchiveEditor, MemberData, MemberName, Payload,
+        budget::{Budget, limit_error},
+    },
 };
 use std::{collections::BTreeMap, io::Write, ops::Range};
+
+// The largest fork that macOS opens.
+const MAX_FORK_SIZE: u64 = 0x00ff_fffe;
+
+fn check_fork_size(size: u64) -> Result<()> {
+    if size > MAX_FORK_SIZE {
+        return Err(limit_error("resource fork size (16 MiB)"));
+    }
+    Ok(())
+}
 
 struct Record {
     name: String,
@@ -140,9 +153,7 @@ impl ArchiveEditor for ResourceEditor {
         let mut delta = 0i64;
         for (i, r) in self.records.iter().enumerate() {
             let offset = (r.data.start - 4 - self.data_start) as i64 + delta;
-            if !(0..=0x00ff_ffff).contains(&offset) {
-                return Err(overflow());
-            }
+            check_fork_size(offset as u64)?;
             fields.push((r.field, (offset as u32).to_be_bytes()));
             if let Some(p) = changes.get(&i) {
                 u32::try_from(p.len()).map_err(|_| overflow())?;
@@ -150,6 +161,7 @@ impl ArchiveEditor for ResourceEditor {
             }
         }
         size += delta;
+        check_fork_size((self.map_start as i64 + delta) as u64 + be32(bytes, 12) as u64)?;
         let mut hdr: [u8; 16] = bytes[..16].try_into().unwrap();
         hdr[4..8].copy_from_slice(
             &u32::try_from(self.map_start as i64 + delta)
@@ -246,9 +258,7 @@ impl ResourceEditor {
         let mut members = Vec::new();
         let mut size = 0usize;
         let mut add = |kind, mut reference: [u8; 12], payload: Payload<'a>| -> Result<()> {
-            if size > 0xff_ffff {
-                return Err(overflow());
-            }
+            check_fork_size(size as u64)?;
             reference[5..8].copy_from_slice(&(size as u32).to_be_bytes()[1..]);
             let n = u32::try_from(payload.len()).map_err(|_| overflow())?;
             size = size
@@ -332,6 +342,7 @@ impl ResourceEditor {
         new_map.extend(names);
         let mut hdr: [u8; 16] = bytes[..16].try_into().unwrap();
         let map_at = self.data_start.checked_add(size).ok_or_else(overflow)?;
+        check_fork_size(map_at as u64 + new_map.len() as u64)?;
         for (field, n) in [(4, map_at), (8, size), (12, new_map.len())] {
             hdr[field..field + 4]
                 .copy_from_slice(&u32::try_from(n).map_err(|_| overflow())?.to_be_bytes());
@@ -372,6 +383,31 @@ mod tests {
         assert_eq!(resources[0].name.as_deref(), Some("Main"));
         assert_eq!(resources[0].data, b"longer");
         assert!(resources[1].data.is_empty());
+    }
+
+    #[test]
+    fn forks_larger_than_macos_opens_are_rejected() {
+        let input = build_test_fork(&[(*b"TEXT", 1, None, b"small"), (*b"DATA", 2, None, b"")]);
+        let room = 0xff_fffe - input.len();
+        let edit = |replace: bool, size: usize| {
+            let mut tx = Loader::from_bytes(input.clone(), "resources")
+                .edit()
+                .unwrap();
+            if replace {
+                tx.replace("DATA/#2", vec![0; size]).unwrap();
+            } else {
+                // A new type takes 8 + 12 map bytes and a 4-byte length.
+                tx.add("NEWS/#3", vec![0; size - 24]).unwrap();
+            }
+            tx.commit_bytes()
+        };
+        for replace in [true, false] {
+            assert_eq!(edit(replace, room).unwrap().len(), 0xff_fffe);
+            assert!(matches!(
+                edit(replace, room + 1),
+                Err(crate::Error::Edit(e)) if e.kind == crate::EditErrorKind::ResourceLimit
+            ));
+        }
     }
 
     #[test]

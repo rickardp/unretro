@@ -263,7 +263,16 @@ class EditTransaction(EditContainer):
     """A root archive and its staged edits. Created by Loader.edit()."""
 
     def commit_bytes(self) -> bytes:
-        """Consume the transaction and return the complete archive."""
+        """
+        Consume the transaction and return the complete archive.
+
+        A failure while encoding also consumes the transaction and its views.
+
+        Raises:
+            ValueError: If the source is a directory. The transaction stays usable.
+            EditError: If the edits cannot be encoded or exceed a limit.
+            RuntimeError: If the transaction was already consumed.
+        """
         ...
 
     def commit(self) -> None:

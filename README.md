@@ -68,7 +68,9 @@ for entry in unretro.Loader(path="archive.sit.hqx"):
 
 ## Supported Formats and Features
 
-Default features are `std` + `full`.
+Default features are `std` + `edit` + `full`. `edit` adds [archive editing](docs/USAGE.md#editing-archives)
+(`Loader::edit`) and its extra dependencies. For reading only, use `default-features = false`
+with `std` and the format features you need.
 
 | Feature | Formats |
 |---|---|

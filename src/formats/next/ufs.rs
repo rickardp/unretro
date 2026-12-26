@@ -2,7 +2,7 @@
 //!
 //! Format notes are in `docs/ufs/ufs.md`.
 
-#[cfg(feature = "std")]
+#[cfg(feature = "edit")]
 pub(crate) mod edit;
 
 #[cfg(test)]

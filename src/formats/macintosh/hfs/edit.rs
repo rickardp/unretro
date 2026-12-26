@@ -83,6 +83,7 @@ impl Allocation {
 }
 struct Members {
     records: Vec<(String, Range<usize>)>,
+    unsupported: Vec<String>,
     names: HashSet<String>,
     case_sensitive: bool,
 }
@@ -90,6 +91,7 @@ impl Members {
     fn new(case_sensitive: bool) -> Self {
         Self {
             records: Vec::new(),
+            unsupported: Vec::new(),
             names: HashSet::new(),
             case_sensitive,
         }
@@ -111,6 +113,9 @@ impl Members {
         let mut editor = FixedEditor::for_forks(self.case_sensitive);
         for (name, r) in self.records {
             editor.push(name, r, budget)?;
+        }
+        for name in self.unsupported {
+            editor.push_unsupported(name, budget)?;
         }
         Ok(editor)
     }

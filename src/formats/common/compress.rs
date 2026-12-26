@@ -8,7 +8,7 @@ use crate::format::ContainerFormat;
 use crate::sanitize_path_component;
 use crate::{Container, ContainerInfo, Entry, Metadata};
 
-#[cfg(feature = "std")]
+#[cfg(feature = "edit")]
 pub(crate) mod edit;
 
 const MAGIC: [u8; 2] = [0x1F, 0x9D];

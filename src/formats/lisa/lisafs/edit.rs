@@ -31,11 +31,8 @@ impl LisaEditor {
         };
         let offset = |s: &[u8]| s.as_ptr() as usize - bytes.as_ptr() as usize;
         let first_tag = map.raw_tag(0).ok_or_else(invalid)?;
-        let dc42 = if bytes.len() >= 84
-            && bytes[82..84] == [1, 0]
-            && be32(bytes, 64) as u64 == map.block_count() as u64 * 512
-            && 84u64 + u64::from(be32(bytes, 64)) + u64::from(be32(bytes, 68)) == bytes.len() as u64
-        {
+        // Recognition checked the header sizes and allows padding after the tags.
+        let dc42 = if map.data_stride == 512 {
             Some((
                 be32(bytes, 64) as usize,
                 be32(bytes, 68) as usize,

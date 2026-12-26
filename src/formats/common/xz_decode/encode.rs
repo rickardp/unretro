@@ -1,7 +1,7 @@
 use super::*;
 use crate::edit::Payload;
 use lzma_rust2::{Lzma2Options, Lzma2Writer};
-use std::io::Write;
+use std::io::{self, Write};
 
 fn vint(out: &mut Vec<u8>, mut value: u64) {
     while value >= 128 {
@@ -238,6 +238,71 @@ impl Stream<'_> {
     }
 }
 
+// `Lzma2Writer` copies incompressible chunks of about 64 KiB out of its window,
+// which keeps only a dictionary's worth once it slides, after more than 256 KiB.
+// Dictionaries no larger than a chunk get independent segments up to that size.
+const FULL_CHUNK_DICT: u32 = 1 << 16;
+const SEGMENT: usize = 1 << 18;
+
+struct SegmentedLzma2<W: Write> {
+    // Empty only after a failed write.
+    encoder: Option<Lzma2Writer<W>>,
+    options: Lzma2Options,
+    segment: usize,
+    left: usize,
+}
+
+impl<W: Write> SegmentedLzma2<W> {
+    fn new(out: W, dict_size: u32) -> Self {
+        let mut options = Lzma2Options::with_preset(0);
+        options.lzma_options.dict_size = dict_size.min(options.lzma_options.dict_size);
+        let segment = if dict_size <= FULL_CHUNK_DICT {
+            SEGMENT
+        } else {
+            usize::MAX
+        };
+        Self {
+            encoder: Some(Lzma2Writer::new(out, options.clone())),
+            options,
+            segment,
+            left: segment,
+        }
+    }
+
+    fn finish(self) -> io::Result<W> {
+        self.encoder.ok_or_else(failed)?.finish()
+    }
+}
+
+fn failed() -> io::Error {
+    io::Error::other("xz: encoder failed earlier")
+}
+
+impl<W: Write> Write for SegmentedLzma2<W> {
+    // Takes all of `data`: the delta filter cannot handle a short write.
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        let mut rest = data;
+        while !rest.is_empty() {
+            if self.left == 0 {
+                let mut full = self.encoder.take().ok_or_else(failed)?;
+                // Completes the chunks without the end marker.
+                full.flush()?;
+                self.encoder = Some(Lzma2Writer::new(full.into_inner(), self.options.clone()));
+                self.left = self.segment;
+            }
+            let (now, later) = rest.split_at(rest.len().min(self.left));
+            self.encoder.as_mut().ok_or_else(failed)?.write_all(now)?;
+            self.left -= now.len();
+            rest = later;
+        }
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.encoder.as_mut().ok_or_else(failed)?.flush()
+    }
+}
+
 fn write_block(chain: &Chain, check: Check, plain: &[u8], out: &mut dyn Write) -> Result<u64> {
     let mut block = vec![0, chain.delta_count as u8];
     for &distance in &chain.deltas[..chain.delta_count] {
@@ -254,9 +319,7 @@ fn write_block(chain: &Chain, check: Check, plain: &[u8], out: &mut dyn Write) -
     let crc = crc32(&block);
     block.extend(crc.to_le_bytes());
     out.write_all(&block)?;
-    let mut opts = Lzma2Options::with_preset(0);
-    opts.lzma_options.dict_size = chain.dict_size.min(opts.lzma_options.dict_size);
-    let mut encoder = Lzma2Writer::new(super::super::CountingWriter::new(out), opts);
+    let mut encoder = SegmentedLzma2::new(super::super::CountingWriter::new(out), chain.dict_size);
     {
         let mut filters: Box<dyn Write + '_> = Box::new(&mut encoder);
         for &distance in chain.deltas[..chain.delta_count].iter().rev() {
@@ -275,4 +338,74 @@ fn write_block(chain: &Chain, check: Check, plain: &[u8], out: &mut dyn Write) -
         Check::Sha256 => out.write_all(&sha256(plain))?,
     }
     Ok((block.len() + check.size()) as u64 + packed_size)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn noise(len: usize) -> Vec<u8> {
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        (0..len)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state as u8
+            })
+            .collect()
+    }
+
+    fn single_block(chain: &Chain, plain: &[u8]) -> Vec<u8> {
+        let mut file = [&HEADER_MAGIC[..], &[0, 1]].concat();
+        file.extend(crc32(&[0, 1]).to_le_bytes());
+        let unpadded = write_block(chain, Check::Crc32, plain, &mut file).unwrap();
+        let mut index = vec![0, 1];
+        vint(&mut index, unpadded);
+        vint(&mut index, plain.len() as u64);
+        index.resize(index.len().next_multiple_of(4), 0);
+        file.extend(&index);
+        file.extend(crc32(&index).to_le_bytes());
+        let mut tail = ((index.len() / 4) as u32).to_le_bytes().to_vec();
+        tail.extend([0, 1]);
+        file.extend(crc32(&tail).to_le_bytes());
+        file.extend(tail);
+        file.extend(FOOTER_MAGIC);
+        file
+    }
+
+    // The decoder enforces the declared dictionary.
+    #[test]
+    fn small_dictionaries_hold_incompressible_payloads() {
+        let noise = noise(700_000);
+        let far = noise[..60_000].repeat(6);
+        let mixed = [&noise[..300_000], &[7; 300_000], &noise[300_000..]].concat();
+        for kib in [4, 8, 32, 48, 64, 96, 128, 256] {
+            for deltas in [[0; 3], [3, 0, 0]] {
+                let chain = Chain {
+                    dict_size: kib << 10,
+                    deltas,
+                    delta_count: usize::from(deltas[0] != 0),
+                };
+                let original = single_block(&chain, b"old");
+                for plain in [
+                    &noise[..SEGMENT - 1],
+                    &noise[..SEGMENT],
+                    &noise[..=SEGMENT],
+                    &noise[..270_000],
+                    &noise,
+                    &far,
+                    &mixed,
+                ] {
+                    let mut out = Vec::new();
+                    encode_streams_like(&original, &Payload::Slice(plain), &mut out).unwrap();
+                    assert_eq!(out[12..20], original[12..20]);
+                    let case = format!("{kib} KiB, {deltas:?}, {} bytes", plain.len());
+                    let decoded =
+                        xz_decode(&out, 0, u64::MAX).unwrap_or_else(|e| panic!("{case}: {e}"));
+                    assert!(decoded.data == plain, "{case}");
+                }
+            }
+        }
+    }
 }

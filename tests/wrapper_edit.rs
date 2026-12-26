@@ -1,5 +1,5 @@
 //! Editing bzip2, XZ, and legacy LZMA wrappers.
-#![cfg(all(feature = "std", feature = "common", feature = "xz"))]
+#![cfg(all(feature = "edit", feature = "common", feature = "xz"))]
 use std::io::Write;
 use std::process::Command;
 use unretro::{EditErrorKind, EditLimits, EntryType, Error, Loader, VisitAction};
@@ -81,9 +81,10 @@ fn wrapper_validates_every_stream_and_the_total_decoded_size() {
             let tx = Loader::from_bytes(joined.clone(), name).edit().unwrap();
             assert_eq!(tx.read("file").unwrap(), b"initialinitial");
             assert_eq!(tx.commit_bytes().unwrap(), joined);
-            let limited = Loader::from_bytes(joined.clone(), name).edit_with_limits(EditLimits {
-                max_retained_bytes: 13,
-                ..Default::default()
+            let limited = Loader::from_bytes(joined.clone(), name).edit_with_limits({
+                let mut limits = EditLimits::default();
+                limits.max_retained_bytes = 13;
+                limits
             });
             assert!(
                 matches!(limited, Err(Error::Edit(err)) if err.kind == EditErrorKind::ResourceLimit)
@@ -95,9 +96,10 @@ fn wrapper_validates_every_stream_and_the_total_decoded_size() {
         ] {
             assert!(Loader::from_bytes(invalid, name).edit().is_err());
         }
-        let result = Loader::from_bytes(source.to_vec(), name).edit_with_limits(EditLimits {
-            max_retained_bytes: 6,
-            ..Default::default()
+        let result = Loader::from_bytes(source.to_vec(), name).edit_with_limits({
+            let mut limits = EditLimits::default();
+            limits.max_retained_bytes = 6;
+            limits
         });
         assert!(matches!(result,Err(Error::Edit(err)) if err.kind == EditErrorKind::ResourceLimit));
         assert_eq!(

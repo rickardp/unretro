@@ -116,7 +116,13 @@ pub(in crate::edit) fn open(
     }
     let mut budget = Budget::new(limits);
     let location = ArchivePath::new(&path.to_string_lossy());
-    budget.charge(0, location.name().len(), 0)?;
+    let at_member = |err: Error, name: &str| match err {
+        Error::Edit(_) => location.error(err, name, EditErrorKind::InvalidArchive),
+        err => err,
+    };
+    budget
+        .charge(0, location.name().len(), 0)
+        .map_err(|err| location.at_archive(err))?;
     let mut members = Vec::new();
     let mut files = Vec::new();
     let mut snapshot = Vec::new();
@@ -127,13 +133,15 @@ pub(in crate::edit) fn open(
             .file_name()
             .into_string()
             .map_err(|_| Error::unsupported("non-UTF-8 directory member"))?;
-        flat_name(&name)?;
+        flat_name(&name).map_err(|err| at_member(err, &name))?;
         if !entry.file_type()?.is_file() {
             return Err(Error::unsupported(
                 "directory transactions require regular-file children",
             ));
         }
-        budget.charge(1, name.len(), 0)?;
+        budget
+            .charge(1, name.len(), 0)
+            .map_err(|err| at_member(err, &name))?;
         let file = File::from(
             fs::openat(&root.source, name.as_str(), flags, Mode::empty())
                 .map_err(io::Error::from)?,
@@ -148,17 +156,14 @@ pub(in crate::edit) fn open(
         let start = snapshot.len();
         let left = limits.max_input_bytes - start as u64;
         if info.len() > left {
-            return Err(limit_error("directory input"));
+            return Err(at_member(limit_error("directory input"), &name));
         }
         (&file)
             .take(info.len().saturating_add(1))
             .read_to_end(&mut snapshot)?;
         if (snapshot.len() - start) as u64 != info.len() {
-            return Err(Error::edit(
-                EditErrorKind::SourceChanged,
-                &name,
-                "member size changed",
-            ));
+            let err = Error::edit(EditErrorKind::SourceChanged, &name, "member size changed");
+            return Err(at_member(err, &name));
         }
         let dest = Destination {
             opener_pid: root.opener_pid,
@@ -219,6 +224,23 @@ impl Directory {
                 .unsupported_publication("filesystem does not support atomic directory exchange"),
             other => io::Error::from(other).into(),
         }
+    }
+
+    fn exchange(&self, stage_parent: &File, dir: &File) -> Result<()> {
+        self.root.preserve_access(dir)?;
+        dir.sync_all()?;
+        self.root.verify_current()?;
+        for file in &self.files {
+            file.verify_current()?;
+        }
+        fs::renameat_with(
+            stage_parent,
+            "set",
+            &self.root.dir,
+            self.root.name(),
+            fs::RenameFlags::EXCHANGE,
+        )
+        .map_err(|e| self.exchange_error(e))
     }
 
     pub(in crate::edit) fn publish(&self, node: &ArchiveNode) -> Result<()> {
@@ -299,20 +321,10 @@ impl Directory {
                 .map_err(io::Error::from)?;
             Ok(())
         })?;
-        self.root.preserve_access(&dir)?;
-        dir.sync_all()?;
-        self.root.verify_current()?;
-        for file in &self.files {
-            file.verify_current()?;
-        }
-        fs::renameat_with(
-            &stage_parent,
-            "set",
-            &self.root.dir,
-            self.root.name(),
-            fs::RenameFlags::EXCHANGE,
-        )
-        .map_err(|e| self.exchange_error(e))?;
+        self.exchange(&stage_parent, &dir).inspect_err(|_| {
+            // Removing the stage needs write access, which the source mode may deny.
+            let _ = dir.set_permissions(std::fs::Permissions::from_mode(0o700));
+        })?;
         // The exchange is visible. Retain the old generation if directory sync fails:
         // deleting it before the exchange is durable could expose a partial old tree.
         let obsolete = stage.keep();

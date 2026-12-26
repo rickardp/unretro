@@ -4,7 +4,7 @@
 //! their Unix mode. Symbolic links, special nodes, attributes and indices are
 //! not listed. The format is described in `docs/bfs/bfs.md`.
 
-#[cfg(feature = "std")]
+#[cfg(feature = "edit")]
 pub(crate) mod edit;
 
 use crate::compat::{Cow, FastMap, String, Vec, format, vec};

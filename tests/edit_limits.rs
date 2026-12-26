@@ -1,5 +1,5 @@
 //! Transaction-wide archive writer limits.
-#![cfg(all(feature = "std", feature = "common"))]
+#![cfg(all(feature = "edit", feature = "common"))]
 
 use std::io::{Cursor, Write};
 use unretro::{EditErrorKind, EditLimits, Error, Loader};
@@ -27,17 +27,20 @@ fn limited<T>(result: unretro::Result<T>) {
 fn root_and_index_limits_apply_before_staging() {
     let root = zip(&[("one", b""), ("two", b"")]);
     for limits in [
-        EditLimits {
-            max_input_bytes: root.len() as u64 - 1,
-            ..Default::default()
+        {
+            let mut limits = EditLimits::default();
+            limits.max_input_bytes = root.len() as u64 - 1;
+            limits
         },
-        EditLimits {
-            max_members: 1,
-            ..Default::default()
+        {
+            let mut limits = EditLimits::default();
+            limits.max_members = 1;
+            limits
         },
-        EditLimits {
-            max_name_bytes: 5,
-            ..Default::default()
+        {
+            let mut limits = EditLimits::default();
+            limits.max_name_bytes = 5;
+            limits
         },
     ] {
         limited(Loader::from_bytes(root.clone(), "outer.zip").edit_with_limits(limits));
@@ -48,9 +51,10 @@ fn root_and_index_limits_apply_before_staging() {
 fn decoded_and_staged_bytes_share_one_allowance() {
     let child = zip(&[("record", &[7; 100])]);
     let root = zip(&[("first", &child), ("second", &child), ("unrelated", b"")]);
-    let limits = EditLimits {
-        max_retained_bytes: child.len() as u64 * 2 - 1,
-        ..Default::default()
+    let limits = {
+        let mut limits = EditLimits::default();
+        limits.max_retained_bytes = child.len() as u64 * 2 - 1;
+        limits
     };
     let mut tx = Loader::from_bytes(root, "outer.zip")
         .edit_with_limits(limits)
@@ -67,9 +71,10 @@ fn decoded_and_staged_bytes_share_one_allowance() {
 #[test]
 fn rejected_payload_capacity_does_not_stage_a_name() {
     let mut tx = Loader::from_bytes(zip(&[]), "root.zip")
-        .edit_with_limits(EditLimits {
-            max_retained_bytes: 8,
-            ..Default::default()
+        .edit_with_limits({
+            let mut limits = EditLimits::default();
+            limits.max_retained_bytes = 8;
+            limits
         })
         .unwrap();
     let mut input = Vec::with_capacity(4096);
@@ -93,9 +98,10 @@ fn nested_encoding_consumes_the_commit_wide_allowance() {
         tx
     };
     let length = stage(EditLimits::default()).commit_bytes().unwrap().len();
-    let Err(Error::Edit(err)) = stage(EditLimits {
-        max_output_bytes: 1,
-        ..Default::default()
+    let Err(Error::Edit(err)) = stage({
+        let mut limits = EditLimits::default();
+        limits.max_output_bytes = 1;
+        limits
     })
     .commit_bytes() else {
         panic!("expected the child archive to exceed the output limit")
@@ -105,9 +111,10 @@ fn nested_encoding_consumes_the_commit_wide_allowance() {
     assert_eq!(err.containers, ["root.zip"]);
     // Both archives individually fit. Writing both exceeds the aggregate allowance.
     limited(
-        stage(EditLimits {
-            max_output_bytes: length as u64,
-            ..Default::default()
+        stage({
+            let mut limits = EditLimits::default();
+            limits.max_output_bytes = length as u64;
+            limits
         })
         .commit_bytes(),
     );
@@ -159,9 +166,10 @@ fn replacing_an_inspected_child_reuses_its_allowance() {
     let child = zip(&[("data", b"original")]);
     let root = zip(&[("child", &child)]);
     let mut tx = Loader::from_bytes(root, "root.zip")
-        .edit_with_limits(EditLimits {
-            max_retained_bytes: child.len() as u64,
-            ..Default::default()
+        .edit_with_limits({
+            let mut limits = EditLimits::default();
+            limits.max_retained_bytes = child.len() as u64;
+            limits
         })
         .unwrap();
     tx.container("child").unwrap();
@@ -183,9 +191,10 @@ fn nested_context_uses_the_indexed_name_and_root_limits_identify_the_source() {
     };
     assert_eq!(err.containers, ["root.zip", "inner"]);
 
-    let limits = EditLimits {
-        max_output_bytes: 1,
-        ..Default::default()
+    let limits = {
+        let mut limits = EditLimits::default();
+        limits.max_output_bytes = 1;
+        limits
     };
     let err = Loader::from_bytes(bytes.clone(), "root.zip")
         .edit_with_limits(limits)
@@ -193,9 +202,10 @@ fn nested_context_uses_the_indexed_name_and_root_limits_identify_the_source() {
         .commit_bytes()
         .unwrap_err();
     assert_eq!(err.path(), Some("root.zip"));
-    let limits = EditLimits {
-        max_input_bytes: 1,
-        ..Default::default()
+    let limits = {
+        let mut limits = EditLimits::default();
+        limits.max_input_bytes = 1;
+        limits
     };
     assert!(
         matches!(Loader::from_bytes(bytes,"root.zip").edit_with_limits(limits), Err(Error::Edit(e)) if e.path == "root.zip")

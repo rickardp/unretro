@@ -1,5 +1,5 @@
 //! Linux directory generation publication.
-#![cfg(all(target_os = "linux", feature = "std", feature = "common"))]
+#![cfg(all(target_os = "linux", feature = "edit", feature = "common"))]
 use std::{
     fs,
     os::unix::fs::{MetadataExt, PermissionsExt},
@@ -41,9 +41,10 @@ fn publishes_whole_set_and_skips_clean_exchange() {
 fn output_limit_and_concurrent_update_preserve_originals() {
     let (_base, dir) = root();
     let mut tx = Loader::from_path(&dir)
-        .edit_with_limits(EditLimits {
-            max_output_bytes: 16,
-            ..EditLimits::default()
+        .edit_with_limits({
+            let mut limits = EditLimits::default();
+            limits.max_output_bytes = 16;
+            limits
         })
         .unwrap();
     tx.add("third", b"three").unwrap();
@@ -116,4 +117,59 @@ fn deletion_and_replacement_publish_in_one_directory_exchange() {
     assert!(!dir.join("side").exists());
     assert_eq!(fs::read(dir.join("a")).unwrap(), b"updated");
     assert_eq!(fs::read(dir.join("new")).unwrap(), b"added");
+}
+
+// Root bypasses the permission check, so this passes trivially there.
+#[test]
+fn failed_exchange_of_a_read_only_directory_leaves_no_staged_copy() {
+    let (base, dir) = root();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+    let mut tx = Loader::from_path(&dir).edit().unwrap();
+    tx.replace("a", b"updated").unwrap();
+    let result = tx.commit();
+    let names: Vec<_> = fs::read_dir(base.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    let mode = dir.metadata().unwrap().mode() & 0o777;
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(names, ["release"]);
+    assert_eq!(mode, 0o555);
+    let expected: &[u8] = match result {
+        Ok(()) => b"updated",
+        Err(error) => {
+            assert!(error.into_parts().1.is_some());
+            b"original"
+        }
+    };
+    assert_eq!(fs::read(dir.join("a")).unwrap(), expected);
+}
+
+#[test]
+fn limit_errors_identify_the_directory_and_member() {
+    let (_base, dir) = root();
+    let source = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+    let located = |error: &Error, member: bool| {
+        let Error::Edit(e) = error else {
+            panic!("{error}")
+        };
+        assert_eq!(e.kind, EditErrorKind::ResourceLimit);
+        if member {
+            assert_eq!(e.containers, std::slice::from_ref(&source));
+            assert!(matches!(e.path.as_str(), "a" | "side"), "{}", e.path);
+        } else {
+            assert_eq!(e.path, source);
+        }
+    };
+    let limits = |change: fn(&mut EditLimits)| {
+        let mut limits = EditLimits::default();
+        change(&mut limits);
+        Loader::from_path(&dir).edit_with_limits(limits)
+    };
+    located(&limits(|l| l.max_members = 1).err().unwrap(), true);
+    located(&limits(|l| l.max_input_bytes = 9).err().unwrap(), true);
+    located(&limits(|l| l.max_name_bytes = 1).err().unwrap(), false);
+    let mut tx = limits(|l| l.max_output_bytes = 9).unwrap();
+    tx.replace("a", b"updated").unwrap();
+    located(tx.commit().unwrap_err().error(), true);
 }

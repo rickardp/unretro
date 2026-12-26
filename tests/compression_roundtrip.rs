@@ -1,5 +1,10 @@
 //! Cross-tool audit of compression methods on actual member replacements.
-#![cfg(all(feature = "std", feature = "common", feature = "xz", feature = "amiga"))]
+#![cfg(all(
+    feature = "edit",
+    feature = "common",
+    feature = "xz",
+    feature = "amiga"
+))]
 #[path = "common/compression_audit.rs"]
 mod audit;
 use audit::{audit, run};

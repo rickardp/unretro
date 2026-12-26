@@ -3,13 +3,13 @@
 //! Container glue over the reader in `sit`, which is written from the format
 //! specification in `docs/stuffit/`.
 
-#[cfg(feature = "std")]
+#[cfg(feature = "edit")]
 pub(crate) mod edit;
-#[cfg(feature = "std")]
+#[cfg(feature = "edit")]
 pub(crate) mod encode;
-#[cfg(feature = "std")]
+#[cfg(feature = "edit")]
 mod pack;
-#[cfg(feature = "std")]
+#[cfg(feature = "edit")]
 mod records;
 
 use crate::compat::{String, ToString, Vec, format};

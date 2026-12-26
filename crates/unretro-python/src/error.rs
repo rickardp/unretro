@@ -33,7 +33,7 @@ pub(crate) fn edit_error(
         EditErrorKind::PublishedDurabilityUnknown => "published_durability_unknown",
         _ => "unknown",
     };
-    Python::with_gil(|py| {
+    Python::attach(|py| {
         let err = EditError::new_err(message);
         let value = err.value(py);
         value

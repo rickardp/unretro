@@ -1,6 +1,6 @@
 //! Partition replacement keeps both disk geometry and opaque bytes intact.
 #![cfg(all(
-    feature = "std",
+    feature = "edit",
     feature = "dos",
     feature = "macintosh",
     feature = "next"

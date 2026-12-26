@@ -1,5 +1,5 @@
 //! End-to-end whole-file PAK transaction tests.
-#![cfg(all(feature = "std", feature = "game"))]
+#![cfg(all(feature = "edit", feature = "game"))]
 
 use unretro::{EntryType, Loader, VisitAction};
 

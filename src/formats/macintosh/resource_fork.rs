@@ -6,7 +6,7 @@ use crate::limits::OutputBudget;
 use crate::sanitize_path_component;
 use crate::{Container, ContainerInfo, Entry};
 
-#[cfg(feature = "std")]
+#[cfg(feature = "edit")]
 pub(crate) mod edit;
 
 pub const RESOURCE_FORK_SUFFIX: &str = "/..namedfork/rsrc";

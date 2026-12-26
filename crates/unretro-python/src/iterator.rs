@@ -227,7 +227,7 @@ impl PyArchiveIterator {
 
         // Release GIL while waiting for the next entry
         loop {
-            let result = py.allow_threads(|| self.receiver.recv());
+            let result = py.detach(|| self.receiver.recv());
             match result {
                 Ok(Ok(IteratorEvent::Entry(info))) => {
                     // Create shared data holder

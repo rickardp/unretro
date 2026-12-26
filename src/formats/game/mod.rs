@@ -7,7 +7,7 @@
 //! - **`Wolf3D`** - `Wolfenstein 3D` data files (`VSWAP`)
 
 pub mod imuse_bundle;
-#[cfg(feature = "std")]
+#[cfg(feature = "edit")]
 mod imuse_encode;
 pub mod pak;
 pub mod scumm;

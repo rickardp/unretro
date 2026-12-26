@@ -289,6 +289,43 @@ fn installshield_sets_in_an_archive_are_listed_once() {
     }
 }
 
+// AppleDouble file with a type and creator only.
+#[cfg(feature = "macintosh")]
+fn sidecar() -> Vec<u8> {
+    let mut data = vec![0, 5, 0x16, 7, 0, 2, 0, 0];
+    data.extend([0; 16]);
+    data.extend([0, 1, 0, 0, 0, 9, 0, 0, 0, 38, 0, 0, 0, 32]);
+    data.extend(b"TEXTttxt");
+    data.extend([0; 24]);
+    data
+}
+
+#[cfg(feature = "macintosh")]
+#[test]
+fn every_file_of_a_solid_block_gets_its_mac_metadata() {
+    let mut files = Vec::new();
+    for index in 0..100u8 {
+        // No common stem, or they would be taken for a set.
+        let name: String = format!("{index}")
+            .bytes()
+            .map(|b| (b - b'0' + b'a') as char)
+            .collect();
+        files.push((format!("{name}.txt"), vec![index; 40_000]));
+        files.push((format!("._{name}.txt"), sidecar()));
+    }
+    let mut found = 0;
+    let report = Loader::from_bytes(packed(&files, "rep"), "mac.arc")
+        .visit_with_report(EntryType::All, |entry| {
+            let metadata = entry.metadata.unwrap();
+            assert_eq!(metadata.creator_code, Some(*b"ttxt"), "{}", entry.path);
+            found += 1;
+            Ok(VisitAction::Continue)
+        })
+        .unwrap();
+    assert_eq!(found, 100);
+    assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+}
+
 // =============================================================================
 // Corpus
 // =============================================================================

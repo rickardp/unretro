@@ -28,7 +28,7 @@ pub mod gzip;
 #[cfg(any(feature = "common", feature = "macintosh", feature = "dos"))]
 pub(crate) mod inflate;
 #[cfg(all(
-    feature = "std",
+    feature = "edit",
     any(
         feature = "amiga",
         feature = "dos",
@@ -43,7 +43,7 @@ pub(crate) mod lzh_encode;
     feature = "dos"
 ))]
 pub(crate) mod lzma;
-#[cfg(all(feature = "std", any(feature = "common", feature = "macintosh")))]
+#[cfg(all(feature = "edit", any(feature = "common", feature = "macintosh")))]
 pub(crate) mod lzw_encode;
 #[cfg(feature = "common")]
 pub mod tar;
@@ -56,7 +56,7 @@ pub mod zip;
 #[cfg(any(feature = "common", feature = "macintosh"))]
 pub(crate) mod zlib;
 
-#[cfg(all(feature = "std", any(feature = "common", feature = "xz")))]
+#[cfg(all(feature = "edit", any(feature = "common", feature = "xz")))]
 fn wrapper_decode_error(error: crate::Error) -> crate::Error {
     if error
         .message()
@@ -69,7 +69,7 @@ fn wrapper_decode_error(error: crate::Error) -> crate::Error {
 }
 
 #[cfg(all(
-    feature = "std",
+    feature = "edit",
     any(feature = "common", feature = "xz", feature = "macintosh")
 ))]
 struct CountingWriter<'a> {
@@ -78,7 +78,7 @@ struct CountingWriter<'a> {
 }
 
 #[cfg(all(
-    feature = "std",
+    feature = "edit",
     any(feature = "common", feature = "xz", feature = "macintosh")
 ))]
 impl<'a> CountingWriter<'a> {
@@ -88,7 +88,7 @@ impl<'a> CountingWriter<'a> {
 }
 
 #[cfg(all(
-    feature = "std",
+    feature = "edit",
     any(feature = "common", feature = "xz", feature = "macintosh")
 ))]
 impl std::io::Write for CountingWriter<'_> {

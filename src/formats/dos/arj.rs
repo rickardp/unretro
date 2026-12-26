@@ -1,4 +1,4 @@
-#[cfg(feature = "std")]
+#[cfg(feature = "edit")]
 pub(crate) mod edit;
 
 use crate::compat::{FastMap, String, ToString, Vec, format};
@@ -1345,7 +1345,7 @@ mod tests {
         assert_eq!(skipped(&data), "");
     }
 
-    #[cfg(feature = "std")]
+    #[cfg(feature = "edit")]
     #[test]
     fn transaction_read_rejects_garbled_stored_members() {
         let mut item = File::stored("SECRET", b"payload");

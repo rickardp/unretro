@@ -685,7 +685,7 @@ fn damaged_legacy_lzma_file_is_rejected() {
     }
 }
 
-#[cfg(feature = "std")]
+#[cfg(feature = "edit")]
 mod edit {
     use super::*;
     use std::process::Command;
@@ -743,20 +743,57 @@ mod edit {
                     .is_err()
             );
         }
-        let result = Loader::from_bytes([XZ_EMPTY, XZ_EMPTY].concat(), "blob.xz").edit_with_limits(
-            EditLimits {
-                max_members: 1,
-                ..Default::default()
-            },
-        );
+        let result =
+            Loader::from_bytes([XZ_EMPTY, XZ_EMPTY].concat(), "blob.xz").edit_with_limits({
+                let mut limits = EditLimits::default();
+                limits.max_members = 1;
+                limits
+            });
         assert!(matches!(result, Err(Error::Edit(e)) if e.kind == EditErrorKind::ResourceLimit));
-        let result = Loader::from_bytes([XZ_NONE, XZ_CRC32].concat(), "blob.xz").edit_with_limits(
-            EditLimits {
-                max_retained_bytes: (TEXT.len() * 2 - 1) as u64,
-                ..Default::default()
-            },
-        );
+        let result =
+            Loader::from_bytes([XZ_NONE, XZ_CRC32].concat(), "blob.xz").edit_with_limits({
+                let mut limits = EditLimits::default();
+                limits.max_retained_bytes = (TEXT.len() * 2 - 1) as u64;
+                limits
+            });
         assert!(matches!(result, Err(Error::Edit(e)) if e.kind == EditErrorKind::ResourceLimit));
+    }
+
+    #[test]
+    #[ignore = "needs the xz tool"]
+    fn audit_small_dictionaries() {
+        use std::io::Write;
+        use std::process::Stdio;
+        let run = |args: &[&str], input: &[u8]| {
+            let mut child = Command::new("xz")
+                .args(args)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut stdin = child.stdin.take().unwrap();
+            let output = std::thread::scope(|scope| {
+                scope.spawn(move || stdin.write_all(input).unwrap());
+                child.wait_with_output().unwrap()
+            });
+            assert!(output.status.success());
+            output.stdout
+        };
+        let mut state = 1u32;
+        let noise: Vec<u8> = (0..1 << 20)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (state >> 24) as u8
+            })
+            .collect();
+        for dict in ["4KiB", "32KiB", "48KiB", "64KiB", "96KiB", "1MiB"] {
+            for delta in [&[][..], &["--delta=dist=3"]] {
+                let lzma2 = format!("--lzma2=dict={dict}");
+                let source = run(&[&["-c"], delta, &[&lzma2]].concat(), b"old");
+                let output = replace(source, &noise);
+                assert!(run(&["-dc"], &output) == noise, "{dict} {delta:?}");
+            }
+        }
     }
 
     #[test]

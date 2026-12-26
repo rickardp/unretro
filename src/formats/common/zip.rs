@@ -1,4 +1,4 @@
-#[cfg(feature = "std")]
+#[cfg(feature = "edit")]
 pub(crate) mod edit;
 
 use crate::compat::{FastMap, String, Vec, format};
@@ -1109,7 +1109,7 @@ mod tests {
         build(entries, &Layout::default())
     }
 
-    #[cfg(feature = "std")]
+    #[cfg(feature = "edit")]
     mod editing {
         use super::*;
         use crate::edit::ArchiveEditor;
@@ -1675,7 +1675,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "std")]
+    #[cfg(feature = "edit")]
     #[test]
     fn transaction_read_rejects_encrypted_stored_members() {
         let mut item = TestEntry::stored("secret", b"payload");
@@ -2068,7 +2068,7 @@ mod tests {
             assert_eq!(container.get_file("l.txt"), Some(TEXT));
         }
 
-        #[cfg(feature = "std")]
+        #[cfg(feature = "edit")]
         #[test]
         fn replacements_preserve_lzma_properties_and_end_marker_convention() {
             for source in [ZIP_PYTHON_LZMA, ZIP_7Z_LZMA_EOS, ZIP_7Z_LZMA] {
@@ -2182,7 +2182,7 @@ mod tests {
             }
         }
 
-        #[cfg(feature = "std")]
+        #[cfg(feature = "edit")]
         #[test]
         fn edits_concatenated_xz_and_preserves_opaque_siblings() {
             let packed = [TEXT_XZ, &[0; 4], TEXT_XZ].concat();

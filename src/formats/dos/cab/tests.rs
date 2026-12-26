@@ -707,6 +707,15 @@ fn a_set_is_read_through_any_of_its_cabinets() {
     }
 }
 
+// Kept, since lookups would otherwise go through all members each time.
+#[test]
+fn folders_know_how_far_their_members_reach() {
+    let (files, _) = set();
+    let container = open_beside(&files[1].1, "two.cab", &files).unwrap();
+    let needed: Vec<_> = container.folders.iter().map(|f| f.needed).collect();
+    assert_eq!(needed, [5, 300, 4]);
+}
+
 #[test]
 fn missing_cabinets_leave_out_only_what_needs_them() {
     let (files, expected) = set();
@@ -814,6 +823,48 @@ fn cabinets_after_a_dos_program_are_found() {
     // A cut one is only accepted at the start of a file.
     assert!(!is_cab_archive(&data[..512 + 60]));
     assert!(is_cab_archive(&data[512..512 + 60]));
+}
+
+#[test]
+fn the_cabinets_of_a_program_share_no_other_file() {
+    let part = |index, folder, data: &[u8], size| {
+        Builder::default()
+            .folder(0, &[block(data, size)])
+            .file("a", 2, 0, folder)
+            .at(index, (index > 0).then_some("x.exe"), Some("next.cab"))
+            .build()
+    };
+    let mut data = dos_program();
+    for _ in 0..50 {
+        data.extend_from_slice(&part(0, 0xFFFE, b"a", 0));
+    }
+    let next = part(1, 0xFFFD, b"b", 2);
+    let reads = AtomicUsize::new(0);
+    let container = CabContainer::from_bytes_with_siblings(&data, "c".into(), 1, "x.exe", &|_| {
+        reads.fetch_add(1, Ordering::Relaxed);
+        Some(next.clone())
+    })
+    .unwrap();
+    assert_eq!(reads.load(Ordering::Relaxed), 1);
+    assert_eq!(container.cabinets.len(), 51);
+    assert_eq!(container.consumed_siblings(), ["next.cab"]);
+    assert_eq!(members(&container).len(), 1);
+    let report = container.skipped_entries().unwrap();
+    assert!(report.contains("33 more problems"), "{report}");
+}
+
+#[test]
+fn the_cabinets_of_a_program_are_limited_in_number() {
+    let mut data = dos_program();
+    for _ in 0..=MAX_EMBEDDED {
+        data.extend_from_slice(&small("a"));
+    }
+    let container = open(&data).unwrap();
+    assert_eq!(container.cabinets.len(), MAX_EMBEDDED);
+    let report = container.skipped_entries().unwrap();
+    assert!(report.contains("only the first 1024"), "{report}");
+    // Cabinets after a plain one are not looked at.
+    assert_eq!(open(&data[512..]).unwrap().skipped_entries(), None);
 }
 
 #[test]

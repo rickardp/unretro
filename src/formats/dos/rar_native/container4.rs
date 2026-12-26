@@ -4,7 +4,7 @@
 //! `docs/rar/old-container.md` it refers to. It lists members and plans
 //! their decoding; it never looks inside packed bytes.
 
-#[cfg(feature = "std")]
+#[cfg(feature = "edit")]
 pub(crate) mod edit;
 
 use core::ops::Range;

@@ -1,4 +1,4 @@
-#[cfg(feature = "std")]
+#[cfg(feature = "edit")]
 pub(crate) mod edit;
 
 use crate::compat::{FastMap, String, ToString, Vec, format};

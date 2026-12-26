@@ -18,7 +18,7 @@
 //! Reference: ScummVM `engines/scumm/sound.cpp` (the `MonsterSoundFile`
 //! handling around `MKTAG('V','C','T','L')`).
 
-#[cfg(feature = "std")]
+#[cfg(feature = "edit")]
 pub(crate) mod edit;
 
 use crate::compat::{FastMap, String, Vec, format};

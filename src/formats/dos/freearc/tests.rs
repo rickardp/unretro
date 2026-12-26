@@ -1,4 +1,4 @@
-use super::codec::{Stream, open};
+use super::codec::{NO_BUDGET, Stream, open};
 use super::*;
 use crate::compat::vec;
 use crate::{EntryType, Loader, VisitAction, detect_format};
@@ -59,10 +59,13 @@ fn control(kind: u64, body: &[u8], tables: &CrcTables) -> Vec<u8> {
     [body, &descriptor, &crc].concat()
 }
 
+#[derive(Clone, Copy)]
 struct File<'a> {
     folder: usize,
     name: &'a str,
     data: &'a [u8],
+    // Size to list if not that of `data`.
+    claimed: u64,
     is_directory: bool,
 }
 
@@ -71,6 +74,7 @@ const fn file<'a>(folder: usize, name: &'a str, data: &'a [u8]) -> File<'a> {
         folder,
         name,
         data,
+        claimed: data.len() as u64,
         is_directory: false,
     }
 }
@@ -106,7 +110,7 @@ fn archive_with(folders: &[&str], blocks: &[Packed<'_>], tables: &CrcTables) -> 
     folders.iter().for_each(|f| add(string(f)));
     files().for_each(|f| add(string(f.name)));
     files().for_each(|f| add(number(f.folder as u64)));
-    files().for_each(|f| add(number(f.data.len() as u64)));
+    files().for_each(|f| add(number(f.claimed)));
     files().for_each(|_| add(1_498_076_432u32.to_le_bytes().to_vec()));
     files().for_each(|f| add(vec![u8::from(f.is_directory)]));
     files().for_each(|f| add(checksum(tables, f.data).to_le_bytes().to_vec()));
@@ -187,7 +191,7 @@ fn drain(mut stream: Stream<'_>) -> Decoded<Vec<u8>> {
 }
 
 fn decode(method: &str, packed: &[u8]) -> Decoded<Vec<u8>> {
-    drain(open(method, packed, 0)?)
+    decode_sized(method, packed, 0)
 }
 
 const REP: &str = "rep:64mb:h28:a99+4x4:lz4";
@@ -195,7 +199,7 @@ const REP: &str = "rep:64mb:h28:a99+4x4:lz4";
 #[test]
 fn real_lzma_footer_decodes() {
     let at = REAL_FOOTER.windows(4).position(|w| w == MAGIC).unwrap();
-    let footer = footer_at(&REAL_FOOTER, at, &ALTERNATE_TABLES).unwrap();
+    let footer = footer_at(&REAL_FOOTER, at, &ALTERNATE_TABLES, &Work::new(FOOTER_WORK)).unwrap();
     assert_eq!(footer.start, 0);
     let records = footer.controls;
     let summary: Vec<_> = records
@@ -220,7 +224,7 @@ fn real_lzma_footer_decodes() {
         checksum(&ALTERNATE_TABLES, b"ArC\x01\0\0\x06\x07"),
         0xA3DE_C8D7
     );
-    assert!(footer_at(&REAL_FOOTER, at, &IEEE_TABLES).is_err());
+    assert!(footer_at(&REAL_FOOTER, at, &IEEE_TABLES, &Work::new(FOOTER_WORK)).is_err());
 }
 
 #[test]
@@ -529,7 +533,15 @@ fn hostile_archives_fail_without_panicking() {
     }
     // A damaged directory whose checksums are right.
     let directory = [number(1), number(1 << 40), string("storing")].concat();
-    assert!(read_directory(&directory, 100, &mut Vec::new(), &mut Vec::new()).is_err());
+    let mut memory = Memory(1 << 60);
+    let listed = read_directory(
+        &directory,
+        100,
+        &mut Vec::new(),
+        &mut Vec::new(),
+        &mut memory,
+    );
+    assert!(listed.is_err());
 }
 
 #[test]
@@ -620,7 +632,8 @@ fn vectors() -> Vec<(String, Vec<u8>, Vec<u8>)> {
 }
 
 fn decode_sized(method: &str, packed: &[u8], size: usize) -> Decoded<Vec<u8>> {
-    drain(open(method, packed, size as u64)?)
+    let work = Work::new(1 << 30);
+    drain(open(method, packed, size as u64, &work)?)
 }
 
 #[test]
@@ -654,7 +667,7 @@ fn damaged_vectors_do_not_panic() {
             for flip in [0x01, 0x80, 0xFF] {
                 let mut bad = packed.clone();
                 bad[at] ^= flip;
-                if let Ok(mut stream) = open(&method, &bad, limit as u64) {
+                if let Ok(mut stream) = open(&method, &bad, limit as u64, &Work::new(1 << 24)) {
                     let mut piece = Vec::new();
                     let mut total = 0;
                     // The reader stops as soon as it has the block's size.
@@ -764,11 +777,229 @@ fn exe_leaves_the_tail_the_original_leaves() {
 
 #[test]
 fn intermediate_stages_cannot_explode() {
-    // Empty `dict` output from megabytes of zeros.
-    let size = 80 << 20;
-    let zeros = rep(1 << 20, &[chunk(&[(size - 1, 1)], &[&[0], b""])]);
-    let error = decode("delta+rep", &zeros).unwrap_err();
-    assert_eq!(error, "expands beyond the size of the block");
+    let work = Work::new(4 << 20);
+    let error = drain(open("delta+rep", &zeros(8 << 20), 0, &work).unwrap()).unwrap_err();
+    assert_eq!(error, NO_BUDGET);
+    assert_eq!(work.left(), 0);
+
+    // However large the archive says its files are, and shared by all blocks.
+    let mut huge = file(0, "huge", b"");
+    huge.claimed = 1 << 40;
+    let bomb = || Packed {
+        method: "delta+rep",
+        body: zeros(1 << 30),
+        files: vec![huge],
+    };
+    let opened = container(&archive(&[
+        bomb(),
+        bomb(),
+        stored(vec![file(0, "after", b"x")]),
+        stored(vec![file(0, "empty", b"")]),
+    ]));
+    assert_eq!(listing(&opened), []);
+    assert_eq!(
+        opened.skipped_entries().unwrap(),
+        "'huge' exceeds the output budget of the archive (and 3 more)"
+    );
+}
+
+// `rep` data for `size` zero bytes, which `delta` makes nothing of.
+fn zeros(size: usize) -> Vec<u8> {
+    rep(1 << 20, &[chunk(&[(size - 1, 1)], &[&[0], b""])])
+}
+
+#[test]
+fn a_block_over_the_budget_ends_the_visit() {
+    let bomb = Packed {
+        method: "lz4:b256mb",
+        body: {
+            // A literal, then 40 MiB from 1 back.
+            let mut block = vec![0x1F, 0, 1, 0];
+            block.extend(vec![255; (40 << 20) / 255]);
+            block.push(0);
+            [&[1][..], &words(&[block.len()]), &block].concat()
+        },
+        files: vec![file(0, "x", b"1")],
+    };
+    let packed = bomb.body.len() as u64;
+    let block = Block {
+        method: "lz4:b256mb".to_string(),
+        start: 0,
+        packed: bomb.body.len(),
+        members: Vec::new(),
+    };
+    let (mut budget, work) = (OUTPUT_FLOOR, Work::new(packed * 2));
+    let mut solid = Solid::open(&block, &bomb.body, budget, &work);
+    assert_eq!(solid.member(1, None, &mut budget), Err(OVER_BUDGET));
+    assert_eq!(budget, 0);
+    let mut stored = Solid::open(&block, &bomb.body, budget, &work);
+    assert_eq!(stored.member(1, None, &mut budget), Err(OVER_BUDGET));
+}
+
+#[test]
+fn footer_candidates_share_a_budget() {
+    let payload = zeros(1 << 20);
+    let mut data = [b"MZ", &payload[..]].concat();
+    for _ in 0..200 {
+        let mut descriptor = MAGIC.to_vec();
+        descriptor.extend(number(BLOCK_FOOTER));
+        descriptor.extend(string("delta+rep"));
+        descriptor.extend(number(100));
+        descriptor.extend(number(data.len() as u64 - 2));
+        descriptor.extend([0; 4]);
+        let crc = checksum(&IEEE_TABLES, &descriptor).to_le_bytes();
+        data.extend([&descriptor[..], &crc].concat());
+    }
+    // Each fails after a decoded megabyte.
+    let work = Work::new(FOOTER_WORK);
+    let read = read_footer(&data, &IEEE_TABLES, false, &work);
+    assert_eq!(read.err(), Some(NO_BUDGET));
+    assert_eq!(work.left(), 0);
+    assert!(!is_freearc_archive(&data));
+}
+
+#[test]
+fn damaged_directories_use_up_memory_for_the_rest() {
+    let mut out = control(BLOCK_HEADER, b"ArC\x01\0\0\x06\x07", &IEEE_TABLES);
+    let start = out.len();
+    let bomb = zeros(LISTING_FLOOR as usize - 100);
+    out.extend_from_slice(&bomb);
+    let good = out.len();
+    // No blocks and no folders.
+    let directory = vec![0; 3];
+    out.extend_from_slice(&control(BLOCK_DIRECTORY, &directory, &IEEE_TABLES));
+    let end = out.len();
+    let bad = [
+        number(BLOCK_DIRECTORY),
+        string("rep"),
+        number((end - start) as u64),
+        number(LISTING_FLOOR - 1),
+        number(bomb.len() as u64),
+        vec![0; 4],
+    ]
+    .concat();
+    let records = |bad: &[u8]| {
+        [
+            &number(2)[..],
+            bad,
+            &block_info(
+                BLOCK_DIRECTORY,
+                Some((end - good) as u64),
+                &directory,
+                &IEEE_TABLES,
+            ),
+            &[0; 4],
+        ]
+        .concat()
+    };
+    let archive = [
+        &out[..],
+        &control(BLOCK_FOOTER, &records(&bad), &IEEE_TABLES),
+    ]
+    .concat();
+    assert!(FreeArcContainer::from_bytes(&archive, String::new(), 8).is_err());
+}
+
+#[test]
+fn listings_are_charged_for_the_memory_they_take() {
+    let read = |directory: &[u8], memory: u64| {
+        let (mut folders, mut blocks) = (Vec::new(), Vec::new());
+        read_directory(directory, 0, &mut folders, &mut blocks, &mut Memory(memory))
+    };
+    // Items of a byte or a few in the archive.
+    let folders = [&number(0)[..], &number(10_000), &[0; 10_000], &[0]].concat();
+    let blocks = [&number(10_000)[..], &[0; 40_000], &[0; 2]].concat();
+    for directory in [folders, blocks] {
+        assert_eq!(read(&directory, 10 << 20), Ok(()));
+        assert!(read(&directory, 100_000).is_err());
+    }
+}
+
+#[test]
+fn long_folder_names_are_not_repeated_for_every_file() {
+    let folder = "f".repeat(1 << 20);
+    let names: Vec<_> = (0..400).map(|index| format!("File{index}")).collect();
+    let files = names.iter().map(|name| file(1, name, b"")).collect();
+    let plain = archive_with(&["", &folder], &[stored(files)], &IEEE_TABLES);
+    // The same with the folder name packed, so that the archive is small.
+    let (header, rest) = plain.split_at(31);
+    let run = rest.windows(9).position(|w| w == b"fffffffff").unwrap() + 1;
+    let after = run + folder.len() - 1;
+    let len = after + rest[after..].windows(4).position(|w| w == MAGIC).unwrap();
+    let matches = [(folder.len() - 1, 1)];
+    let body = rep(
+        1 << 20,
+        &[chunk(&matches, &[&rest[..run], &rest[after..len]])],
+    );
+    let info = |offset: Option<usize>| {
+        [
+            number(BLOCK_DIRECTORY),
+            string("rep"),
+            offset.map(|at| number(at as u64)).unwrap_or_default(),
+            number(len as u64),
+            number(body.len() as u64),
+            checksum(&IEEE_TABLES, &rest[..len]).to_le_bytes().to_vec(),
+        ]
+        .concat()
+    };
+    let descriptor = [&MAGIC[..], &info(None)].concat();
+    let crc = checksum(&IEEE_TABLES, &descriptor).to_le_bytes();
+    let block = [&body[..], &descriptor, &crc].concat();
+    let records = [number(1), info(Some(block.len())), vec![0; 4]].concat();
+    let footer = control(BLOCK_FOOTER, &records, &IEEE_TABLES);
+    let data = [header, &block, &footer].concat();
+    let opened = container(&data);
+    let path = format!("{folder}/file399").to_uppercase();
+    assert!(opened.find(&path).is_some_and(|named| named.alone));
+    assert!(!opened.has_file("file399"));
+    // The paths of all files are more than the visit may produce.
+    let mut seen = 0;
+    opened
+        .visit(&mut |_| {
+            seen += 1;
+            Ok(true)
+        })
+        .unwrap();
+    assert!((50..100).contains(&seen), "{seen}");
+    let message = opened.skipped_entries().unwrap();
+    assert!(message.ends_with(&format!("(and {} more)", 400 - seen - 1)));
+}
+
+#[test]
+fn many_files_are_counted_and_found_without_a_scan() {
+    let names: Vec<_> = (0..60_000).map(|index| format!("{index}")).collect();
+    let files = names.iter().map(|name| file(0, name, b"1")).collect();
+    let opened = container(&archive(&[stored(files)]));
+    // Billions of steps if each call went through the files.
+    let start = std::time::Instant::now();
+    for name in &names {
+        assert_eq!(opened.info().entry_count, Some(60_000));
+        assert_eq!(opened.read_file(name).as_deref(), Some(&b"1"[..]));
+    }
+    assert!(start.elapsed().as_secs() < 20);
+}
+
+#[test]
+fn sidecars_of_a_block_are_decoded_together() {
+    let plain = b"onetwothree";
+    let opened = container(&archive(&[Packed {
+        method: "rep",
+        body: rep(64, &[chunk(&[], &[plain])]),
+        files: vec![
+            file(0, "._a.x", &plain[..3]),
+            file(0, "a.x", &plain[3..6]),
+            file(1, "._b.y", b"THREE"),
+        ],
+    }]));
+    let read = |path| opened.read_file(path).map(Cow::into_owned);
+    assert_eq!(read("._a.x").unwrap(), b"one");
+    // Room for what is kept, but not to decode the block again.
+    opened.lookup_work.store(2, Ordering::Relaxed);
+    assert_eq!(read("dir/sub/._B.y"), None);
+    assert_eq!(opened.skipped_entries(), None);
+    assert_eq!(read("._a.x").unwrap(), b"one");
+    assert_eq!(read("._a.x"), None);
+    assert!(opened.skipped_entries().unwrap().contains("1 lookups"));
 }
 
 #[test]

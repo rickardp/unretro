@@ -1,5 +1,5 @@
 //! Exact-length changes in tool-made filesystem images.
-#![cfg(all(feature = "std", any(feature = "next", feature = "beos")))]
+#![cfg(all(feature = "edit", any(feature = "next", feature = "beos")))]
 use std::io::Read;
 use unretro::{EntryType, Loader, VisitAction};
 

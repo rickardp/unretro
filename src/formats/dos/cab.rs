@@ -10,6 +10,7 @@ mod quantum;
 mod set;
 mod window;
 
+use core::cell::RefCell;
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crate::compat::{Box, Cow, FastMap, String, ToString, Vec, format, vec};
@@ -72,6 +73,10 @@ const LOOKUP_FLOOR: u64 = 64 * 1024 * 1024;
 // Work is counted in units of this many bytes, so that it fits an atomic.
 const LOOKUP_UNIT: u64 = 1024;
 
+// Cabinets read from one program, and problems of a file that are named.
+const MAX_EMBEDDED: usize = 1024;
+const MAX_DAMAGE: usize = 16;
+
 struct Cabinet {
     listing: Listing,
     data: Vec<u8>,
@@ -115,6 +120,11 @@ pub fn volume_position(name: &str, data: &[u8], has_file: &dyn Fn(&str) -> bool)
         .then_some(usize::from(listing.index))
 }
 
+/// Whether a file that starts with `head`, its first 36 bytes, can be one of a set.
+pub(crate) fn starts_volume(head: &[u8]) -> bool {
+    starts_cabinet(head)
+}
+
 struct Member {
     cabinet: usize,
     // Index into the file table of `cabinet`.
@@ -129,6 +139,8 @@ struct Folder {
     ends_later: bool,
     // By offset.
     members: Vec<Member>,
+    // How far into the folder its members reach.
+    needed: u64,
 }
 
 // Where the first member of some name is.
@@ -180,10 +192,15 @@ impl CabContainer {
         if depth == 0 {
             return Err(Error::MaxDepthExceeded);
         }
+        let mut damage = Vec::new();
         let firsts = if starts_cabinet(data) {
             vec![Cabinet::copy_of(data)?]
         } else {
+            if embedded_cabinets(data).nth(MAX_EMBEDDED).is_some() {
+                damage.push(format!("only the first {MAX_EMBEDDED} cabinets are read"));
+            }
             embedded_cabinets(data)
+                .take(MAX_EMBEDDED)
                 .map(|range| Cabinet::copy_of(&data[range]))
                 .collect::<Result<Vec<_>>>()?
         };
@@ -196,7 +213,7 @@ impl CabContainer {
             cabinets: Vec::new(),
             folders: Vec::new(),
             consumed: Vec::new(),
-            damage: Vec::new(),
+            damage,
             names: FastMap::default(),
             input_len: 0,
             lookup_work: AtomicUsize::new(0),
@@ -206,11 +223,28 @@ impl CabContainer {
             first_reason: AtomicUsize::new(0),
             visited: AtomicBool::new(false),
         };
+        // Files asked for by the sets so far: a file belongs to one set only,
+        // so the cabinets of a program cannot each hold a copy of it.
+        let mut used = FastMap::<String, ()>::default();
         for first in firsts {
-            let set = set::join(first, name, sibling);
+            let asked = RefCell::new(Vec::new());
+            let set = set::join(first, name, &|wanted| {
+                let key = wanted.to_lowercase();
+                if used.contains_key(&key) {
+                    return None;
+                }
+                asked.borrow_mut().push(key);
+                sibling(wanted)
+            });
+            used.extend(asked.into_inner().into_iter().map(|key| (key, ())));
             container.damage.extend(set.damage);
             container.consumed.extend(set.consumed);
             container.add_set(set.cabinets);
+        }
+        let unnamed = container.damage.len().saturating_sub(MAX_DAMAGE);
+        if unnamed > 0 {
+            container.damage.truncate(MAX_DAMAGE);
+            container.damage.push(format!("{unnamed} more problems"));
         }
         container.input_len = container
             .cabinets
@@ -264,7 +298,7 @@ impl CabContainer {
         let offset = u64::from(file.offset);
         let size = usize::try_from(file.size).ok()?;
         let method = self.method_of(folder);
-        let needed = self.needed_of(folder);
+        let needed = folder.needed;
         if needed > MAX_CACHED_FOLDER {
             let mut contents = self.open_folder(folder, method, needed, effort).ok()?;
             return copy_of(contents.member(offset, file.size, effort).ok()?);
@@ -287,6 +321,7 @@ impl CabContainer {
     // Adds cabinets each of which goes on with the last folder of the one before.
     fn add_set(&mut self, cabinets: Vec<Cabinet>) {
         let first_cabinet = self.cabinets.len();
+        let first_folder = self.folders.len();
         // Members that a later cabinet lists again.
         let mut listed = FastMap::<(usize, u32, u32, u16, Vec<u8>), ()>::default();
         let mut bad_folders = 0usize;
@@ -311,6 +346,7 @@ impl CabContainer {
                     starts_earlier: index == 0 && listing.starts_inside_folder(),
                     ends_later: false,
                     members: Vec::new(),
+                    needed: 0,
                 });
             }
             let ends_inside_folder = listing.ends_inside_folder();
@@ -345,8 +381,16 @@ impl CabContainer {
             self.damage
                 .push(format!("files that belong to no folder: {bad_folders}"));
         }
-        for folder in &mut self.folders {
+        for folder in &mut self.folders[first_folder..] {
             let cabinets = &self.cabinets;
+            folder.needed = folder
+                .members
+                .iter()
+                .map(|member| file_of(cabinets, member))
+                .filter(|file| file.size > 0)
+                .map(|file| u64::from(file.offset) + u64::from(file.size))
+                .max()
+                .unwrap_or(0);
             folder
                 .members
                 .sort_by_key(|member| file_of(cabinets, member).offset);
@@ -385,8 +429,7 @@ impl CabContainer {
                 Ok(method) => method.to_string(),
                 Err(_) => "unknown".to_string(),
             };
-            let mut contents =
-                self.open_folder(folder, method, self.needed_of(folder), &mut effort);
+            let mut contents = self.open_folder(folder, method, folder.needed, &mut effort);
 
             for member in &folder.members {
                 let number = index;
@@ -424,18 +467,6 @@ impl CabContainer {
             self.cabinets[cabinet].listing.folders[index].kind
         });
         Method::from_kind(kind)
-    }
-
-    // How far into the folder its members reach.
-    fn needed_of(&self, folder: &Folder) -> u64 {
-        folder
-            .members
-            .iter()
-            .map(|member| file_of(&self.cabinets, member))
-            .filter(|file| file.size > 0)
-            .map(|file| u64::from(file.offset) + u64::from(file.size))
-            .max()
-            .unwrap_or(0)
     }
 
     fn open_folder<'a>(

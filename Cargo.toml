@@ -23,7 +23,7 @@ too_many_arguments = "allow"
 format_collect = "allow"
 
 [workspace.dependencies]
-pyo3 = { version = "0.23", features = ["extension-module", "abi3-py39"] }
+pyo3 = { version = "0.29", features = ["extension-module", "abi3-py39"] }
 crossbeam-channel = "0.5"
 log = "0.4"
 
@@ -65,13 +65,17 @@ path = "examples/list_contents.rs"
 required-features = ["std"]
 
 [features]
-default = ["std", "full"]
+default = ["std", "edit", "full"]
 std = [
     "thiserror/std",
     "dep:memmap2",
     "dep:xattr",
     "dep:libc",
     "dep:cap-std",
+]
+# Archive editing (`Loader::edit`). Traversal needs none of these dependencies.
+edit = [
+    "std",
     "dep:tempfile",
     "dep:flate2",
     "dep:fatfs",
@@ -112,17 +116,18 @@ lzma-rust2 = { version = "0.13", default-features = false, features = ["std", "e
 thiserror = { version = "2.0", default-features = false }
 
 # Memory mapping
-memmap2 = { version = "0.9", optional = true }
+memmap2 = { version = "0.9.11", optional = true }
 tempfile = { version = "3.24", default-features = false, optional = true }
 cap-std = { version = "3.4.6", optional = true }
 
 # Platform-specific
 [target.'cfg(unix)'.dependencies]
-xattr = { version = "1", optional = true }
+# 1.6 with rustix 1.1.6 or later reads attributes over 4 KiB as empty.
+xattr = { version = "1.7", optional = true }
 libc = { version = "0.2", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-rustix = { version = "1.1", features = ["fs"], optional = true }
+rustix = { version = "1.1.6", features = ["fs"], optional = true }
 
 [profile.release]
 lto = "thin"
@@ -133,6 +138,7 @@ strip = true
 opt-level = 1
 
 [dev-dependencies]
+tempfile = "3.24"
 serde_json = "1"
 criterion = { version = "0.5", features = ["html_reports"] }
 # Fixture generator for tests only; the ZIP reader itself is native.

@@ -16,7 +16,7 @@ pub type Result<T> = core::result::Result<T, Error>;
 pub enum Error {
     /// Archive editing failed. Inspect the kind and archive chain to handle the failure.
     #[cfg(all(
-        feature = "std",
+        feature = "edit",
         any(
             feature = "common",
             feature = "game",
@@ -100,7 +100,7 @@ impl Error {
         match self {
             Self::EntryNotFound { path } => Some(path),
             #[cfg(all(
-                feature = "std",
+                feature = "edit",
                 any(
                     feature = "common",
                     feature = "game",
@@ -127,7 +127,7 @@ impl Error {
             #[cfg(not(all(feature = "no_std", not(feature = "std"))))]
             Self::Io(_) => None,
             #[cfg(all(
-                feature = "std",
+                feature = "edit",
                 any(
                     feature = "common",
                     feature = "game",

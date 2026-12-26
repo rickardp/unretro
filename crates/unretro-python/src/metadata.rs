@@ -7,7 +7,7 @@ use unretro::Metadata;
 ///
 /// Contains optional information about compression, file mode,
 /// and Mac type/creator codes.
-#[pyclass(name = "Metadata")]
+#[pyclass(name = "Metadata", skip_from_py_object)]
 #[derive(Clone, Debug)]
 pub struct PyMetadata {
     /// Compression method name (e.g., "deflate", "lzah").

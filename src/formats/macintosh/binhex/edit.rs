@@ -70,11 +70,19 @@ pub(crate) fn open(bytes: &[u8], budget: &mut Budget) -> Result<Editor> {
     for size in sizes {
         copy_fork(&mut decoder, size, &mut io::sink())?;
     }
-    if decoder.pending_run != 0
-        || decoder.next_packed()?.is_some()
-        || decoder.acc_bits >= 6
-        || decoder.acc & ((1 << decoder.acc_bits) - 1) != 0
-    {
+    // The macOS encoder can add one zero symbol after the padding of the last CRC.
+    let mut spare_bits = 0;
+    let mut clean = decoder.pending_run == 0;
+    while clean {
+        let Some(byte) = decoder.next_packed()? else {
+            spare_bits += decoder.acc_bits;
+            clean = decoder.acc & ((1 << decoder.acc_bits) - 1) == 0;
+            break;
+        };
+        spare_bits += 8;
+        clean = byte == 0 && spare_bits <= 10;
+    }
+    if !clean || spare_bits > 10 {
         return Err(invalid("extra bytes or invalid final encoding"));
     }
     Ok(Editor {
