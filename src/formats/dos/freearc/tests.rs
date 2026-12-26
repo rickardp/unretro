@@ -128,7 +128,7 @@ fn archive(blocks: &[Packed<'_>]) -> Vec<u8> {
     archive_with(&["", "Dir/Sub"], blocks, &IEEE_TABLES)
 }
 
-fn stored<'a>(files: Vec<File<'a>>) -> Packed<'a> {
+fn stored(files: Vec<File<'_>>) -> Packed<'_> {
     Packed {
         method: "storing",
         body: files.iter().flat_map(|f| f.data.to_vec()).collect(),

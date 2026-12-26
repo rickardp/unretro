@@ -95,8 +95,8 @@ impl Builder {
 
     fn build(&self) -> Vec<u8> {
         let flags = u16::from(self.previous.is_some())
-            | u16::from(self.next.is_some()) << 1
-            | u16::from(self.reserve.is_some()) << 2;
+            | (u16::from(self.next.is_some()) << 1)
+            | (u16::from(self.reserve.is_some()) << 2);
         let (header, folder, data) = self.reserve.unwrap_or_default();
         let mut optional = Vec::new();
         if self.reserve.is_some() {
@@ -266,7 +266,7 @@ fn compression_types_are_checked() {
 // An uncompressed LZX block, without its pad byte. `flag` for the bit ahead
 // of the first block of a folder.
 fn raw_lzx(data: &[u8], flag: bool) -> Vec<u8> {
-    let bits = 3u32 << 24 | data.len() as u32;
+    let bits = (3u32 << 24) | data.len() as u32;
     let bits = if flag { bits << 4 } else { bits << 5 };
     let mut out = ((bits >> 16) as u16).to_le_bytes().to_vec();
     out.extend_from_slice(&(bits as u16).to_le_bytes());
@@ -310,7 +310,7 @@ fn lzx_translates_calls_up_to_the_last_ten_bytes() {
     data[12..17].copy_from_slice(&[0xE8, 0xF8, 0xFF, 0xFF, 0xFF]);
     data[20..25].copy_from_slice(&[0xE8, 0, 0, 1, 0]);
     data[30..35].copy_from_slice(&[0xE8, 105, 0, 0, 0]);
-    let bits = 1u64 << 63 | 1000u64 << 31 | 3u64 << 28 | 40u64 << 4;
+    let bits = (1u64 << 63) | (1000u64 << 31) | (3u64 << 28) | (40u64 << 4);
     let mut packed = Vec::new();
     for word in 0..4 {
         packed.extend_from_slice(&((bits >> (48 - 16 * word)) as u16).to_le_bytes());

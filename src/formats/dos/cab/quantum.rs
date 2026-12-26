@@ -180,7 +180,7 @@ impl<'a> Coder<'a> {
         loop {
             let differing = self.high ^ self.low;
             let shift = if differing & 0x8000 == 0 {
-                (differing << 16 | 0x8000).leading_zeros()
+                ((differing << 16) | 0x8000).leading_zeros()
             } else if self.low & 0x4000 != 0 && self.high & 0x4000 == 0 {
                 self.code ^= 0x4000;
                 self.low &= 0x3FFF;

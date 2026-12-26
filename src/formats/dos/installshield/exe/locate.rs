@@ -218,11 +218,11 @@ pub(super) fn wide_record(data: &[u8]) -> Option<PlainRecord<'_>> {
 
 // `text` gives the zero-terminated text at the start of its argument, of at
 // most the given length, and the bytes it takes.
-fn plain_record<'a>(
-    data: &'a [u8],
+fn plain_record(
+    data: &[u8],
     text: impl Fn(&[u8], usize) -> Option<(Vec<u16>, usize)>,
     decode: impl Fn(&[u16]) -> String,
-) -> Option<PlainRecord<'a>> {
+) -> Option<PlainRecord<'_>> {
     let mut at = 0;
     let mut next = |limit: usize, allowed: fn(u16) -> bool| {
         let (text, len) = text(data.get(at..)?, limit)?;

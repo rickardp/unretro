@@ -318,7 +318,7 @@ impl Decoder {
             let mut last_group = [u32::MAX; 256];
             let mut group = 0;
             for (row, &byte) in text.iter().enumerate() {
-                if firsts[row] & 1 << (level - 1) != 0 {
+                if firsts[row] & (1 << (level - 1)) != 0 {
                     group = row as u32;
                 }
                 let byte = usize::from(byte);
@@ -339,7 +339,7 @@ impl Decoder {
             let byte = usize::from(value);
             let target = next[byte];
             next[byte] += 1;
-            if firsts[target as usize] & 1 << 3 != 0 {
+            if firsts[target as usize] & (1 << 3) != 0 {
                 group[byte] = target;
             }
             self.rows[2 * row] = (group[byte] << 8) | u32::from(value);
@@ -349,7 +349,7 @@ impl Decoder {
             let group = (self.rows[2 * row] >> 8) as usize;
             let used = &mut self.rows[2 * group + 1];
             row = group + *used as usize;
-            if *used > 0 && firsts.get(row).is_none_or(|first| first & 1 << 3 != 0) {
+            if *used > 0 && firsts.get(row).is_none_or(|first| first & (1 << 3) != 0) {
                 return Err(BAD);
             }
             *used += 1;

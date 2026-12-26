@@ -171,7 +171,7 @@ pub(super) fn checksum(seed: u32, bytes: &[u8]) -> u32 {
     let rest = words.remainder();
     sum ^ rest
         .iter()
-        .fold(0, |number, &byte| number << 8 | u32::from(byte))
+        .fold(0, |number, &byte| (number << 8) | u32::from(byte))
 }
 
 // A CFDATA entry: the whole of a block, or its part in one cabinet.

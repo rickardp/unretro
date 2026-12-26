@@ -273,7 +273,7 @@ impl Format {
                     let mantissa = (low.unsigned_abs().wrapping_sub(1) as u16).reverse_bits();
                     let sample = ((high as u32).wrapping_add(0x3F80) << 16)
                         | u32::from(mantissa)
-                        | (low as u32 & 1 << 31);
+                        | (low as u32 & (1 << 31));
                     out.extend_from_slice(&sample.to_le_bytes());
                 }
                 continue;

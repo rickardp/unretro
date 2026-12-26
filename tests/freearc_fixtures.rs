@@ -29,13 +29,14 @@ struct Listing {
 }
 
 fn listing(path: &Path) -> Listing {
-    let prefix = format!("{}/", path.display());
+    let prefix = format!("{}/", path.display()).replace('\\', "/");
     let mut files = Vec::new();
     let mut times = Vec::new();
     let report = Loader::from_path(path)
         .with_max_depth(1)
         .visit_with_report(EntryType::All, |entry| {
-            let relative = entry.path.strip_prefix(&prefix).unwrap_or(entry.path);
+            let path = entry.path.replace('\\', "/");
+            let relative = path.strip_prefix(&prefix).unwrap_or(&path);
             files.push((relative.to_string(), entry.data.len(), crc32(entry.data)));
             times.push(entry.metadata.and_then(|metadata| metadata.modified));
             Ok(VisitAction::Continue)

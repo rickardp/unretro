@@ -128,8 +128,14 @@ fn a_set_in_a_directory_is_listed_once() {
     assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
     let members = found.iter().filter(|leaf| leaf.method.is_some()).count();
     assert_eq!(members, expected.values().map(Vec::len).sum::<usize>());
-    assert!(found.iter().any(|leaf| leaf.path.ends_with("/set-1.cab")));
-    assert!(!found.iter().any(|leaf| leaf.path.ends_with("/set-2.cab")));
+    // The directory part has the separators of the platform.
+    let listed = |name: &str| {
+        found
+            .iter()
+            .any(|leaf| Path::new(&leaf.path).file_name() == Some(name.as_ref()))
+    };
+    assert!(listed("set-1.cab"));
+    assert!(!listed("set-2.cab"));
 }
 
 // A cabinet with one folder of uncompressed files.

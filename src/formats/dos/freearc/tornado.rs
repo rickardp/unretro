@@ -663,7 +663,7 @@ impl RangeDecoder {
     fn bits(&mut self, len: u32, input: &mut Input<'_>) -> Decoded<u32> {
         if len > 24 {
             let low = self.bits(15, input)?;
-            return Ok(self.bits(len - 15, input)? << 15 | low);
+            return Ok((self.bits(len - 15, input)? << 15) | low);
         }
         if len == 0 {
             return Ok(0);

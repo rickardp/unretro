@@ -282,7 +282,7 @@ fn decode_name(raw: &[u8], utf8: bool) -> String {
 fn surrogate(raw: &[u8]) -> Option<u32> {
     match *raw.first_chunk::<3>()? {
         [0xED, second @ 0xA0..=0xBF, third @ 0x80..=0xBF] => {
-            Some(0xD000 | u32::from(second & 0x3F) << 6 | u32::from(third & 0x3F))
+            Some(0xD000 | (u32::from(second & 0x3F) << 6) | u32::from(third & 0x3F))
         }
         _ => None,
     }
