@@ -137,6 +137,25 @@ tool, without consulting the source of any ARJ or LHA implementation. Keep it th
 way. `testdata/arj/` holds synthetic archives (see its `README.md`);
 `tests/arj_fixtures.rs` checks them through the public API.
 
+The FreeArc reader (`src/formats/dos/freearc.rs`) is clean-room as well: it is written
+only from the specifications in `docs/freearc/`, without consulting FreeArc's source or
+another decoder. Keep it that way, and extend the specification first. `testdata/freearc/`
+and `testdata/freearc-codecs/` hold synthetic archives and streams (see their `README.md`);
+`tests/freearc_fixtures.rs` checks archives through the public API.
+
+The Microsoft CAB (`src/formats/dos/cab.rs`) and InstallShield
+(`src/formats/dos/installshield/`) readers are clean-room implementations of the
+specifications in `docs/cab/` and `docs/installshield/`, written like the StuffIt reader's.
+Do not consult the source of other decoders when changing them. `testdata/cab/` and
+`testdata/installshield-*/` hold synthetic archives with manifests; real ones are in
+`corpus/cab`, `corpus/installshield` and `corpus/freearc` of the samples repository and are
+checked when `UNRETRO_SAMPLES` is set:
+
+```bash
+UNRETRO_SAMPLES=/path/to/unretro-samples/data cargo test --all-features --test cab_fixtures \
+  --test installshield_z --test installshield_cabinet --test installshield_exe
+```
+
 The HFS Plus/HFSX reader (`src/formats/macintosh/hfsplus.rs`) is clean-room as well: it
 is written from Apple Technical Note TN1150 "HFS Plus Volume Format" and from black-box
 experiments with `hdiutil` and mounted volumes, without consulting the source of any

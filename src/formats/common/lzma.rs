@@ -1,6 +1,12 @@
+// LZMA2 goes unused with `dos` alone.
+#![cfg_attr(
+    not(any(feature = "common", feature = "xz", feature = "macintosh")),
+    allow(dead_code)
+)]
+
 use crate::compat::Vec;
 use crate::error::{Error, Result};
-#[cfg(any(feature = "common", feature = "xz", test))]
+#[cfg(any(feature = "common", feature = "xz", feature = "dos", test))]
 use crate::limits::prealloc_hint;
 
 const PROB_INIT: u16 = 1 << 10;
@@ -25,7 +31,7 @@ const END_MARKER: u32 = u32::MAX;
 const SCRATCH_STEP: usize = 1 << 16;
 const WIDE_COPY: usize = 16;
 
-#[cfg(any(feature = "common", feature = "xz", test))]
+#[cfg(any(feature = "common", feature = "xz", feature = "dos", test))]
 const MIN_DICT_SIZE: u32 = 1 << 12;
 const LZMA2_MAX_DICT_BITS: u8 = 40;
 const LZMA2_MAX_LC_LP: u8 = 4;
@@ -78,7 +84,7 @@ impl LzmaProps {
 
 // Parses the 5-byte properties block shared by `.lzma` files and ZIP method
 // 14: the properties byte and the little-endian dictionary size.
-#[cfg(any(feature = "common", feature = "xz", test))]
+#[cfg(any(feature = "common", feature = "xz", feature = "dos", test))]
 pub(crate) fn lzma_parse_props(bytes: &[u8]) -> Result<(LzmaProps, u32)> {
     let Some(&[props, d0, d1, d2, d3]) = bytes.first_chunk::<5>() else {
         return Err(malformed("lzma: properties are truncated"));
@@ -103,7 +109,7 @@ pub(crate) fn lzma2_dict_size(props: u8) -> Result<u32> {
     }
 }
 
-#[cfg(any(feature = "common", feature = "xz", test))]
+#[cfg(any(feature = "common", feature = "xz", feature = "dos", test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum EndMarker {
     // The stream ends at the known size, with or without a marker.
@@ -120,7 +126,7 @@ enum Marker {
     Required,
 }
 
-#[cfg(any(feature = "common", feature = "xz", test))]
+#[cfg(any(feature = "common", feature = "xz", feature = "dos", test))]
 pub(crate) struct Unlzma {
     pub data: Vec<u8>,
     #[cfg_attr(not(test), allow(dead_code))]
@@ -348,6 +354,24 @@ impl Bounds {
     }
 }
 
+// Why a run of symbols ended.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ended {
+    Marker,
+    Size,
+    // Only with a `Pause`.
+    Paused,
+}
+
+// Where a resumable run stops early, between two symbols.
+#[derive(Clone, Copy)]
+struct Pause {
+    // Output length to stop at.
+    output: usize,
+    // Input position from which the rest might not hold a whole symbol.
+    input: usize,
+}
+
 // Contexts are selected by position and the previous byte. A short stream may
 // use only one of the 4096 contexts its properties allow.
 #[derive(Default)]
@@ -418,13 +442,29 @@ impl Decoder {
     }
 
     // Decodes symbols until the output reaches `bounds.stop` or an end marker
-    // is read. Returns whether a marker ended the run.
+    // is read.
     fn run(
         &mut self,
         coder: &mut RangeDecoder<'_>,
         out: &mut Vec<u8>,
         bounds: Bounds,
-    ) -> Result<bool> {
+    ) -> Result<Ended> {
+        let never = Pause {
+            output: usize::MAX,
+            input: usize::MAX,
+        };
+        self.run_until::<false>(coder, out, bounds, never)
+    }
+
+    // Like `run`, and with `RESUMABLE` also stops at `pause`. A constant, so
+    // that whole-buffer decoding does not pay for the check.
+    fn run_until<const RESUMABLE: bool>(
+        &mut self,
+        coder: &mut RangeDecoder<'_>,
+        out: &mut Vec<u8>,
+        bounds: Bounds,
+        pause: Pause,
+    ) -> Result<Ended> {
         // Working copies, so the loop keeps them out of memory.
         let mut local = coder.clone();
         let rc = &mut local;
@@ -456,7 +496,12 @@ impl Decoder {
             {
                 model.state = state;
                 model.reps = reps;
-                break Ok(false);
+                break Ok(Ended::Size);
+            }
+            if RESUMABLE && (end >= pause.output || rc.pos >= pause.input) {
+                model.state = state;
+                model.reps = reps;
+                break Ok(Ended::Paused);
             }
             if out.len() - end < MATCH_MAX && out.len() < stop {
                 if let Err(err) = extend_scratch(out, stop) {
@@ -532,7 +577,7 @@ impl Decoder {
                     } else if rc.code != 0 {
                         Err(malformed("lzma: range coder is not finished at end marker"))
                     } else {
-                        Ok(true)
+                        Ok(Ended::Marker)
                     };
                 }
                 if room == 0 {
@@ -650,7 +695,7 @@ fn copy_match(buf: &mut [u8], end: usize, distance: usize, len: usize) {
 // to its end marker whatever `marker` says. `size_hint` is an untrusted
 // declared output size used when `known_size` is absent. `consumed` counts
 // the bytes the range coder read; anything after them is left alone.
-#[cfg(any(feature = "common", feature = "xz", test))]
+#[cfg(any(feature = "common", feature = "xz", feature = "dos", test))]
 pub(crate) fn lzma_decode(
     input: &[u8],
     props: LzmaProps,
@@ -692,6 +737,146 @@ pub(crate) fn lzma_decode(
         data: out,
         consumed: rc.pos,
     })
+}
+
+// Input a single symbol can take, rounded up: under 60 coded bits of at most a
+// byte each.
+#[cfg(feature = "dos")]
+pub(crate) const MAX_SYMBOL_INPUT: usize = 64;
+// Output a call of `LzmaStream::next` aims for.
+#[cfg(feature = "dos")]
+const STREAM_STEP: usize = 1 << 20;
+
+// Decodes one raw LZMA stream piece by piece, keeping no more output than its
+// dictionary needs.
+#[cfg(feature = "dos")]
+pub(crate) struct LzmaStream {
+    decoder: Decoder,
+    // Range and code, once the start bytes have been read.
+    coder: Option<(u32, u32)>,
+    window: Vec<u8>,
+    // Bytes of `window` that have to stay when it is moved.
+    keep: usize,
+    // Bytes it grows beyond that before it is moved.
+    slack: usize,
+    // Output still to come, if known.
+    left: Option<u64>,
+    ended: bool,
+}
+
+#[cfg(feature = "dos")]
+impl LzmaStream {
+    // With `known_size` an end marker is optional, otherwise required.
+    pub(crate) fn new(props: LzmaProps, dict_size: u64, known_size: Option<u64>) -> Result<Self> {
+        let mut decoder = Decoder::new();
+        decoder.configure(props)?;
+        // Below the end marker's distance, and with room for the slack.
+        let most = (u32::MAX as usize - 1).min(usize::MAX / 8);
+        let keep = usize::try_from(dict_size)
+            .unwrap_or(usize::MAX)
+            .clamp(STREAM_STEP, most);
+        Ok(Self {
+            decoder,
+            coder: None,
+            window: Vec::new(),
+            keep,
+            slack: (keep / 4).max(4 * STREAM_STEP),
+            left: known_size,
+            ended: false,
+        })
+    }
+
+    pub(crate) const fn started(&self) -> bool {
+        self.coder.is_some()
+    }
+
+    pub(crate) const fn ended(&self) -> bool {
+        self.ended
+    }
+
+    // Appends more output to `out`, also when it fails, and returns the bytes
+    // of `input` it used. `input` continues where the previous call left off;
+    // `last` says that nothing follows it. Without output and without the end
+    // it needs more input.
+    pub(crate) fn next(&mut self, input: &[u8], last: bool, out: &mut Vec<u8>) -> Result<usize> {
+        if self.ended {
+            return Ok(0);
+        }
+        let mut rc = match self.coder {
+            Some((range, code)) => RangeDecoder {
+                input,
+                pos: 0,
+                range,
+                code,
+                overrun: false,
+            },
+            None if input.len() < 5 && !last => return Ok(0),
+            None => RangeDecoder::new(input)?,
+        };
+        self.make_room()?;
+
+        let from = self.window.len();
+        let stop = self.left.map_or(usize::MAX, |left| {
+            from.saturating_add(usize::try_from(left).unwrap_or(usize::MAX))
+        });
+        let bounds = Bounds {
+            dict_start: 0,
+            dict_size: self.keep as u32,
+            stop,
+            sized: self.left.is_some(),
+            marker: if self.left.is_some() {
+                Marker::Optional
+            } else {
+                Marker::Required
+            },
+        };
+        let pause = Pause {
+            output: Some(from + STREAM_STEP)
+                .filter(|&output| output < stop)
+                .unwrap_or(usize::MAX),
+            input: if last {
+                usize::MAX
+            } else {
+                input.len().saturating_sub(MAX_SYMBOL_INPUT)
+            },
+        };
+        let result = self
+            .decoder
+            .run_until::<true>(&mut rc, &mut self.window, bounds, pause);
+        let new = &self.window[from..];
+        out.try_reserve(new.len()).map_err(|_| out_of_memory())?;
+        out.extend_from_slice(new);
+        if let Some(left) = &mut self.left {
+            *left -= new.len() as u64;
+        }
+        self.coder = Some((rc.range, rc.code));
+        self.ended = result? != Ended::Paused;
+        Ok(rc.pos)
+    }
+
+    // Moves the dictionary to the front of a full window.
+    fn make_room(&mut self) -> Result<()> {
+        let len = self.window.len();
+        if len >= self.keep + self.slack {
+            // Contexts depend on the position modulo at most 16.
+            let from = (len - self.keep) & !(POS_STATES - 1);
+            self.window.copy_within(from.., 0);
+            self.window.truncate(len - from);
+        }
+        // Growing by doubling could otherwise take twice the memory.
+        let most = self.keep + self.slack + STREAM_STEP + SCRATCH_STEP + MATCH_MAX;
+        let len = self.window.len();
+        if len > most / 2 && self.window.capacity() < most {
+            let left = self
+                .left
+                .and_then(|left| usize::try_from(left).ok())
+                .unwrap_or(usize::MAX);
+            self.window
+                .try_reserve_exact((most - len).min(left))
+                .map_err(|_| out_of_memory())?;
+        }
+        Ok(())
+    }
 }
 
 // Decodes a legacy `.lzma` file: the 5-byte properties, a 64-bit
@@ -1197,6 +1382,47 @@ mod tests {
         assert_eq!(data.len(), 3 << 20);
         assert_eq!(fnv(&data), 0xb0e4_8956_76fa_2325);
         assert_eq!(data, quad(3 << 20));
+    }
+
+    // Decodes with `input` cut into pieces and a window of `keep` bytes.
+    #[cfg(feature = "dos")]
+    fn stream(input: &[u8], size: Option<u64>, piece: usize, keep: usize) -> Result<Vec<u8>> {
+        let (props, _) = lzma_parse_props(input)?;
+        let input = &input[13..];
+        let mut stream = LzmaStream::new(props, 0, size)?;
+        (stream.keep, stream.slack) = (keep, 4096);
+        let mut out = Vec::new();
+        let (mut from, mut to) = (0, 0);
+        while !stream.ended() {
+            to = (to + piece).min(input.len());
+            from += stream.next(&input[from..to], to == input.len(), &mut out)?;
+            assert!(stream.window.len() <= keep + 4096 + STREAM_STEP + MATCH_MAX);
+        }
+        assert_eq!(from, input.len());
+        Ok(out)
+    }
+
+    #[cfg(feature = "dos")]
+    #[test]
+    fn streams_match_whole_buffers() {
+        for vector in [ALONE_QUAD, ALONE_FAR, ALONE_TEXT_P6] {
+            let input = hex(vector);
+            let whole = lzma_alone_decode(&input, LIMIT).unwrap().data;
+            let size = Some(whole.len() as u64);
+            for (piece, keep) in [(1, 1 << 16), (7, 5300), (100, 1 << 14), (1 << 20, 1 << 23)] {
+                for size in [None, size] {
+                    assert!(stream(&input, size, piece, keep).unwrap() == whole);
+                }
+            }
+            for size in [whole.len() as u64 - 1, whole.len() as u64 + 1] {
+                assert!(stream(&input, Some(size), 100, 1 << 16).is_err());
+            }
+        }
+        assert!(stream(&hex(ALONE_FAR), None, 100, 4096).is_err());
+        let good = hex(ALONE_TEXT_P6);
+        for len in 13..good.len() {
+            assert!(stream(&good[..len], None, 9, 1 << 16).is_err(), "{len}");
+        }
     }
 
     #[test]

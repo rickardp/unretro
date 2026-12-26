@@ -405,6 +405,16 @@ fn format_name(format: &ContainerFormat) -> &'static str {
         #[cfg(feature = "dos")]
         ContainerFormat::Arj => "ARJ",
         #[cfg(feature = "dos")]
+        ContainerFormat::FreeArc => "FreeArc",
+        #[cfg(feature = "dos")]
+        ContainerFormat::Cab => "CAB",
+        #[cfg(feature = "dos")]
+        ContainerFormat::InstallShieldZ => "InstallShield Z",
+        #[cfg(feature = "dos")]
+        ContainerFormat::InstallShieldCab => "InstallShield CAB",
+        #[cfg(feature = "dos")]
+        ContainerFormat::InstallShieldExe => "InstallShield EXE",
+        #[cfg(feature = "dos")]
         ContainerFormat::CueBin => "CUE/BIN",
         #[cfg(feature = "dos")]
         ContainerFormat::Nrg => "NRG",

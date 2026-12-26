@@ -77,7 +77,7 @@ Default features are `std` + `full`.
 | `macintosh` | HFS (incl. MFS, HFS Plus, HFSX), Apple Partition Map, StuffIt, CompactPro, BinHex, MacBinary, AppleSingle, AppleDouble, Resource Fork |
 | `amiga` | LHA/LZH, ADF (OFS/FFS disk images) |
 | `game` | SCUMM (incl. `MONSTER.SOU` speech bundles), iMUSE bundles, WAD, PAK, Wolf3D |
-| `dos` | FAT, MBR, GPT, ISO 9660 (Joliet, Rock Ridge, High Sierra, El Torito boot images, multi-session, raw 2352-byte and XA 2056/2336-byte sectors), UDF, RAR, ARJ, CUE/BIN CD images, Nero NRG disc images |
+| `dos` | FAT, MBR, GPT, ISO 9660 (Joliet, Rock Ridge, High Sierra, El Torito boot images, multi-session, raw 2352-byte and XA 2056/2336-byte sectors), UDF, RAR, ARJ, FreeArc, Microsoft CAB, InstallShield (`.Z`, cabinets, self-extractors), CUE/BIN CD images, Nero NRG disc images |
 | `next` | NeXT disk labels, UFS (UFS1: NeXTSTEP, OPENSTEP, Rhapsody, BSD) |
 | `beos` | Be File System (BFS) |
 | `lisa` | Apple Lisa file system (DiskCopy 4.2 with tags, DART, raw ProFile dumps) |
@@ -95,10 +95,18 @@ is likewise decoded natively wherever `macintosh` is enabled, including `no_std`
 `wasm32`. The reader was written from the format specification in
 [docs/stuffit/](docs/stuffit/README.md). The `stuffit` feature is a no-op kept for
 existing feature lists. ARJ (methods 0-4) is decoded natively wherever `dos` is enabled,
-including `no_std` and `wasm32`. LHA/LZH (header levels 0-3; methods `-lh0-`, `-lh1-`,
+including `no_std` and `wasm32`, and so is FreeArc (every built-in method of
+versions 0.24 to 0.67, and self-extractors; not encryption or external programs), from the
+specification in [docs/freearc/](docs/freearc/README.md). LHA/LZH (header levels 0-3; methods `-lh0-`, `-lh1-`,
 `-lh4-` to `-lh7-`, `-lz4-`, `-lzs-`, `-lz5-`) is decoded natively wherever `amiga` is
 enabled, including `no_std` and `wasm32`; the reader was written from the format
 specification in [docs/lha/](docs/lha/README.md).
+
+Microsoft cabinets (stored, MSZIP, Quantum, LZX) and InstallShield archives (compressed
+libraries of versions 1 to 3, cabinets of version 5 and later, self-extracting installers)
+are read natively wherever `dos` is enabled, including `no_std` and `wasm32`, from the
+specifications in [docs/cab/](docs/cab/README.md) and
+[docs/installshield/](docs/installshield/).
 
 HFS Plus and HFSX volumes are read natively wherever `macintosh` is enabled, including
 `no_std` and `wasm32`, through the same `ContainerFormat::Hfs` as HFS and MFS: bare

@@ -1195,11 +1195,13 @@ fn print_usage(program: &str) {
     eprintln!("    archive.zip/inner.sit/a  extracts just file 'a'");
     eprintln!();
     eprintln!(" Supported formats:");
-    eprintln!("  ZIP, TAR, gzip, bzip2, XZ/LZMA, compress (.Z), LHA, ARJ, RAR, StuffIt (.sit),");
-    eprintln!("  Compact Pro, BinHex (.hqx), MacBinary, AppleSingle, AppleDouble, Mac resource");
-    eprintln!("  forks; disk and disc images: HFS/HFS+/MFS, Apple Partition Map, Toast,");
-    eprintln!("  DiskCopy, Lisa, Amiga ADF, FAT, MBR, GPT, ISO 9660, UDF, CUE/BIN, Nero NRG,");
-    eprintln!("  NeXT/UFS, BeOS BFS; game data: SCUMM, DOOM WAD, Quake PAK, Wolf3D.");
+    eprintln!("  ZIP, TAR, gzip, bzip2, XZ/LZMA, compress (.Z), LHA, ARJ, RAR, FreeArc,");
+    eprintln!("  Microsoft CAB, InstallShield (.Z, .cab/.hdr, setup.exe),");
+    eprintln!("  StuffIt (.sit), Compact Pro, BinHex (.hqx), MacBinary, AppleSingle,");
+    eprintln!("  AppleDouble, Mac resource forks; disk and disc images: HFS/HFS+/MFS,");
+    eprintln!("  Apple Partition Map, Toast, DiskCopy, Lisa, Amiga ADF, FAT, MBR, GPT,");
+    eprintln!("  ISO 9660, UDF, CUE/BIN, Nero NRG, NeXT/UFS, BeOS BFS; game data: SCUMM,");
+    eprintln!("  DOOM WAD, Quake PAK, Wolf3D.");
     eprintln!("  What is built in depends on the enabled features; see docs/USAGE.md.");
 }
 

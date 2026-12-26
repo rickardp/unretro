@@ -113,6 +113,21 @@ pub enum ContainerFormat {
     /// `CUE/BIN` CD image (cue sheet plus track files).
     #[cfg(feature = "dos")]
     CueBin,
+    /// `FreeArc` archive.
+    #[cfg(feature = "dos")]
+    FreeArc,
+    /// Microsoft cabinet (`.cab`), also inside a self-extractor.
+    #[cfg(feature = "dos")]
+    Cab,
+    /// `InstallShield` 1 to 3 compressed library (`.Z`).
+    #[cfg(feature = "dos")]
+    InstallShieldZ,
+    /// `InstallShield` 5 and later cabinet (`data1.hdr`, `data1.cab`).
+    #[cfg(feature = "dos")]
+    InstallShieldCab,
+    /// `InstallShield` self-extracting installer.
+    #[cfg(feature = "dos")]
+    InstallShieldExe,
     /// Nero `NRG` disc image (one entry per track).
     #[cfg(feature = "dos")]
     Nrg,
@@ -207,6 +222,16 @@ impl ContainerFormat {
             #[cfg(feature = "dos")]
             Self::Arj => "ARJ Archive",
             #[cfg(feature = "dos")]
+            Self::FreeArc => "FreeArc Archive",
+            #[cfg(feature = "dos")]
+            Self::Cab => "Microsoft Cabinet",
+            #[cfg(feature = "dos")]
+            Self::InstallShieldZ => "InstallShield Archive",
+            #[cfg(feature = "dos")]
+            Self::InstallShieldCab => "InstallShield Cabinet",
+            #[cfg(feature = "dos")]
+            Self::InstallShieldExe => "InstallShield Installer",
+            #[cfg(feature = "dos")]
             Self::CueBin => "CUE/BIN Disc Image",
             #[cfg(feature = "dos")]
             Self::Nrg => "Nero NRG Disc Image",
@@ -292,6 +317,10 @@ impl ContainerFormat {
             #[cfg(feature = "dos")]
             "arj" => Some(Self::Arj),
             #[cfg(feature = "dos")]
+            "arc" => Some(Self::FreeArc),
+            #[cfg(feature = "dos")]
+            "cab" => Some(Self::Cab),
+            #[cfg(feature = "dos")]
             "cue" => Some(Self::CueBin),
             #[cfg(feature = "dos")]
             "nrg" => Some(Self::Nrg),
@@ -346,6 +375,11 @@ impl ContainerFormat {
             | Self::Gpt
             | Self::Iso9660
             | Self::Arj
+            | Self::FreeArc
+            | Self::Cab
+            | Self::InstallShieldZ
+            | Self::InstallShieldCab
+            | Self::InstallShieldExe
             | Self::CueBin
             | Self::Nrg
             | Self::Udf => true,

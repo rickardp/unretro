@@ -216,7 +216,17 @@ Design intent:
     method family. `lzh/` is written only from the prose specification in `docs/lha/`
     (clean-room; see its README).
 - `game/`: scumm, wad, pak, wolf3d
-- `dos/`: fat, mbr, gpt, iso9660, udf, rar, arj, cue, nrg
+- `dos/`: fat, mbr, gpt, iso9660, udf, rar, arj, freearc, cab, installshield, cue, nrg
+  - `cab.rs` and `installshield/cabinet.rs` decode members during `visit` and again on
+    demand for sibling lookups. `installshield/z.rs` and `installshield/exe.rs` decode when
+    opened. All are written only from `docs/cab/` and `docs/installshield/` (clean-room).
+    `loader.rs` opens their sets through `open_file_set`; each module's `volume_position`
+    says which files are read through another one.
+  - `freearc.rs` keeps the archive's bytes (the loader hands over the mapping) and decodes
+    its solid blocks during `visit`, so members left out are known only afterwards.
+    `freearc/codec.rs` chains the method decoders as pull streams; `freearc/lookup.rs`
+    decodes members by name, for sets of volumes stored in the archive. All follow
+    `docs/freearc/`.
   - `iso9660.rs` reads ISO 9660 and High Sierra volumes, picks the last session of a
     multi-session image and lists El Torito boot images under `..eltorito/`.
     `udf.rs` reads UDF volumes (ECMA-167 as profiled by OSTA UDF 1.02 to 2.60):

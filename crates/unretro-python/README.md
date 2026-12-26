@@ -167,6 +167,15 @@ Invalid combinations raise `ValueError`:
   (password-protected) files are left out and reported; multi-volume sets are joined
   through their first volume when the later volumes sit next to it; see the ARJ
   section of the usage guide.
+- `ContainerFormat.FreeArc` covers FreeArc archives and self-extractors, with all
+  built-in methods. Encrypted files and those packed by external programs are left out
+  and reported;
+  see the FreeArc section of the usage guide.
+- `ContainerFormat.Cab` covers Microsoft cabinets (stored, MSZIP, Quantum, LZX), cabinet
+  sets and cabinets inside self-extractors.
+- `ContainerFormat.InstallShieldZ`, `InstallShieldCab` and `InstallShieldExe` cover the
+  compressed libraries of InstallShield 1 to 3, cabinets of version 5 and later, and
+  self-extracting installers. See the InstallShield section of the usage guide.
 - `ContainerFormat.CompactPro` covers CompactPro (`.cpt`) archives, both fork encodings
   (run-length, and run-length with LZH). Each file's CRC-32 is verified; files that
   fail it and encrypted files are left out. Segmented archives (`Name.cpt.#1`, `Name.cpt.#2`, ...) are read through

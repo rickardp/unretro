@@ -1,0 +1,17 @@
+archive	member	size	crc32	dos_time
+single/PLAIN.Z	read.me	900	2443060e	1999-03-14 12:34:56
+single/PLAIN.Z	bin/stored.bin	120	bb1cf4f2	1999-03-14 12:34:56
+single/PLAIN.Z	docs/text/fast.txt	1500	b7db771d	1999-03-14 12:34:56
+single/PLAIN.Z	docs/text/read.me	700	8f85f646	1999-03-14 12:34:56
+single/PLAIN.Z	bin/coded.txt	400	f5572a5e	1999-03-14 12:34:56
+single/PLAIN.Z	empty.dat	0	00000000	1999-03-14 12:34:56
+single/PLAIN.Z	grün.txt	7	df8f8faa	1999-03-14 12:34:56
+single/PLAIN.Z	LÉEME.TXT	6	2399b2f7	1999-03-14 12:34:56
+split/DATA.1	group/first.txt	300	a3402d04	1999-03-14 12:34:56
+split/DATA.1	group/long.bin	700	a638d75b	1999-03-14 12:34:56
+split/DATA.1	other/last.bin	150	034532e2	1999-03-14 12:34:56
+tscomp/SAMPLE.LI$	ONE.TXT	350	8ec26a73	1999-03-14 12:34:56
+tscomp/SAMPLE.LI$	TWO.BIN	60	ab5dcd1d	1999-03-14 12:34:56
+tscomp/SAMPLE.LI$	NONE	0	00000000	1999-03-14 12:34:56
+engine/_INST32I.EX_	boot.exe	500	83523d3d	-
+engine/_INST32I.EX_	helper.dll	90	f7bc3759	-

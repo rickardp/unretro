@@ -79,6 +79,22 @@ use crate::formats::game::imuse_bundle::{ImuseBundleContainer, is_imuse_bundle};
 
 #[cfg(feature = "dos")]
 use crate::formats::dos::arj::{self, ArjContainer, is_arj_archive};
+#[cfg(feature = "dos")]
+use crate::formats::dos::cab::{self, CabContainer, is_cab_archive};
+#[cfg(feature = "dos")]
+use crate::formats::dos::freearc::{FreeArcContainer, is_freearc_archive};
+#[cfg(feature = "dos")]
+use crate::formats::dos::installshield::cabinet::{
+    self as installshield_cabinet, InstallShieldCabContainer, is_installshield_cabinet,
+};
+#[cfg(feature = "dos")]
+use crate::formats::dos::installshield::exe::{
+    self as installshield_exe, InstallShieldExeContainer, is_installshield_exe,
+};
+#[cfg(feature = "dos")]
+use crate::formats::dos::installshield::z::{
+    self as installshield_z, InstallShieldZContainer, is_installshield_z,
+};
 
 #[cfg(feature = "dos")]
 use crate::formats::dos::cue::{self, CueBinContainer, is_cue_sheet};
@@ -772,6 +788,32 @@ impl Loader {
                         return Ok((Some(source), container));
                     }
 
+                    #[cfg(feature = "dos")]
+                    if let Some(container) = open_file_set(
+                        source.as_slice(),
+                        &path_str,
+                        path_str.clone(),
+                        self.max_depth,
+                        format,
+                        &|name| {
+                            let name = last_path_component(name);
+                            [name.to_string(), name.to_lowercase(), name.to_uppercase()]
+                                .iter()
+                                .find_map(|name| fs::read(path.with_file_name(name)).ok())
+                        },
+                    )? {
+                        return Ok((Some(source), container));
+                    }
+
+                    // Solid blocks are decoded while visiting, so the container
+                    // takes the mapping instead of a copy of the archive.
+                    #[cfg(feature = "dos")]
+                    if format == Some(ContainerFormat::FreeArc) {
+                        let container =
+                            FreeArcContainer::from_source(source, path_str, self.max_depth)?;
+                        return Ok((None, Box::new(container)));
+                    }
+
                     let container = open_container_internal(
                         source.as_slice(),
                         &path_str,
@@ -841,13 +883,20 @@ impl Loader {
                 let mut nesting = match (&source, &self.source) {
                     (Some(source), _) => Some(source.as_slice().len()),
                     (None, LoaderSource::Bytes { data, .. }) => Some(data.len()),
+                    // This container owns the file's bytes.
+                    #[cfg(all(feature = "std", feature = "dos"))]
+                    (None, LoaderSource::Path(path)) if info.format == ContainerFormat::FreeArc => {
+                        fs::metadata(path)
+                            .ok()
+                            .map(|file| usize::try_from(file.len()).unwrap_or(usize::MAX))
+                    }
                     #[cfg(feature = "std")]
                     (None, LoaderSource::Path(_)) => None,
                 }
                 .map(NestingBudget::for_input);
 
-                // Containers own what they list, so the file's bytes are not
-                // held (or kept mapped) while it is traversed.
+                // Containers own what they need, so the file's bytes are not
+                // held (or kept mapped) here while it is traversed.
                 drop(source);
                 visit_container_recursive(
                     container.as_ref(),
@@ -987,6 +1036,29 @@ impl Container for MultipartContainer {
     fn get_file(&self, path: &str) -> Option<&[u8]> {
         self.inner.get_file(path)
     }
+    fn read_file(&self, path: &str) -> Option<Cow<'_, [u8]>> {
+        self.inner.read_file(path)
+    }
+    fn has_file(&self, path: &str) -> bool {
+        self.inner.has_file(path)
+    }
+    fn read_cue_file(&self, sheet: &str, name: &str, limit: u64) -> Option<Cow<'_, [u8]>> {
+        self.inner.read_cue_file(sheet, name, limit)
+    }
+    fn replay_matches(&self, path: &str, data: &[u8]) -> bool {
+        self.inner.replay_matches(path, data)
+    }
+    fn sibling_key(&self, path: &str) -> String {
+        self.inner.sibling_key(path)
+    }
+    #[cfg(feature = "macintosh")]
+    fn has_resource_fork(&self, path: &str) -> bool {
+        self.inner.has_resource_fork(path)
+    }
+    #[cfg(feature = "macintosh")]
+    fn has_dir(&self, path: &str) -> bool {
+        self.inner.has_dir(path)
+    }
 }
 
 /// Recursively visit a container and its nested containers.
@@ -1061,7 +1133,7 @@ where
                                     .any(|name| container.has_file(name))
                         })
                     } else {
-                        None
+                        file_set_position(&rel, entry.data, container)
                     };
                     if let Some(position) =
                         position.filter(|_| container.replay_matches(&rel, entry.data))
@@ -1920,6 +1992,20 @@ fn open_container_internal(
             depth,
         )?)),
         #[cfg(feature = "dos")]
+        Some(
+            ContainerFormat::Cab
+            | ContainerFormat::InstallShieldZ
+            | ContainerFormat::InstallShieldCab
+            | ContainerFormat::InstallShieldExe,
+        ) => open_file_set(data, path, prefix.to_string(), depth, format, &|_| None)?
+            .ok_or_else(|| Error::invalid_format("Not an installer archive")),
+        #[cfg(feature = "dos")]
+        Some(ContainerFormat::FreeArc) => Ok(Box::new(FreeArcContainer::from_bytes(
+            data,
+            prefix.to_string(),
+            depth,
+        )?)),
+        #[cfg(feature = "dos")]
         Some(ContainerFormat::CueBin) => Ok(Box::new(CueBinContainer::from_bytes(
             data,
             prefix.to_string(),
@@ -2093,8 +2179,104 @@ where
         }
     }
 
+    #[cfg(feature = "dos")]
+    {
+        let format = pre_detected_format.or_else(|| detect_format(path, Some(data)));
+        if let Some(opened) =
+            open_file_set(data, path, prefix.to_string(), depth, format, &get_sibling)?
+        {
+            return Ok(opened);
+        }
+    }
+
     // For other formats, just use the normal open
     open_container_internal(data, path, prefix, depth, options, pre_detected_format)
+}
+
+// Opens a format whose sets are other files in the directory of `path`, which
+// `get_sibling` finds by their full path. `None` for any other format.
+#[cfg(feature = "dos")]
+fn open_file_set(
+    data: &[u8],
+    path: &str,
+    prefix: String,
+    depth: u32,
+    format: Option<ContainerFormat>,
+    get_sibling: &dyn Fn(&str) -> Option<Vec<u8>>,
+) -> Result<Option<Box<dyn Container>>> {
+    let directory = &path[..path.len() - last_path_component(path).len()];
+    // Names come from the archive and never leave its directory.
+    let named = |name: &str| get_sibling(&format!("{directory}{}", last_path_component(name)));
+    let full_names = |names: &[String]| {
+        names
+            .iter()
+            .map(|name| format!("{directory}{name}"))
+            .collect::<Vec<_>>()
+    };
+    let (inner, consumed): (Box<dyn Container>, _) = match format {
+        Some(ContainerFormat::Cab) => {
+            let opened = CabContainer::from_bytes_with_siblings(
+                data,
+                prefix,
+                depth,
+                last_path_component(path),
+                &named,
+            )?;
+            let consumed = full_names(opened.consumed_siblings());
+            (Box::new(opened), consumed)
+        }
+        Some(ContainerFormat::InstallShieldZ) => {
+            let opened = InstallShieldZContainer::from_bytes_with_siblings(
+                data,
+                prefix,
+                depth,
+                last_path_component(path),
+                &named,
+            )?;
+            let consumed = full_names(opened.consumed_siblings());
+            (Box::new(opened), consumed)
+        }
+        Some(ContainerFormat::InstallShieldCab) => {
+            let opened = InstallShieldCabContainer::from_bytes_with_siblings(
+                data,
+                prefix,
+                depth,
+                last_path_component(path),
+                &named,
+            )?;
+            let consumed = full_names(opened.consumed_siblings());
+            (Box::new(opened), consumed)
+        }
+        Some(ContainerFormat::InstallShieldExe) => {
+            let opened = InstallShieldExeContainer::from_bytes_with_siblings(
+                data,
+                prefix,
+                depth,
+                last_path_component(path),
+                &named,
+            )?;
+            let consumed = full_names(opened.consumed_siblings());
+            (Box::new(opened), consumed)
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(Box::new(MultipartContainer { inner, consumed })))
+}
+
+// Position of a file that is read through another file of its set.
+#[cfg(feature = "dos")]
+fn file_set_position(path: &str, data: &[u8], container: &dyn Container) -> Option<usize> {
+    let name = last_path_component(path);
+    let directory = &path[..path.len() - name.len()];
+    let has_file = |name: &str| container.has_file(&format!("{directory}{name}"));
+    [
+        cab::volume_position,
+        installshield_z::volume_position,
+        installshield_cabinet::volume_position,
+        installshield_exe::volume_position,
+    ]
+    .iter()
+    .find_map(|position| position(name, data, &has_file))
 }
 
 // ISO 9660 or UDF. A disc carrying both opens as ISO 9660 unless that volume
@@ -2431,6 +2613,12 @@ pub fn detect_format(path: &str, data: Option<&[u8]>) -> Option<ContainerFormat>
             }
             #[cfg(feature = "dos")]
             ContainerFormat::Arj => try_format!(is_arj_archive, ContainerFormat::Arj),
+            #[cfg(feature = "dos")]
+            ContainerFormat::Cab => try_format!(is_cab_archive, ContainerFormat::Cab),
+            #[cfg(feature = "dos")]
+            ContainerFormat::FreeArc => {
+                try_format!(is_freearc_archive, ContainerFormat::FreeArc)
+            }
             // A cue sheet is plain text without a magic number, so it is
             // only probed under its own extension.
             #[cfg(feature = "dos")]
@@ -2577,8 +2765,8 @@ pub fn detect_format(path: &str, data: Option<&[u8]>) -> Option<ContainerFormat>
         // isohybrid images keep opening as their partition table),
         // then UDF (only without a usable ISO 9660 volume, so bridge discs
         // keep opening as ISO 9660),
-        // then RAR and ARJ (distinctive magic, no ambiguity; ARJ also needs
-        // a CRC-checked header)
+        // then RAR, ARJ and FreeArc (distinctive magic, no ambiguity; the
+        // last two also need a CRC-checked header)
         if is_fat_image(data) {
             return Some(ContainerFormat::Fat);
         }
@@ -2591,11 +2779,27 @@ pub fn detect_format(path: &str, data: Option<&[u8]>) -> Option<ContainerFormat>
         if let Some(format) = optical_disc_format(data) {
             return Some(format);
         }
+        // Before the archives that an installer may carry unpacked.
+        if is_installshield_exe(data) {
+            return Some(ContainerFormat::InstallShieldExe);
+        }
         if is_rar_archive(data) {
             return Some(ContainerFormat::Rar);
         }
         if is_arj_archive(data) {
             return Some(ContainerFormat::Arj);
+        }
+        if is_freearc_archive(data) {
+            return Some(ContainerFormat::FreeArc);
+        }
+        if is_cab_archive(data) {
+            return Some(ContainerFormat::Cab);
+        }
+        if is_installshield_z(data) {
+            return Some(ContainerFormat::InstallShieldZ);
+        }
+        if is_installshield_cabinet(data) {
+            return Some(ContainerFormat::InstallShieldCab);
         }
     }
 

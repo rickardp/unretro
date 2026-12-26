@@ -167,6 +167,9 @@ date and time of day but not as an instant. With `local` false the value is Unix
 | gzip | `MTIME` of the first member; zero is "not set" | no |
 | LHA / LZH | Unix or Windows time of an extended header, else the MS-DOS field | no / yes |
 | ARJ | MS-DOS date and time; Unix time for archives written on Unix or NeXT hosts | yes / no |
+| FreeArc | file time | no |
+| Microsoft CAB | MS-DOS date and time | yes |
+| InstallShield (`.Z`, cabinets) | MS-DOS date and time | yes |
 | RAR 1.5 to 4.x | file time | yes |
 | RAR 5 | modification time of the file header or its time record | no |
 | FAT | last write date and time | yes |
@@ -715,6 +718,79 @@ the measurements behind this section, are in [docs/toast/](toast/README.md).
 - Not supported: Toast's audio CD images (`.Sd2f`: headerless audio whose track table
   is in a resource fork) are not containers. No `.toast` file with several tracks is
   known; Toast exports those as CUE/BIN.
+
+## FreeArc Archives
+
+Requires the `dos` feature (`ContainerFormat::FreeArc`), decoded natively (also in `no_std`
+and `wasm32` builds). The format is described in [freearc/README.md](freearc/README.md).
+
+- Versions 0.24 to 0.67 (0.25 to 0.35 untested: no copies were found). Detected by `ArC\x01` at offset 0 and a header whose checksum
+  matches, whatever the file is called; game installers often name such archives
+  `setup-1.bin`. Self-extractors (Windows and Linux programs) are detected by the archive at
+  their end. FreeArc'Next and the unrelated `.arc` format of SEA ARC are not supported.
+- All built-in methods, in any combination: `storing`, `lzma`, `rep`, `4x4`, `lz4`, `dict`,
+  `delta`, `exe`, `dispack070`, `mm`, `tta`, `ppmd`, `tor`, `grzip`, `lzp`.
+  `Metadata::compression_method` is the method string of the archive. Files packed by an
+  external program (`srep`, `precomp` and so on), encrypted files, and files whose data was
+  not stored (`--nodata`, `--crconly`) are left out and reported with the reason. An archive
+  with encrypted headers fails to open.
+- Every file is checked against its CRC-32, including in archives of customised builds
+  that use the polynomial `0x1C649071`.
+- Files are decoded while the archive is visited, one at a time, so archives far larger
+  than memory can be read. Data blocks are solid: reaching a file means decoding what
+  precedes it, and every visit starts over. An archive opened by path stays memory-mapped
+  during the visit; one passed as bytes or nested in another container is copied.
+- Memory use is the largest file plus what the methods need: the REP window, 1.25 times the
+  LZMA dictionary, the PPMd model or one block. A file over 4 GiB is left out. All
+  output of an archive is limited to 1024 times its size (minimum 16 MiB).
+- Sets of files in the archive (InstallShield cabinets, CAB, RAR and ARJ volumes, CUE sheets)
+  open like those in other archives. Finding a file by name decodes its block again, so the
+  total is limited to 8 times the listed size.
+- Folder entries are not listed, and comments and recovery records are ignored. The archive
+  is read-only.
+
+## Microsoft Cabinets
+
+Requires the `dos` feature (`ContainerFormat::Cab`), decoded natively (also in `no_std`
+and `wasm32` builds). The format is specified in [cab/README.md](cab/README.md).
+
+- Detected by a valid `MSCF` header at offset 0, or inside an executable (IExpress and
+  similar self-extractors).
+- Methods stored, MSZIP (including the early form with short stored blocks), Quantum and
+  LZX, with every window size. `Metadata::compression_method` is `stored`, `mszip`,
+  `quantum:N` or `lzx:N`.
+- Cabinet sets are read through their first available cabinet, which lists the files of
+  every cabinet and joins files split across them. The others are looked up next to it by
+  the names stored in the cabinets and are not listed again. A missing cabinet leaves out
+  only the files that need it.
+- Block checksums are verified. Damage leaves out the files it affects.
+- Names are UTF-8 where flagged, otherwise Windows-1252; names in other code pages, such
+  as Shift-JIS, come out garbled.
+- Files are decoded while the cabinet is visited and are not kept. The cabinets of a set
+  are held in memory. The archive is read-only.
+
+## InstallShield Archives
+
+Requires the `dos` feature, decoded natively (also in `no_std` and `wasm32` builds). The
+formats are specified in [installshield/](installshield/).
+
+| Format | Files | Versions |
+|:--|:--|:--|
+| `ContainerFormat::InstallShieldZ` | `.Z`, `.1`, `.2`, ..., `_INST*.EX_`, TSComp files | InstallShield 1 to 3 |
+| `ContainerFormat::InstallShieldCab` | `data1.hdr`, `data1.cab`, `data2.cab`, `_sys1.cab`, ... | 5.0 and later (format versions up to 31 tested) |
+| `ContainerFormat::InstallShieldExe` | `setup.exe` | 16-bit, PackageForTheWeb, and the `InstallShield`, `ISSetupStream` and plain tables |
+
+- Detection goes by content. A `.Z` file of Unix `compress` still opens as `Compress`.
+- `.Z`: stored and PKWARE DCL compressed files, folders, split sets.
+- Cabinets: a set opens through its header file, or through `data1.cab` when there is
+  none, and is listed once. Split, linked and obfuscated files and both compression forms
+  are read; MD5 sums are verified where stored. Paths are `file group/folder/name`. Files
+  that ship outside the cabinet are counted, not listed.
+- Names before version 17 have no recorded code page and are read as UTF-8 or
+  Windows-1252, so Cyrillic and Japanese ones come out garbled.
+- Sets inside an installer, a cabinet or another archive are found there.
+- Missing volumes and damaged files leave out only what they affect. Password-protected
+  installers are reported as encrypted. All of these are read-only.
 
 ## ARJ Archives
 

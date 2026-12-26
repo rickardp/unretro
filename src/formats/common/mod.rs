@@ -25,7 +25,7 @@ pub(crate) mod crc32;
 pub mod directory;
 #[cfg(feature = "common")]
 pub mod gzip;
-#[cfg(any(feature = "common", feature = "macintosh"))]
+#[cfg(any(feature = "common", feature = "macintosh", feature = "dos"))]
 pub(crate) mod inflate;
 #[cfg(all(
     feature = "std",
@@ -36,7 +36,12 @@ pub(crate) mod inflate;
     )
 ))]
 pub(crate) mod lzh_encode;
-#[cfg(any(feature = "common", feature = "xz", feature = "macintosh"))]
+#[cfg(any(
+    feature = "common",
+    feature = "xz",
+    feature = "macintosh",
+    feature = "dos"
+))]
 pub(crate) mod lzma;
 #[cfg(all(feature = "std", any(feature = "common", feature = "macintosh")))]
 pub(crate) mod lzw_encode;

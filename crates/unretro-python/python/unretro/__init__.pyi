@@ -43,6 +43,11 @@ class ContainerFormat:
     Udf: ContainerFormat
     Apm: ContainerFormat
     Nrg: ContainerFormat
+    FreeArc: ContainerFormat
+    Cab: ContainerFormat
+    InstallShieldZ: ContainerFormat
+    InstallShieldCab: ContainerFormat
+    InstallShieldExe: ContainerFormat
     Unknown: ContainerFormat
 
     @property

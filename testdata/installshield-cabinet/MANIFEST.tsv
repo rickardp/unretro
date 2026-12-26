@@ -1,0 +1,22 @@
+set	path	size	crc32
+v50	Program Files/sync.txt	23000	59e02f7b
+v50	Program Files/docs/notes/chunks.txt	21000	baac83da
+v50	Help Files/split.txt	30000	c0cd6f8d
+v50	Help Files/empty.txt	0	00000000
+v50	Help Files/marker.bin	18	aaf2897f
+v52	Data/plain.txt	12000	f1ef6f9f
+v52	Data/raw.bin	700	bec20ff6
+v52	Data/grüße.txt	100	12089217
+v52	Late/images/boundary.txt	25000	18459cd5
+v52	Late/images/last.txt	50	cfb5cf83
+v6	Main_Program_Files_1/stored.bin	600	543ed671
+v6	Main_Program_Files_1/long.txt	70000	a11e52d0
+v6	Main_Program_Files_1/hidden.txt	5000	ae35a07c
+v6	Main_Program_Files_1/sub/deep/hidden.bin	900	1ca8f1b4
+v6	Shared/spread.txt	40000	30d0d073
+v6	Shared/cut.bin	3000	9a7c99f3
+v6	Shared/copy.txt	40000	30d0d073
+v6	More/copy2.txt	40000	30d0d073
+v6	More/empty.dat	0	00000000
+v17	Группа/フォルダ/文書.txt	400	b82f5f56
+v17	Группа/secret.txt	6000	59a5c62a

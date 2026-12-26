@@ -83,6 +83,16 @@ pub enum PyContainerFormat {
     Apm = 35,
     /// Nero NRG disc image (one entry per track).
     Nrg = 36,
+    /// FreeArc archive.
+    FreeArc = 37,
+    /// Microsoft cabinet (.cab), also inside a self-extractor.
+    Cab = 38,
+    /// InstallShield 1 to 3 compressed library (.Z).
+    InstallShieldZ = 39,
+    /// InstallShield 5 and later cabinet (data1.hdr, data1.cab).
+    InstallShieldCab = 40,
+    /// InstallShield self-extracting installer.
+    InstallShieldExe = 41,
     /// Unknown format.
     Unknown = 99,
 }
@@ -130,6 +140,11 @@ impl PyContainerFormat {
             Self::Udf => "UDF Disc Image",
             Self::Apm => "Apple Partition Map Disk Image",
             Self::Nrg => "Nero NRG Disc Image",
+            Self::FreeArc => "FreeArc Archive",
+            Self::Cab => "Microsoft Cabinet",
+            Self::InstallShieldZ => "InstallShield Archive",
+            Self::InstallShieldCab => "InstallShield Cabinet",
+            Self::InstallShieldExe => "InstallShield Installer",
             Self::Unknown => "Unknown",
         }
     }
@@ -166,7 +181,12 @@ impl PyContainerFormat {
             | Self::LisaFs
             | Self::Udf
             | Self::Apm
-            | Self::Nrg => true,
+            | Self::Nrg
+            | Self::FreeArc
+            | Self::Cab
+            | Self::InstallShieldZ
+            | Self::InstallShieldCab
+            | Self::InstallShieldExe => true,
             Self::Gzip
             | Self::Compress
             | Self::Bzip2
@@ -224,6 +244,11 @@ impl From<ContainerFormat> for PyContainerFormat {
             ContainerFormat::Udf => Self::Udf,
             ContainerFormat::Apm => Self::Apm,
             ContainerFormat::Nrg => Self::Nrg,
+            ContainerFormat::FreeArc => Self::FreeArc,
+            ContainerFormat::Cab => Self::Cab,
+            ContainerFormat::InstallShieldZ => Self::InstallShieldZ,
+            ContainerFormat::InstallShieldCab => Self::InstallShieldCab,
+            ContainerFormat::InstallShieldExe => Self::InstallShieldExe,
             ContainerFormat::Unknown => Self::Unknown,
             // `ContainerFormat` is `#[non_exhaustive]`; future variants
             // surface as `Unknown` until the Python bindings are extended.

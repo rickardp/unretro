@@ -7,6 +7,9 @@
 //!   boot images, multi-session, raw 2352-byte sectors)
 //! - **RAR** - Widely-used archive format (RAR 1.3 to 7)
 //! - **ARJ** - ARJ archives (methods 0-4)
+//! - **`FreeArc`** - `FreeArc` archives and self-extractors (all built-in methods)
+//! - **CAB** - Microsoft cabinets, multi-cabinet sets and self-extractors
+//! - **`InstallShield`** - compressed libraries, cabinets and self-extracting installers
 //! - **CUE/BIN** - CD images described by a cue sheet
 //! - **NRG** - Nero disc images (both footer versions, disc-at-once and track-at-once)
 //! - **UDF** - optical disc images without a usable ISO 9660 volume (UDF 1.02 to 2.60;
@@ -15,9 +18,12 @@
 use crate::compat::{String, ToString};
 
 pub mod arj;
+pub mod cab;
 pub mod cue;
 pub mod fat;
+pub mod freearc;
 pub mod gpt;
+pub mod installshield;
 pub mod iso9660;
 pub mod mbr;
 pub mod nrg;

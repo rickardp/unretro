@@ -1,0 +1,34 @@
+archive	member	size	crc32	method
+table.exe	raw.txt	300	3a05292c	stored
+table.exe	Setup.ini	1500	589e8052	stored
+table.exe	0x0409.ini	2300	baf216aa	stored
+table.exe	packed.prq	1800	fa04cf56	deflate
+table.exe	Objednávka.msi	64	5a23b284	deflate
+table.exe	splash.bmp	82	4aea709e	stored
+table.exe	empty	0	00000000	stored
+table-debug-signed.exe	raw.txt	300	3a05292c	stored
+table-debug-signed.exe	Setup.ini	1500	589e8052	stored
+table-debug-signed.exe	0x0409.ini	2300	baf216aa	stored
+stream.exe	Setup.ini	900	a6724b47	deflate
+stream.exe	Řízení.txt	1100	ea336fed	stored
+stream.exe	plain.txt	100	e308d3f6	stored
+stream-type4-x64.exe	Setup.ini	900	a6724b47	deflate
+stream-type4-x64.exe	Řízení.txt	1100	ea336fed	stored
+stream-type4-x64.exe	plain.txt	100	e308d3f6	stored
+plain.exe	Disk1/setup.ini	202	629d41d2	stored
+plain.exe	Disk1/data1.hdr	1535	139ed690	stored
+plain.exe	Disk1/data1.cab	1924	4e653fcb	stored
+plain.exe	Disk1/DATA.1	741	4b38d1e9	stored
+plain.exe	Disk1/DATA.2	741	d4bd7721	stored
+plain.exe	Disk1/DATA.3	741	445866b3	stored
+plain.exe	Disk1/DATA.4	622	199f3392	stored
+plain-utf16.exe	Disk1/設定.ini	150	c81d9505	stored
+plain-utf16.exe	b.txt	0	00000000	stored
+ne-v4.exe	SETUP.INI	120	a7fd98ae	stored 1999-03-14 12:34:56
+ne-v4.exe	DISK1.ID	1	83dcefb7	stored 1999-03-14 12:34:56
+ne-v6.exe	setup.txt	800	740cc8f9	deflate 1999-03-14 12:34:56
+ne-v6.exe	sub/tool.jar	130	90ca7aff	stored 1999-03-14 12:34:56
+ne-v6.exe	raw.bin	40	5ea8058a	stored 1999-03-14 12:34:56
+ne-v6.exe	raw.bin	5	93a15bfc	stored 1999-03-14 12:34:56
+web.exe	sub/info.txt	250	8fbe5ed7	stored 1999-03-14 12:34:56
+web.exe	data.bin	70	0d9b560a	stored 1999-03-14 12:34:56

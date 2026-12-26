@@ -545,6 +545,87 @@ pub(crate) fn inflate(input: &[u8], size_hint: u64, max_output: u64) -> Result<I
     })
 }
 
+// Decoder for MSZIP blocks: DEFLATE streams that share one history and have a
+// known output size. Keeps its tables' allocations between blocks.
+#[cfg(feature = "dos")]
+pub(crate) struct BlockInflater {
+    fixed: Option<Tables>,
+    dynamic: Tables,
+    codelen: Table,
+}
+
+#[cfg(feature = "dos")]
+impl BlockInflater {
+    pub(crate) const fn new() -> Self {
+        Self {
+            fixed: None,
+            dynamic: Tables::new(),
+            codelen: Table::new(),
+        }
+    }
+
+    // Appends exactly `size` bytes to `out`, whose contents are the history.
+    // The stream may stop there without a final mark.
+    pub(crate) fn append(&mut self, input: &[u8], size: usize, out: &mut Vec<u8>) -> Result<()> {
+        let limit = out.len().checked_add(size).ok_or_else(too_large)?;
+        let mut reader = BitReader::new(input);
+        while out.len() < limit {
+            let header = reader.take(3)?;
+            let sub_block = match header >> 1 {
+                0 => short_or_stored_block(&mut reader, out, limit),
+                1 => {
+                    if self.fixed.is_none() {
+                        self.fixed = Some(Tables::fixed()?);
+                    }
+                    match self.fixed.as_ref() {
+                        Some(tables) => compressed_block(&mut reader, tables, out, limit),
+                        None => Ok(()),
+                    }
+                }
+                2 => {
+                    self.dynamic.read_dynamic(&mut reader, &mut self.codelen)?;
+                    compressed_block(&mut reader, &self.dynamic, out, limit)
+                }
+                _ => return Err(malformed("inflate: reserved block type")),
+            };
+            // Whatever follows the last byte wanted is not looked at.
+            if out.len() == limit {
+                break;
+            }
+            sub_block?;
+            if header & 1 != 0 {
+                return Err(truncated());
+            }
+        }
+        Ok(())
+    }
+}
+
+// Early MSZIP writers left out the complement of a stored length when the
+// sub-block was the last one.
+#[cfg(feature = "dos")]
+fn short_or_stored_block(
+    reader: &mut BitReader<'_>,
+    out: &mut Vec<u8>,
+    limit: usize,
+) -> Result<()> {
+    reader.align_to_byte();
+    let rest = reader.input.get(reader.pos..).unwrap_or_default();
+    if let Some((&[low, high], data)) = rest.split_first_chunk::<2>() {
+        let len = u16::from_le_bytes([low, high]);
+        let complemented = data
+            .first_chunk::<2>()
+            .is_some_and(|&next| u16::from_le_bytes(next) == !len);
+        if !complemented && data.len() == usize::from(len) {
+            reserve(out, data.len(), limit)?;
+            out.extend_from_slice(data);
+            reader.pos = reader.input.len();
+            return Ok(());
+        }
+    }
+    stored_block(reader, out, limit)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1585,4 +1666,43 @@ mod tests {
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         0x00, 0x00, 0x00, 0x00, 0x1c, 0x97, 0x23,
     ];
+
+    #[cfg(feature = "dos")]
+    mod blocks {
+        use super::*;
+
+        fn append(input: &[u8], size: usize, history: &[u8]) -> Result<Vec<u8>> {
+            let mut out = history.to_vec();
+            BlockInflater::new().append(input, size, &mut out)?;
+            Ok(out.split_off(history.len()))
+        }
+
+        #[test]
+        fn matches_reach_into_the_history() {
+            // Fixed codes: a match of length 3 at distance 4, end of block.
+            let input = [0x03, 0x62, 0x00];
+            assert_eq!(append(&input, 3, b"wxyz").unwrap(), b"wxy");
+            assert!(append(&input, 3, b"xyz").is_err());
+        }
+
+        #[test]
+        fn the_final_mark_may_be_missing() {
+            let stored = [0x00, 0x02, 0x00, 0xFD, 0xFF, b'h', b'i'];
+            assert_eq!(append(&stored, 2, b"").unwrap(), b"hi");
+            assert!(append(&stored, 3, b"").is_err());
+            assert!(append(&stored, 1, b"").is_err());
+            let last = [
+                0x01, 0x02, 0x00, 0xFD, 0xFF, b'h', b'i', 0x01, 0, 0, 0xFF, 0xFF,
+            ];
+            assert!(append(&last, 3, b"").is_err());
+        }
+
+        #[test]
+        fn a_stored_length_may_lack_its_complement() {
+            assert_eq!(append(b"\x01\x02\x00hi", 2, b"").unwrap(), b"hi");
+            assert_eq!(append(b"\x01\x01\x00h", 1, b"").unwrap(), b"h");
+            assert!(append(b"\x01\x02\x00hi!", 2, b"").is_err());
+            assert!(append(b"\x01\x03\x00hi", 2, b"").is_err());
+        }
+    }
 }
