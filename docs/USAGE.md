@@ -179,14 +179,14 @@ date and time of day but not as an instant. With `local` false the value is Unix
 | HFS, MFS | modification date | yes |
 | HFS Plus, HFSX | content modification date (a hard link has its target's) | no |
 | StuffIt, CompactPro, MacBinary | modification date | yes |
-| AppleSingle | modification time of the File Dates entry | no |
+| AppleSingle, standalone AppleDouble | modification time of the File Dates entry | no |
 | ADF | last change of the file header | yes |
 | UFS | i-node modification time | no |
 | BFS | i-node modification time | no |
 | Lisa FS | modification date of the file's hint entry; zero is "never" | yes |
 
 Not set for: RAR 1.3/1.4 archives, bzip2, XZ/LZMA and Unix compress files, BinHex,
-standalone AppleDouble sidecars and resource fork entries, partitions and tracks of
+native resource fork entries, partitions and tracks of
 partition tables and disc images (MBR, GPT, APM, NeXT labels, CUE/BIN, NRG), El Torito
 boot images and the game formats. Rock Ridge and Joliet do not change the ISO 9660
 value. A date the container stores as zero or with fields out of range is not set.
@@ -196,15 +196,24 @@ value. A date the container stores as zero or with fields out of range is not se
 `Metadata::created` is an `Option<Timestamp>` like `modified`. It is set for FAT, HFS, MFS,
 HFS Plus and HFSX, StuffIt, CompactPro, MacBinary, AppleSingle and files with an
 AppleDouble sidecar that holds dates. It has the same `local` flag as `modified` in the
-table above; a sidecar's dates are UTC. A sidecar's modification time is used only when the
+table above; a sidecar's dates are UTC. FAT stores it to the odd second, unlike `modified`. A sidecar's modification time is used only when the
 archive has none.
 
 `Metadata::finder_flags` is the 16-bit Finder flags word (`macintosh` feature), as stored:
 HFS, MFS, HFS Plus, StuffIt, CompactPro, BinHex, MacBinary, AppleSingle and AppleDouble.
 Flags without any bit set are `None`. MacBinary I stores only the high byte.
 
-`VisitReport::empty_directories` lists the folders of ZIP and TAR archives that hold no
-listed file and no other folder. They are not visited as entries.
+`VisitReport::empty_directories` lists the full paths of ZIP and TAR folders in which
+nothing is stored. Files that could not be read, links and devices count as contents. The
+folders are not visited as entries. With a path filter, only folders equal to or below it
+are listed. The list may be incomplete when a `ContainerEntriesSkipped` diagnostic says so:
+a damaged TAR archive lists none, and the paths of one traversal are limited to 16 MiB.
+
+Empty files on FAT volumes are entries with no data.
+
+`Metadata` and `VisitReport` are `#[non_exhaustive]` since 0.5: build `Metadata` with
+`Metadata::new()` and its `with_*` methods, start a `VisitReport` from its `Default`, and
+end patterns for either with `..`.
 
 ## Classic Mac Resource Forks
 
@@ -1326,6 +1335,11 @@ unretro --list=json -f archive.sit.hqx
 `--list=json` nests every resource fork (`"name": "rsrc"`) in the `children` of the file
 it belongs to, whichever format supplied the fork.
 
+Empty folders of ZIP and TAR archives are listed in `tree` and `json`, after the files. The
+tree shows them as `name/ - 0 B`. In JSON a folder has `"size": 0`, an empty `children`
+array and no `format`; like a file, it is named by its last path component and placed
+directly in the container that holds it. `tsv` lists files only.
+
 ### Extraction Semantics
 
 Output paths are relative to the virtual path target:
@@ -1333,6 +1347,13 @@ Output paths are relative to the virtual path target:
 - `xvf archive.zip` extracts from archive root.
 - `xvf archive.zip/inner.sit` extracts contents of nested `inner.sit` as root.
 - `xvf archive.zip/inner.sit/a` extracts only that file target.
+- `xvf archive.zip/hollow`, where `hollow` is an empty folder, creates `hollow`.
+
+Empty folders of ZIP and TAR archives, nested ones included, are created after the files
+are written. `--strip-components` and the path checks apply to them as to files, and an
+existing folder is left as it is. When a file has the name of the folder or of one of its
+parents, the file is kept and the folder is reported as a non-fatal warning. `--exec`
+ignores empty folders.
 
 Resource forks are not exploded into per-resource files next to their owner:
 
@@ -1349,8 +1370,8 @@ Resource forks are not exploded into per-resource files next to their owner:
 - `xvf archive.zip/app/..namedfork/rsrc` extracts that fork's resources as
   `<TYPE>/<name>` files; `--exec` receives every individual resource.
 
-The CLI opens the selected output directory and creates regular files relative to that
-handle. A destination path that leads outside this directory through a symbolic link
+The CLI opens the selected output directory and creates files and folders relative to
+that handle. A destination path that leads outside this directory through a symbolic link
 fails extraction. Permission bits, Finder attributes and native resource forks are
 applied through the opened file. Conflicting archive names are disambiguated.
 A member named `..namedfork/rsrc` inside an ordinary archive cannot change the root
@@ -1408,6 +1429,8 @@ fmt = unretro.detect_format("archive.zip")
 Behavior notes:
 
 - `open(path)` returns the first matching leaf entry from traversal scope.
+- `walk` yields one tuple per container, with the files of all its folders in `filenames`. A ZIP or TAR folder in which nothing is stored is listed in the container's `dirnames` and gets its own `(path, [], [])` tuple, after the container, or before it with `topdown=False`. `listdir` appends the names of such folders. A name that is already listed is not repeated. Walking such a folder's own path yields only its tuple, and listing it returns `[]`. `Loader` iteration yields files only.
+- `walk` yields its results once the whole archive has been read, in both orders.
 - `Loader` iteration, `walk` and `listdir` emit Python warnings for recoverable traversal diagnostics, including damaged or unsupported files that were skipped. `Loader` and `walk` warn on the thread that exhausts the iterator. `listdir` warns before returning. Python warning filters can promote the warning to an exception. Stopping iteration early does not produce a completion warning.
 - `Loader` iteration, `walk` and `listdir` raise `RuntimeError` for root-level failures (root missing, unreadable, unsupported, or corrupt).
 - `open` raises `FileNotFoundError` when the root path or entry does not exist, `OSError` when the root exists but cannot be read, and `RuntimeError` when the root is unsupported or corrupt.

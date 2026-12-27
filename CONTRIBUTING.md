@@ -111,6 +111,9 @@ Regenerate expectation files:
 UNRETRO_SAMPLES=/path/to/data ./scripts/update-expect.sh
 ```
 
+The listings include empty files and the empty folders of ZIP and TAR archives. CI tests
+against the `latest` sample image, so publish it together with the code that changes them.
+
 ## StuffIt Reader
 
 The StuffIt reader (`src/formats/macintosh/sit/`) is a clean-room implementation: it is
@@ -374,11 +377,19 @@ Substitute `minor` or `major` as appropriate, or pass an explicit `X.Y.Z`. What 
 3. A single bump commit is created with message `chore: release v{version}`.
 4. An annotated `v{version}` tag is created.
 5. The commit and tag are pushed to `origin/main`, which triggers `.github/workflows/release.yml`:
+   - The `wait-for-ci` job waits for the **CI** and **Sample Data Tests** runs of the release commit on `main`. Nothing is built or published until both pass.
    - A draft GitHub release is created.
    - `cargo publish` ships `unretro` to crates.io.
    - Wheels + sdist are built and uploaded to PyPI via Trusted Publishing.
    - Cross-platform CLI binaries are built and attached to the release.
    - The release is un-drafted once every step succeeds.
+
+### When CI is red on the release commit
+
+`wait-for-ci` fails as soon as either run finishes without success, or after 75 minutes if they have not both passed. Nothing has been published at that point.
+
+- **Flaky or infrastructure failure:** rerun the failed CI jobs, wait until the run is green, then use "Re-run failed jobs" on the release run. The gate reads the latest attempt.
+- **Real failure:** the tag points at a broken commit, so a rerun cannot help. Fix it on `main` and release the next version. The unused version number is skipped, and its tag can be deleted.
 
 ### First publish of a new crate name
 
@@ -395,7 +406,7 @@ After that, subsequent releases flow through `cargo release` + CI as normal. The
 - Workstations never publish for ongoing releases. `cargo release` has `publish = false` configured in `release.toml`; CI is the only publisher for versions after the first.
 - `unretro-python` has `publish = false` in its `Cargo.toml`, so `cargo publish` refuses to push it to crates.io.
 - `cargo release` refuses to run unless the branch is `main` and the tree is clean.
-- The release workflow's `verify` job double-checks that the tag matches `Cargo.toml`'s workspace version before any publishing happens.
+- The release workflow's `verify` job double-checks that the tag matches `Cargo.toml`'s workspace version before any publishing happens, and its `wait-for-ci` job requires green CI and sample data runs for exactly the tagged commit.
 
 If you need to yank a bad crates.io release, use `cargo yank --version X.Y.Z --package unretro`. Wheels on PyPI can be yanked via the project's web UI; the release on GitHub can be deleted or re-drafted.
 
