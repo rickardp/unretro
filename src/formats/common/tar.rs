@@ -533,10 +533,13 @@ struct Reader<'a> {
     // Bytes of entry paths still allowed. Every name comes from archive
     // bytes of its own except a global pax path, which each member reuses.
     name_budget: usize,
-    // The same for directories, which are left out without a note.
-    directory_budget: usize,
+    // The same for `directories` and `unlisted` together. None once it has
+    // run out, and which folders are empty is not known.
+    folder_budget: Option<usize>,
     entries: Vec<TarEntry>,
     directories: Vec<String>,
+    // Members that are not listed but do occupy their folder.
+    unlisted: Vec<String>,
     skipped: Skipped,
 }
 
@@ -555,10 +558,29 @@ impl<'a> Reader<'a> {
                 .saturating_mul(SPARSE_EXPANSION)
                 .clamp(SPARSE_FLOOR, crate::MAX_DECOMPRESSED_SIZE),
             name_budget: data.len(),
-            directory_budget: data.len(),
+            folder_budget: Some(data.len()),
             entries: Vec::new(),
             directories: Vec::new(),
+            unlisted: Vec::new(),
             skipped: Skipped::default(),
+        }
+    }
+
+    fn note_for_folders(&mut self, raw_path: &[u8], directory: bool) {
+        let Some(budget) = self.folder_budget else {
+            return;
+        };
+        self.folder_budget = budget.checked_sub(raw_path.len());
+        if self.folder_budget.is_none() {
+            self.directories = Vec::new();
+            self.unlisted = Vec::new();
+            return;
+        }
+        let path = String::from_utf8_lossy(raw_path).into_owned();
+        if directory {
+            self.directories.push(path);
+        } else {
+            self.unlisted.push(path);
         }
     }
 
@@ -688,15 +710,12 @@ impl<'a> Reader<'a> {
         // Solaris/AIX 'A' (ACL). Old archives mark a directory by a trailing
         // slash instead of a type.
         let directory = matches!(typeflag, b'5' | b'D') || raw_path.last() == Some(&b'/');
-        if matches!(typeflag, b'1'..=b'4' | b'6' | b'M' | b'N' | b'V' | b'A') {
+        if matches!(typeflag, b'N' | b'V' | b'A') {
             return Ok(Flow::Continue);
         }
-        if directory {
-            if let Some(left) = self.directory_budget.checked_sub(raw_path.len()) {
-                self.directory_budget = left;
-                self.directories
-                    .push(String::from_utf8_lossy(raw_path).into_owned());
-            }
+        let unlisted = matches!(typeflag, b'1'..=b'4' | b'6' | b'M');
+        if unlisted || directory {
+            self.note_for_folders(raw_path, !unlisted);
             return Ok(Flow::Continue);
         }
 
@@ -704,6 +723,7 @@ impl<'a> Reader<'a> {
             self.skipped.note(&Error::decompression(
                 "TAR entry names exceed the size budget for this archive",
             ));
+            self.note_for_folders(raw_path, false);
             return Ok(Flow::Continue);
         };
         self.name_budget = name_budget;
@@ -737,6 +757,7 @@ impl<'a> Reader<'a> {
                     Ok(expanded) => expanded,
                     Err(problem) => {
                         self.skipped.note(&entry_problem(&path, &problem));
+                        self.note_for_folders(raw_path, false);
                         return Ok(Flow::Continue);
                     }
                 }
@@ -779,6 +800,8 @@ impl TarContainer {
                         return Err(problem);
                     }
                     reader.skipped.note(&problem);
+                    // What follows may lie in any folder.
+                    reader.folder_budget = None;
                     break;
                 }
             }
@@ -786,6 +809,8 @@ impl TarContainer {
         let Reader {
             mut entries,
             directories,
+            unlisted,
+            folder_budget,
             skipped,
             ..
         } = reader;
@@ -796,17 +821,30 @@ impl TarContainer {
         let path_index =
             crate::formats::build_path_index(entries.iter().enumerate().map(|(i, e)| (i, &e.path)));
 
-        let empty_directories = crate::formats::empty_directories(
-            &directories,
-            entries.iter().map(|entry| entry.path.as_str()),
-        );
+        let mut skipped = skipped.into_message();
+        let empty_directories = if folder_budget.is_some() {
+            crate::formats::empty_directories(
+                &directories,
+                entries
+                    .iter()
+                    .map(|entry| &entry.path)
+                    .chain(&unlisted)
+                    .map(String::as_str),
+            )
+        } else {
+            let problem = skipped.unwrap_or_else(|| {
+                "TAR folder names exceed the size budget for this archive".into()
+            });
+            skipped = Some(format!("{problem}; empty folders are not listed"));
+            Vec::new()
+        };
 
         Ok(Self {
             prefix,
             entries,
             path_index,
             empty_directories,
-            skipped: skipped.into_message(),
+            skipped,
         })
     }
 
@@ -882,11 +920,8 @@ impl Container for TarContainer {
         Ok(())
     }
 
-    fn empty_directories(&self) -> Vec<String> {
-        self.empty_directories
-            .iter()
-            .map(|path| self.entry_path(path))
-            .collect()
+    fn empty_directories(&self) -> &[String] {
+        &self.empty_directories
     }
 
     fn skipped_entries(&self) -> Option<String> {
@@ -2361,7 +2396,92 @@ mod tests {
         members.extend((0..300).map(|i| member(&format!("d{i}"), b'5', b"")));
         let container = open(&archive(&members));
         assert!(container.entries.is_empty());
-        assert_eq!(container.skipped_entries(), None);
+        assert!(container.empty_directories().is_empty());
+        let message = container.skipped_entries().unwrap();
+        assert!(message.contains("folder names exceed"), "{message}");
+        assert!(message.contains("empty folders are not listed"));
+    }
+
+    #[test]
+    fn unlisted_members_occupy_their_folder() {
+        for typeflag in *b"12346M" {
+            // The final slash does not make it a folder.
+            for name in ["dir/x", "dir/x/", "dir/deep/x"] {
+                let container = open(&archive(&[
+                    member("dir/", b'5', b""),
+                    member("hollow/", b'5', b""),
+                    member(name, typeflag, b""),
+                ]));
+                assert!(container.entries.is_empty());
+                assert_eq!(container.empty_directories(), ["hollow"], "{name}");
+                assert_eq!(container.skipped_entries(), None);
+            }
+        }
+        for typeflag in *b"VNA" {
+            let container = open(&archive(&[
+                member("dir/", b'5', b""),
+                member("dir/x", typeflag, b""),
+            ]));
+            assert_eq!(container.empty_directories(), ["dir"]);
+        }
+
+        let mut members = vec![member("dir/", b'5', b""), member("hollow/", b'5', b"")];
+        members.push(pax(
+            b'x',
+            &[
+                ("GNU.sparse.size", b"2"),
+                ("GNU.sparse.map", b"0,2"),
+                ("GNU.sparse.numblocks", b"2"),
+            ],
+        ));
+        members.push(member("dir/sparse", b'0', b"ab"));
+        let container = open(&archive(&members));
+        assert!(container.entries.is_empty());
+        assert_eq!(container.empty_directories(), ["hollow"]);
+        let message = container.skipped_entries().unwrap();
+        assert!(!message.contains("empty folders"), "{message}");
+    }
+
+    #[test]
+    fn a_damaged_archive_lists_no_empty_folders() {
+        let mut data = member("dir/", b'5', b"");
+        data.extend(member("dir/x", b'0', &[b'x'; 2000]));
+        assert!(open(&data).empty_directories().is_empty());
+        data.truncate(512 + 512 + 100);
+        let container = open(&data);
+        assert!(container.empty_directories().is_empty());
+        let message = container.skipped_entries().unwrap();
+        assert!(message.contains("data is truncated"), "{message}");
+        assert!(
+            message.contains("empty folders are not listed"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn a_repeated_global_path_is_bounded_for_unlisted_members() {
+        let long = [b"dir/".as_slice(), &vec![b'a'; 100 * 1024]].concat();
+        for typeflag in *b"20" {
+            let mut members = vec![member("hollow/", b'5', b""), pax(b'g', &[("path", &long)])];
+            members.extend((0..300).map(|i| member(&format!("f{i}"), typeflag, b"")));
+            let data = archive(&members);
+
+            let mut reader = Reader::new(&data);
+            while matches!(reader.next_member().unwrap(), Flow::Continue) {
+                let held: usize = reader
+                    .directories
+                    .iter()
+                    .chain(&reader.unlisted)
+                    .map(String::len)
+                    .sum();
+                assert!(held <= data.len());
+            }
+            let container = open(&data);
+            assert!(container.empty_directories().is_empty());
+            let message = container.skipped_entries().unwrap();
+            assert!(message.contains("names exceed"), "{message}");
+            assert!(message.contains("empty folders are not listed"));
+        }
     }
 
     #[test]

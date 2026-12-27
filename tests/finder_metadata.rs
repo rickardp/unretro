@@ -180,3 +180,77 @@ fn the_report_names_empty_folders_of_nested_archives() {
     empty.sort();
     assert_eq!(empty, ["a.tar/outer/deep", "a.tar/used/in.zip/hollow"]);
 }
+
+fn tar(members: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (name, data) in members {
+        // The tar crate rejects some of the names used here.
+        let mut header = tar::Header::new_ustar();
+        header.as_mut_bytes()[..name.len()].copy_from_slice(name.as_bytes());
+        header.set_entry_type(if name.ends_with('/') {
+            tar::EntryType::Directory
+        } else {
+            tar::EntryType::Regular
+        });
+        header.set_size(data.len() as u64);
+        header.set_mode(0o755);
+        header.set_cksum();
+        out.extend_from_slice(header.as_bytes());
+        out.extend_from_slice(data);
+        out.resize(out.len().next_multiple_of(512), 0);
+    }
+    out.resize(out.len() + 1024, 0);
+    out
+}
+
+#[test]
+fn folders_are_compared_by_their_public_paths() {
+    for (names, expected) in [
+        (&["a:b/", "a_b/file"][..], &[][..]),
+        (&["./docs/", "docs/readme"], &[]),
+        (&["docs/", "./docs/readme"], &[]),
+        (&["docs//", "docs/x"], &[]),
+        (&["../", "_/x"], &[]),
+        (&["./", "/", "x"], &[]),
+        (&["a:b/", "a_b/"], &["a_b"]),
+        (&["docs/", "./docs/", "docs//"], &["./docs"]),
+        (&["foo/", "foobar/x"], &["foo"]),
+        (&["a/", "a/b/"], &["a/b"]),
+        (&["a/", "a-b/x", "a/b/c/d"], &[]),
+    ] {
+        let members: Vec<(&str, &[u8])> = names
+            .iter()
+            .map(|name| (*name, if name.ends_with('/') { &b""[..] } else { b"x" }))
+            .collect();
+        for (bytes, root) in [(zip(&members), "a.zip"), (tar(&members), "a.tar")] {
+            let report = Loader::from_bytes(bytes, root)
+                .visit_with_report(EntryType::Leaves, |_| Ok(VisitAction::Continue))
+                .unwrap();
+            assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+            let expected: Vec<String> = expected.iter().map(|p| format!("{root}/{p}")).collect();
+            assert_eq!(report.empty_directories, expected, "{root} {names:?}");
+        }
+    }
+}
+
+#[test]
+fn a_filter_lists_only_empty_folders_at_or_below_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.zip");
+    let members = [("top/mid/low/", &b""[..]), ("top/other/", b""), ("f", b"x")];
+    std::fs::write(&path, zip(&members)).unwrap();
+    let root = path.display().to_string();
+    for (filter, expected) in [
+        ("top/mid/low", &["top/mid/low"][..]),
+        ("top", &["top/mid/low", "top/other"]),
+        ("top/mid/low/file", &[]),
+        ("top/oth", &[]),
+        ("f", &[]),
+    ] {
+        let report = Loader::from_virtual_path(format!("{root}/{filter}"))
+            .visit_with_report(EntryType::Leaves, |_| Ok(VisitAction::Continue))
+            .unwrap();
+        let expected: Vec<String> = expected.iter().map(|p| format!("{root}/{p}")).collect();
+        assert_eq!(report.empty_directories, expected, "{filter}");
+    }
+}

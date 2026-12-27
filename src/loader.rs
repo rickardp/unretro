@@ -236,16 +236,60 @@ pub struct VisitReport {
     pub visited_containers: usize,
     /// Recoverable and hard diagnostics emitted during traversal.
     pub diagnostics: Vec<TraversalDiagnostic>,
-    /// Folders of ZIP and TAR archives that hold no file and no other folder,
-    /// so that no entry's path shows them. A path filter applies here too.
+    /// Full paths of the folders of ZIP and TAR archives in which nothing is
+    /// stored. Files that could not be read, links and devices count as
+    /// contents, although they are not visited. With a path filter, only
+    /// folders equal to or below it are listed.
+    ///
+    /// The list may be incomplete when a
+    /// [`ContainerEntriesSkipped`](TraversalDiagnosticCode::ContainerEntriesSkipped)
+    /// diagnostic says so: for a damaged TAR archive, or when the paths of one
+    /// traversal exceed 16 MiB.
     pub empty_directories: Vec<String>,
+    // Bytes that `empty_directories` may still grow by; None once it was full.
+    empty_directory_budget: Option<usize>,
 }
+
+// Every path repeats that of its container, so a small archive can hold
+// folders whose full paths take far more memory than the archive.
+const MAX_EMPTY_DIRECTORY_BYTES: usize = 16 * 1024 * 1024;
 
 impl VisitReport {
     fn new(root_path: String) -> Self {
         Self {
             root_path,
+            empty_directory_budget: Some(MAX_EMPTY_DIRECTORY_BYTES),
             ..Self::default()
+        }
+    }
+
+    fn list_empty_directories(&mut self, container: &dyn Container, path_filter: &PathFilter) {
+        let prefix = container.prefix();
+        for name in container.empty_directories() {
+            let Some(budget) = self.empty_directory_budget else {
+                return;
+            };
+            if matches!(path_filter, PathFilter::Prefix(filter)
+                if !is_at_or_below(prefix, name, filter))
+            {
+                continue;
+            }
+            let len = prefix.len() + 1 + name.len();
+            self.empty_directory_budget = budget.checked_sub(len + core::mem::size_of::<String>());
+            if self.empty_directory_budget.is_none() {
+                self.push_diagnostic(
+                    TraversalDiagnosticCode::ContainerEntriesSkipped,
+                    prefix,
+                    "the paths of empty folders exceed their size budget; \
+                     no further empty folders are listed",
+                );
+                return;
+            }
+            let mut path = String::with_capacity(len);
+            path.push_str(prefix);
+            path.push('/');
+            path.push_str(name);
+            self.empty_directories.push(path);
         }
     }
 
@@ -424,6 +468,7 @@ pub struct Loader {
     path_filter: PathFilter,
     numeric_identifiers: bool,
     mmap_strategy: MmapStrategy,
+    empty_directory_limit: usize,
 }
 
 enum PathFilter {
@@ -498,6 +543,7 @@ impl Loader {
             path_filter: PathFilter::None,
             numeric_identifiers: false,
             mmap_strategy: MmapStrategy::Auto,
+            empty_directory_limit: MAX_EMPTY_DIRECTORY_BYTES,
         }
     }
 
@@ -561,6 +607,7 @@ impl Loader {
             path_filter: PathFilter::None,
             numeric_identifiers: false,
             mmap_strategy: MmapStrategy::Never, // N/A for bytes, but consistent
+            empty_directory_limit: MAX_EMPTY_DIRECTORY_BYTES,
         }
     }
 
@@ -879,6 +926,7 @@ impl Loader {
         };
         let root_path = self.source_name();
         let mut report = VisitReport::new(root_path.clone());
+        report.empty_directory_budget = Some(self.empty_directory_limit);
 
         match self.open_container() {
             Ok((source, container)) => {
@@ -1039,7 +1087,7 @@ impl Container for MultipartContainer {
         self.inner.skipped_entries()
     }
 
-    fn empty_directories(&self) -> Vec<String> {
+    fn empty_directories(&self) -> &[String] {
         self.inner.empty_directories()
     }
     fn consumed_siblings(&self) -> &[String] {
@@ -1641,12 +1689,7 @@ where
         return Err(err);
     }
 
-    for path in container.empty_directories() {
-        if !matches!(path_filter, PathFilter::Prefix(filter) if !path_matches_prefix(&path, filter))
-        {
-            report.empty_directories.push(path);
-        }
-    }
+    report.list_empty_directories(container, path_filter);
 
     if let Err(err) = visit_result {
         report.push_diagnostic(
@@ -2997,6 +3040,20 @@ fn path_matches_prefix(entry_path: &str, filter: &str) -> bool {
             && filter.as_bytes().get(entry_path.len()) == Some(&b'/'))
 }
 
+// Whether `prefix/name` is `filter` or lies below it; decided without
+// building the path, which may be long.
+fn is_at_or_below(prefix: &str, name: &str, filter: &str) -> bool {
+    let within = |path: &str, top: &str| {
+        path.strip_prefix(top)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    };
+    within(prefix, filter)
+        || filter
+            .strip_prefix(prefix)
+            .and_then(|rest| rest.strip_prefix('/'))
+            .is_some_and(|rest| within(name, rest))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3543,6 +3600,133 @@ mod tests {
             "other.lha/file.mod",
             "archive.lha/file.mod"
         ));
+    }
+
+    #[test]
+    fn empty_folders_are_listed_at_or_below_the_filter() {
+        for (prefix, name, filter, expected) in [
+            ("a.zip", "x/y", "a.zip/x/y", true),
+            ("a.zip", "x/y", "a.zip/x", true),
+            ("a.zip", "x/y", "a.zip", true),
+            ("d/a.zip", "x", "d", true),
+            ("a.zip", "x/y", "a.zip/x/y/z", false),
+            ("a.zip", "x/y", "a.zip/x/z", false),
+            ("a.zip", "xy", "a.zip/x", false),
+            ("a.zip", "x", "a.zi", false),
+            ("a.zip", "x", "a.zip.zip/x", false),
+        ] {
+            assert_eq!(is_at_or_below(prefix, name, filter), expected, "{filter}");
+        }
+    }
+
+    #[cfg(all(feature = "common", feature = "std"))]
+    mod empty_folders {
+        use super::*;
+        use std::io::Write;
+
+        fn zip(members: &[(&str, &[u8])]) -> Vec<u8> {
+            let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+            let options = zip::write::SimpleFileOptions::default();
+            for (name, data) in members {
+                if name.ends_with('/') {
+                    writer.add_directory(*name, options).unwrap();
+                } else {
+                    writer.start_file(*name, options).unwrap();
+                    writer.write_all(data).unwrap();
+                }
+            }
+            writer.finish().unwrap().into_inner()
+        }
+
+        fn walk(loader: Loader) -> (Vec<String>, VisitReport) {
+            let mut files = Vec::new();
+            let report = loader
+                .visit_with_report(EntryType::Leaves, |entry| {
+                    files.push(entry.name().to_string());
+                    Ok(VisitAction::Continue)
+                })
+                .unwrap();
+            (files, report)
+        }
+
+        fn assert_cut_short(report: &VisitReport) {
+            assert_eq!(report.diagnostics.len(), 1, "{:?}", report.diagnostics);
+            let diagnostic = &report.diagnostics[0];
+            assert_eq!(
+                diagnostic.code,
+                TraversalDiagnosticCode::ContainerEntriesSkipped
+            );
+            assert!(diagnostic.message.contains("empty folders"));
+        }
+
+        // Cost of a listed path, as charged.
+        fn cost(path: &str) -> usize {
+            path.len() + core::mem::size_of::<String>()
+        }
+
+        #[test]
+        fn nested_archives_share_one_limit() {
+            let one = zip(&[("a/", b""), ("b/", b""), ("f1", b"x")]);
+            let two = zip(&[("a/", b""), ("b/", b""), ("f2", b"x")]);
+            let bytes = zip(&[("1.zip", &one), ("2.zip", &two), ("f3", b"x"), ("z/", b"")]);
+
+            let mut loader = Loader::from_bytes(bytes.clone(), "o.zip");
+            loader.empty_directory_limit = 3 * cost("o.zip/1.zip/a");
+            let (files, report) = walk(loader);
+            assert_eq!(files, ["f1", "f2", "f3"]);
+            assert_eq!(
+                report.empty_directories,
+                ["o.zip/1.zip/a", "o.zip/1.zip/b", "o.zip/2.zip/a"]
+            );
+            assert_cut_short(&report);
+
+            let (_, report) = walk(Loader::from_bytes(bytes, "o.zip"));
+            assert_eq!(report.empty_directories.len(), 5);
+            assert!(report.diagnostics.is_empty());
+        }
+
+        #[test]
+        fn archives_in_a_directory_share_one_limit() {
+            let dir = tempfile::tempdir().unwrap();
+            for name in ["1.zip", "2.zip"] {
+                let bytes = zip(&[("a/", b""), ("b/", b""), ("f", b"x")]);
+                fs::write(dir.path().join(name), bytes).unwrap();
+            }
+            let root = dir.path().display().to_string();
+            let mut loader = Loader::from_path(dir.path());
+            loader.empty_directory_limit = 3 * cost(&format!("{root}/1.zip/a"));
+            let (files, report) = walk(loader);
+            assert_eq!(files.len(), 2);
+            assert_eq!(report.empty_directories.len(), 3);
+            assert_cut_short(&report);
+        }
+
+        #[test]
+        fn folders_outside_the_filter_do_not_use_the_limit() {
+            let bytes = zip(&[("a/", b""), ("b/", b""), ("c/", b""), ("f", b"x")]);
+            let mut loader = Loader::from_bytes(bytes, "o.zip").with_prefix_filter("o.zip/c");
+            loader.empty_directory_limit = cost("o.zip/c");
+            let (_, report) = walk(loader);
+            assert_eq!(report.empty_directories, ["o.zip/c"]);
+            assert!(report.diagnostics.is_empty());
+        }
+
+        #[test]
+        fn a_long_container_name_is_not_repeated_without_limit() {
+            let folders: Vec<String> = (0..5000).map(|i| format!("{i:04}/")).collect();
+            let mut members: Vec<(&str, &[u8])> = vec![("inside", b"x")];
+            members.extend(folders.iter().map(|name| (name.as_str(), &b""[..])));
+            let inner = zip(&members);
+            let name = "n".repeat(60_000);
+            let bytes = zip(&[(&name, &inner), ("~after", b"x")]);
+            assert!(bytes.len() < 1024 * 1024);
+
+            let (files, report) = walk(Loader::from_bytes(bytes, "o.zip"));
+            assert_eq!(files, ["inside", "~after"]);
+            let held: usize = report.empty_directories.iter().map(|p| cost(p)).sum();
+            assert!(held > 15 * 1024 * 1024 && held <= 16 * 1024 * 1024);
+            assert_cut_short(&report);
+        }
     }
 
     #[cfg(all(feature = "common", feature = "xz"))]

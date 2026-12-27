@@ -695,6 +695,7 @@ impl ZipContainer {
 
         let mut entries = Vec::new();
         let mut directories = Vec::new();
+        let mut unread = Vec::new();
         let mut skipped = Skipped::default();
         let mut input_left = data.len();
         // The directory size delimits the headers; the 16-bit count wraps in
@@ -725,7 +726,10 @@ impl ZipContainer {
                         metadata: entry_metadata(&entry),
                     });
                 }
-                Err(problem) => skipped.note(&problem),
+                Err(problem) => {
+                    skipped.note(&problem);
+                    unread.push(name);
+                }
             }
         }
 
@@ -737,7 +741,11 @@ impl ZipContainer {
 
         let empty_directories = crate::formats::empty_directories(
             &directories,
-            entries.iter().map(|entry| entry.path.as_str()),
+            entries
+                .iter()
+                .map(|entry| &entry.path)
+                .chain(&unread)
+                .map(String::as_str),
         );
 
         Ok(Self {
@@ -771,11 +779,8 @@ impl Container for ZipContainer {
         Ok(())
     }
 
-    fn empty_directories(&self) -> Vec<String> {
-        self.empty_directories
-            .iter()
-            .map(|path| self.entry_path(path))
-            .collect()
+    fn empty_directories(&self) -> &[String] {
+        &self.empty_directories
     }
 
     fn skipped_entries(&self) -> Option<String> {
@@ -1572,7 +1577,33 @@ mod tests {
         let paths: Vec<String> = listing(&container).into_iter().map(|e| e.0).collect();
         assert_eq!(paths, ["a.zip/dir/file.txt"]);
         // Only `dir/sub` is not shown by the path of a file.
-        assert_eq!(container.empty_directories(), ["a.zip/dir/sub"]);
+        assert_eq!(container.empty_directories(), ["dir/sub"]);
+    }
+
+    #[test]
+    fn unreadable_members_occupy_their_folder() {
+        let mut encrypted = TestEntry::stored("locked/a", b"x");
+        encrypted.flags = FLAG_ENCRYPTED;
+        let mut bad_crc = TestEntry::stored("damaged/deep/c", b"x");
+        bad_crc.crc ^= 1;
+        let container = open(&archive(&[
+            TestEntry::stored("locked/", b""),
+            TestEntry::stored("implode/", b""),
+            TestEntry::stored("damaged/", b""),
+            TestEntry::stored("hollow/", b""),
+            TestEntry::stored("readable", b"x"),
+            encrypted,
+            TestEntry::compressed("implode/b", 6, b"x", b"x"),
+            bad_crc,
+        ]));
+        assert_eq!(listing(&container).len(), 1);
+        assert!(
+            container
+                .skipped_entries()
+                .unwrap()
+                .contains("2 more entries")
+        );
+        assert_eq!(container.empty_directories(), ["hollow"]);
     }
 
     #[test]
