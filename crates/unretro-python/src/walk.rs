@@ -1,19 +1,25 @@
-//! `walk()`: the tree of folders and containers, traversed like `os.walk`.
+//! `walk()` and `listdir()`: the tree of folders and containers, shown like
+//! `os.walk` and `os.listdir` do.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::thread;
 
-use pyo3::exceptions::PyRuntimeError;
+use pyo3::exceptions::{PyNotADirectoryError, PyRuntimeError};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{IntoPyDict, PyList, PyType};
-use unretro::{EntryType, Loader, TraversalDiagnosticCode, VisitAction, parse_virtual_path};
+use unretro::{
+    EntryType, Loader, TraversalDiagnosticCode, VisitAction, VisitReport, parse_virtual_path,
+};
 
-use crate::functions::{emit_python_warning, report_warning_message, reportable_root_failure};
+use crate::functions::{
+    OpenError, emit_python_warning, report_warning_message, reportable_root_failure,
+};
 
 const FORK_FOLDER: &str = "..namedfork";
 const ROOT: usize = 0;
+const DEFAULT_MAX_DEPTH: u32 = 32;
 // Every component of a stored path makes a folder, so a small archive can
 // describe far more folders than it has members.
 const MAX_FOLDERS: usize = 1_000_000;
@@ -183,31 +189,49 @@ struct Walk {
     warnings: std::vec::IntoIter<String>,
 }
 
-impl Walk {
-    fn read(path: &str, max_depth: u32) -> Result<Self, String> {
+// What was read for a start path.
+struct Contents {
+    tree: Tree,
+    // The folder at the start path, if there is one that could be read.
+    start: Option<usize>,
+    // Below the root.
+    start_path: String,
+    report: VisitReport,
+}
+
+impl Contents {
+    // With `recurse` off, containers inside the start folder stay closed.
+    fn read(path: &str, max_depth: u32, recurse: bool) -> Result<Self, OpenError> {
         // An archive is a folder here, and may be named like one.
         let source = match path.trim_end_matches(std::path::is_separator) {
             "" => path,
             trimmed => trimmed,
         };
         let parsed = parse_virtual_path(source);
+        let start_path = parsed.internal_path.unwrap_or_default();
         let root_parts = components(&parsed.archive_path).count();
+        let start_parts = root_parts + components(&start_path).count();
 
         let mut tree = Tree::new(MAX_FOLDERS);
         let report = Loader::from_virtual_path(source)
             .with_max_depth(max_depth)
             .visit_with_report(EntryType::All, |entry| {
                 let parts = components(entry.path).skip(root_parts);
-                if entry.container_format.is_some() {
-                    tree.add_container(parts, max_depth);
-                } else {
+                if entry.container_format.is_none() {
                     tree.add_file(parts);
+                    return Ok(VisitAction::Continue);
                 }
-                Ok(VisitAction::Continue)
+                tree.add_container(parts, max_depth);
+                let below_start = components(entry.path).nth(start_parts).is_some();
+                Ok(if below_start && !recurse {
+                    VisitAction::Handled
+                } else {
+                    VisitAction::Continue
+                })
             })
-            .map_err(|err| err.to_string())?;
+            .map_err(|err| OpenError::Runtime(err.to_string()))?;
         if let Some(failure) = reportable_root_failure(&report) {
-            return Err(format!("{} ({})", failure.message, failure.path));
+            return Err(OpenError::from_root_failure(failure));
         }
 
         for folder in &report.empty_directories {
@@ -223,18 +247,99 @@ impl Walk {
         }
 
         let start = tree
-            .find(components(parsed.internal_path.as_deref().unwrap_or("")))
+            .find(components(&start_path))
             .filter(|&folder| tree.is_readable(folder));
-        let mut warnings: Vec<String> = report_warning_message("walk", path, &report)
+        Ok(Self {
+            tree,
+            start,
+            start_path,
+            report,
+        })
+    }
+
+    // Reads on a thread of its own: the stack of the calling one may be small.
+    fn read_detached(
+        py: Python<'_>,
+        path: &str,
+        max_depth: u32,
+        recurse: bool,
+    ) -> Result<Self, OpenError> {
+        py.detach(|| {
+            thread::scope(|scope| {
+                scope
+                    .spawn(|| Self::read(path, max_depth, recurse))
+                    .join()
+                    .unwrap_or_else(|_| {
+                        Err(OpenError::Runtime("traversal thread panicked".to_string()))
+                    })
+            })
+        })
+    }
+
+    fn warnings(&self, operation: &str, path: &str) -> Vec<String> {
+        let mut warnings: Vec<String> = report_warning_message(operation, path, &self.report)
             .into_iter()
             .collect();
-        if tree.truncated {
+        if self.tree.truncated {
             warnings.push(format!(
-                "unretro.walk('{path}') left out everything below more than {MAX_FOLDERS} folders"
+                "unretro.{operation}('{path}') left out everything below more than {MAX_FOLDERS} folders"
             ));
         }
-        Ok(Self {
-            stack: start
+        warnings
+    }
+
+    // Why there is no folder at the start path.
+    fn missing_start(&self, path: &str) -> PyErr {
+        let found = self.tree.find(components(&self.start_path)).is_some();
+        if found {
+            return PyRuntimeError::new_err(format!("Container could not be opened: '{path}'"));
+        }
+        let parts: Vec<&str> = components(&self.start_path).collect();
+        let is_file = parts.split_last().is_some_and(|(name, parents)| {
+            self.tree
+                .find(parents.iter().copied())
+                .is_some_and(|parent| {
+                    let files = &self.tree.folders[parent].files;
+                    files.iter().any(|file| **file == **name)
+                })
+        });
+        if is_file {
+            PyNotADirectoryError::new_err(format!("Not a directory: '{path}'"))
+        } else {
+            OpenError::NotFound.into_py_err(path)
+        }
+    }
+}
+
+#[pyfunction]
+#[pyo3(signature = (path))]
+pub fn listdir(py: Python<'_>, path: &str) -> PyResult<Py<PyList>> {
+    let contents = Contents::read_detached(py, path, DEFAULT_MAX_DEPTH, false)
+        .map_err(|err| err.into_py_err(path))?;
+    for warning in contents.warnings("listdir", path) {
+        emit_python_warning(py, &warning)?;
+    }
+    let Some(start) = contents.start else {
+        return Err(contents.missing_start(path));
+    };
+    let (folders, files) = contents.tree.listing(start);
+    let folders: Vec<&str> = folders
+        .iter()
+        .map(|&folder| &*contents.tree.folders[folder].name)
+        .collect();
+    // One name for a member that is both, as for any other.
+    let known: HashSet<&str> = folders.iter().copied().collect();
+    let files = files.into_iter().filter(|name| !known.contains(name));
+    let names: Vec<&str> = folders.iter().copied().chain(files).collect();
+    Ok(PyList::new(py, names)?.unbind())
+}
+
+impl Walk {
+    fn new(contents: Contents, path: &str) -> Self {
+        let warnings = contents.warnings("walk", path);
+        Self {
+            stack: contents
+                .start
                 .map(|folder| Frame {
                     folder,
                     path_len: path.len(),
@@ -242,11 +347,11 @@ impl Walk {
                 })
                 .into_iter()
                 .collect(),
-            tree,
+            tree: contents.tree,
             path: path.to_string(),
             handed_out: None,
             warnings: warnings.into_iter(),
-        })
+        }
     }
 
     // Moves to the next pending subfolder of the innermost frame.
@@ -374,12 +479,9 @@ impl PyWalkIterator {
         if first {
             // Set again below: a failure ends the iterator.
             self.finished = true;
-            let (path, max_depth) = (self.path.as_str(), self.max_depth);
-            // The stack of the calling thread may be small.
-            let walk = py
-                .detach(|| thread::scope(|s| s.spawn(|| Walk::read(path, max_depth)).join()))
-                .unwrap_or_else(|_| Err("walk traversal thread panicked".to_string()));
-            self.walk = Some(walk.map_err(PyRuntimeError::new_err)?);
+            let contents = Contents::read_detached(py, &self.path, self.max_depth, true)
+                .map_err(|err| PyRuntimeError::new_err(err.into_message(&self.path)))?;
+            self.walk = Some(Walk::new(contents, &self.path));
             self.finished = false;
         }
         let Some(walk) = &mut self.walk else {

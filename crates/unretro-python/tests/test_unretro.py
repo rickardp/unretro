@@ -555,10 +555,23 @@ class TestListdir:
             assert isinstance(name, str)
             assert "/" not in name or name.count("/") == 0  # Just names
 
-    def test_listdir_invalid_path_raises(self, tmp_path):
-        """Test listdir on a missing path raises RuntimeError."""
-        with pytest.raises(RuntimeError):
+    def test_listdir_errors_like_os_listdir(self, tmp_path, temp_zip_file):
+        with pytest.raises(FileNotFoundError):
             unretro.listdir(str(tmp_path / "missing.zip"))
+        plain = tmp_path / "plain.txt"
+        plain.write_text("not an archive")
+        with pytest.raises(RuntimeError):
+            unretro.listdir(str(plain))
+
+    def test_listdir_of_a_damaged_nested_archive(self, tmp_path):
+        inner = _zip_tree([("f", b"f")])
+        # The directory is out of bounds.
+        damaged = inner[:-6] + b"\xff\xff\xff\x7f" + inner[-2:]
+        path = tmp_path / "a.zip"
+        path.write_bytes(_zip_tree([("bad.zip", damaged), ("ok", b"")]))
+        assert unretro.listdir(str(path)) == ["bad.zip", "ok"]
+        with pytest.warns(UserWarning), pytest.raises(RuntimeError):
+            unretro.listdir(f"{path}/bad.zip")
 
 
 # =============================================================================
@@ -591,25 +604,13 @@ def _tar_tree(members):
 
 @pytest.mark.parametrize("ext, build", [("zip", _zip_tree), ("tar", _tar_tree)])
 class TestEmptyFolders:
-    """Empty ZIP and TAR folders in listdir(), Loader and open()."""
+    """Empty ZIP and TAR folders in Loader and open()."""
 
     @staticmethod
     def _write(tmp_path, ext, data):
         path = tmp_path / f"a.{ext}"
         path.write_bytes(data)
         return str(path)
-
-    def test_listdir(self, tmp_path, ext, build):
-        path = self._write(tmp_path, ext, build([
-            ("top.txt", b"top"),
-            ("full/f.txt", b"f"),
-            ("full/sub/", b""),
-            ("hollow/", b""),
-            ("other/sub/", b""),
-        ]))
-        assert unretro.listdir(path) == ["f.txt", "top.txt", "sub", "hollow"]
-        assert unretro.listdir(path + "/hollow") == []
-        assert unretro.listdir(path + "/nope") == []
 
     def test_loader_and_open_see_files_only(self, tmp_path, ext, build):
         path = self._write(tmp_path, ext, build([("hollow/", b""), ("f.txt", b"f")]))
@@ -619,7 +620,7 @@ class TestEmptyFolders:
 
 
 # =============================================================================
-# Tests: walk() Follows os.walk()
+# Tests: walk() and listdir() Follow os.walk() and os.listdir()
 # =============================================================================
 
 @pytest.mark.parametrize("ext, build", [("zip", _zip_tree), ("tar", _tar_tree)])
@@ -690,6 +691,20 @@ class TestWalkLikeOsWalk:
             assert dirpath.rsplit("/", 1)[0] in order[:index]
         if got:
             assert (got[0] if topdown else got[-1]).dirpath == archive + start
+
+    @pytest.mark.parametrize("start", [
+        "", "/", "/docs", "/docs/", "/docs/deep", "/docs/in.zip", "/docs/in.zip/void",
+        "/hollow", "/p", "/top.txt", "/nope", "/hollow/nope",
+    ])
+    def test_listdir_like_os_listdir(self, tmp_path, ext, build, start):
+        def outcome(listdir, path):
+            try:
+                return sorted(listdir(path))
+            except OSError as err:
+                return type(err)
+
+        archive, folder = self._trees(tmp_path, ext, build)
+        assert outcome(unretro.listdir, archive + start) == outcome(os.listdir, folder + start)
 
     def test_joined_paths_open(self, tmp_path, ext, build):
         archive, _ = self._trees(tmp_path, ext, build)
@@ -762,6 +777,7 @@ class TestWalkLikeOsWalk:
         assert list(unretro.walk(str(path))) == [
             (str(path), ["a"], ["a"]), (f"{path}/a", [], ["b"]),
         ]
+        assert unretro.listdir(str(path)) == ["a"]
 
     def test_many_folders_in_many_archives(self, tmp_path, ext, build):
         inner = _zip_tree([(f"e{i}/", b"") for i in range(20)])
@@ -1049,7 +1065,7 @@ class TestAppleDoubleAndResourceForks:
         types = {path: files for path, files in walked.items() if files}
         assert sorted(name for files in types.values() for name in files) == ["#2", "Main"]
         assert all(path.startswith("/..namedfork/rsrc/") for path in types)
-        assert unretro.listdir(str(app)) == ["rsrc"]
+        assert unretro.listdir(str(app)) == ["..namedfork"]
 
     def test_standalone_apple_double(self, tmp_path):
         path = tmp_path / "app.rsrc"

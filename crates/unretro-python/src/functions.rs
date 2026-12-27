@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -6,7 +5,6 @@ use std::thread;
 use crossbeam_channel::bounded;
 use pyo3::exceptions::{PyFileNotFoundError, PyOSError, PyRuntimeError};
 use pyo3::prelude::*;
-use pyo3::types::PyList;
 use unretro::{EntryType, Loader, TraversalDiagnosticCode, VisitAction, VisitReport};
 
 use crate::entry::PyEntry;
@@ -89,22 +87,19 @@ pub fn open(py: Python<'_>, path: &str, max_depth: u32) -> PyResult<PyEntry> {
             );
             Ok(entry)
         }
-        Ok(Err(OpenError::Runtime(message))) => Err(PyRuntimeError::new_err(message)),
-        Ok(Err(OpenError::Io(message))) => Err(PyOSError::new_err(message)),
-        Ok(Err(OpenError::NotFound)) | Err(_) => Err(PyFileNotFoundError::new_err(format!(
-            "No such file: '{path}'"
-        ))),
+        Ok(Err(err)) => Err(err.into_py_err(path)),
+        Err(_) => Err(OpenError::NotFound.into_py_err(path)),
     }
 }
 
-enum OpenError {
+pub(crate) enum OpenError {
     NotFound,
     Io(String),
     Runtime(String),
 }
 
 impl OpenError {
-    fn from_root_failure(failure: &unretro::TraversalDiagnostic) -> Self {
+    pub(crate) fn from_root_failure(failure: &unretro::TraversalDiagnostic) -> Self {
         let message = format!("{} ({})", failure.message, failure.path);
         match failure.code {
             TraversalDiagnosticCode::RootOpenFailed => {
@@ -116,6 +111,22 @@ impl OpenError {
             }
             _ => Self::Runtime(message),
         }
+    }
+
+    pub(crate) fn into_message(self, path: &str) -> String {
+        match self {
+            Self::NotFound => format!("No such file: '{path}'"),
+            Self::Io(message) | Self::Runtime(message) => message,
+        }
+    }
+
+    pub(crate) fn into_py_err(self, path: &str) -> PyErr {
+        let to_err = match &self {
+            Self::NotFound => PyFileNotFoundError::new_err::<String>,
+            Self::Io(_) => PyOSError::new_err::<String>,
+            Self::Runtime(_) => PyRuntimeError::new_err::<String>,
+        };
+        to_err(self.into_message(path))
     }
 }
 
@@ -131,64 +142,6 @@ struct OpenEntryInfo {
 // Safety: Only sent once, visitor is blocked until received
 #[allow(unsafe_code)]
 unsafe impl Send for OpenEntryInfo {}
-
-/// Appends the last component of each folder path, unless already listed.
-fn append_folder_names<'a>(names: &mut Vec<String>, folders: impl Iterator<Item = &'a str>) {
-    let mut seen: HashSet<String> = names.iter().cloned().collect();
-    for folder in folders {
-        let name = folder.rsplit('/').next().unwrap_or(folder);
-        if seen.insert(name.to_string()) {
-            names.push(name.to_string());
-        }
-    }
-}
-
-#[pyfunction]
-#[pyo3(signature = (path))]
-pub fn listdir(py: Python<'_>, path: &str) -> PyResult<Py<PyList>> {
-    let target_container = path.to_string();
-
-    // Release GIL during archive traversal to allow other Python threads to run
-    let (entries, report) = py
-        .detach(move || -> unretro::Result<(Vec<String>, VisitReport)> {
-            let mut entries: Vec<String> = Vec::new();
-
-            // Use max_depth=1 to only see immediate children
-            let loader = Loader::from_virtual_path(&target_container).with_max_depth(1);
-
-            let report = loader.visit_with_report(EntryType::All, |entry| {
-                // Only include direct children of the target container
-                if entry.container_path == target_container {
-                    entries.push(entry.name().to_string());
-                }
-                Ok(VisitAction::Continue)
-            })?;
-
-            // At this depth all empty folders are in the root container.
-            if report.root_container_path.as_deref() == Some(target_container.as_str()) {
-                append_folder_names(
-                    &mut entries,
-                    report.empty_directories.iter().map(String::as_str),
-                );
-            }
-
-            Ok((entries, report))
-        })
-        .map_err(|e: unretro::Error| PyRuntimeError::new_err(e.to_string()))?;
-
-    if let Some(root_failure) = reportable_root_failure(&report) {
-        return Err(PyRuntimeError::new_err(format!(
-            "{} ({})",
-            root_failure.message, root_failure.path
-        )));
-    }
-
-    if let Some(message) = report_warning_message("listdir", path, &report) {
-        emit_python_warning(py, &message)?;
-    }
-
-    Ok(PyList::new(py, entries)?.unbind())
-}
 
 /// Root failure that should surface as an exception from entry-yielding APIs.
 ///

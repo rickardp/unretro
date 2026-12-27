@@ -115,8 +115,13 @@ It differs from `os.walk` in these points:
   resources.
 - The whole archive is read when the first result is asked for.
 
-`listdir` lists the files of all folders of the container by name, then the names of empty
-folders. `Loader` iteration yields files only.
+`listdir` follows `os.listdir`: it returns the names directly in a folder or container,
+folders first. It raises `FileNotFoundError` for a missing path and `NotADirectoryError`
+for a file inside the archive. It does not open the containers it lists, so the volumes of
+a multi-part set and the track files of a cue sheet, which `walk` shows as one container,
+are all listed.
+
+`Loader` iteration yields files only.
 
 ## Loader Construction Rules
 
@@ -136,7 +141,7 @@ Invalid combinations raise `ValueError`:
 - Traversal is forward-only and optimized for streaming.
 - `open(path)` returns the first matching leaf entry in traversal scope.
 - `Entry` supports file-like methods: `read`, `seek`, `tell`, `readable`, `seekable`.
-- `Loader` iteration, `walk` and `listdir` raise `RuntimeError` when the root cannot be opened, is not a supported container, or fails during traversal.
+- `Loader` iteration and `walk` raise `RuntimeError` when the root cannot be opened, is not a supported container, or fails during traversal.
 - `open` raises `FileNotFoundError` when the root path or the entry does not exist, `OSError` when the root exists but cannot be read, and `RuntimeError` when the root is unsupported or corrupt.
 - `Loader` iteration, `walk` and `listdir` emit `UserWarning` for recoverable traversal issues, including skipped damaged or unsupported files. `Loader` and `walk` deliver the completion warning on the thread that exhausts the iterator. `listdir` warns before returning its list. A caller using `warnings.simplefilter("error", UserWarning)` receives an exception at that point. Stopping an iterator early skips the completion warning.
 

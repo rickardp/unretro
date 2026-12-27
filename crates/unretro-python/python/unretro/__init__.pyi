@@ -494,23 +494,27 @@ def walk(
 
 def listdir(path: str) -> List[str]:
     """
-    List entries in an archive at a specific path level.
+    List the names in a folder or container, like os.listdir().
 
-    Similar to os.listdir(), returns a list of entry names at the given
-    path level without recursing into nested containers. Folders of ZIP and
-    TAR archives in which nothing is stored are listed after the entries,
-    unless the list already holds their name. Listing such a folder itself
-    returns an empty list.
+    Folders and nested containers come first, then files. Only direct contents
+    are listed, and joining a name to the path gives a path that open(), walk()
+    and listdir() accept.
 
     Args:
-        path: Path to the archive or container to list.
+        path: Path to an archive, or to a folder or container inside it.
 
     Returns:
-        List of names (files, containers and empty folders) at that level.
+        List of names.
+
+    Raises:
+        FileNotFoundError: The path does not exist.
+        NotADirectoryError: The path is a file inside the archive.
+        OSError: The root exists but cannot be read.
+        RuntimeError: The archive or container is unsupported or damaged.
 
     Example:
         >>> unretro.listdir("archive.zip")
-        ['readme.txt', 'data.bin', 'empty_folder']
+        ['folder', 'data.bin', 'readme.txt']
     """
     ...
 

@@ -1430,10 +1430,10 @@ Behavior notes:
 
 - `open(path)` returns the first matching leaf entry from traversal scope.
 - `walk` follows `os.walk`: one `(dirpath, dirnames, filenames)` tuple per folder, containers included, with joinable paths, and `dirnames` can be changed in place to steer a top-down walk. The [Python README](../crates/unretro-python/README.md#open-walk-and-listdir) lists the differences. The whole archive is read when the first result is asked for.
-- `listdir` lists the files of all folders of a container by name, then the names of the empty ZIP and TAR folders in it. `Loader` iteration yields files only.
+- `listdir` follows `os.listdir`: the names directly in a folder or container, folders first. `Loader` iteration yields files only.
 - `Loader` iteration, `walk` and `listdir` emit Python warnings for recoverable traversal diagnostics, including damaged or unsupported files that were skipped. `Loader` and `walk` warn on the thread that exhausts the iterator. `listdir` warns before returning. Python warning filters can promote the warning to an exception. Stopping iteration early does not produce a completion warning.
-- `Loader` iteration, `walk` and `listdir` raise `RuntimeError` for root-level failures (root missing, unreadable, unsupported, or corrupt).
-- `open` raises `FileNotFoundError` when the root path or entry does not exist, `OSError` when the root exists but cannot be read, and `RuntimeError` when the root is unsupported or corrupt.
+- `Loader` iteration and `walk` raise `RuntimeError` for root-level failures (root missing, unreadable, unsupported, or corrupt).
+- `open` and `listdir` raise `FileNotFoundError` when the root path or entry does not exist, `OSError` when the root exists but cannot be read, and `RuntimeError` when the root is unsupported or corrupt. `listdir` raises `NotADirectoryError` for a file inside the archive.
 
 ## Operational Caveats
 

@@ -57,7 +57,7 @@ fn _unretro(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(detect_format, m)?)?;
     m.add_function(wrap_pyfunction!(functions::open, m)?)?;
     m.add_function(wrap_pyfunction!(walk::walk, m)?)?;
-    m.add_function(wrap_pyfunction!(functions::listdir, m)?)?;
+    m.add_function(wrap_pyfunction!(walk::listdir, m)?)?;
 
     // Metadata
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
