@@ -1619,7 +1619,8 @@ where
                 break;
             }
             if let Some(data) = container.read_file(&held.file) {
-                let entry = Entry::new(&held.path, &held.container_path, &data);
+                let mut entry = Entry::new(&held.path, &held.container_path, &data);
+                entry.metadata = held.metadata.as_ref();
                 visitor_failed = visit_entry(&entry, true).is_err();
             } else {
                 lost.push(held.path);

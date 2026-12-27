@@ -631,6 +631,47 @@ fn a_track_file_in_an_archive_stays_reachable_without_its_sheet() {
     assert_eq!(walk.tracks("a.cue"), ["track01.img"]);
 }
 
+// The track file comes first, so it is held back and given again later.
+#[cfg(feature = "common")]
+#[test]
+fn a_track_file_held_back_for_an_unopened_sheet_keeps_its_metadata() {
+    let scratch = Unpacked::empty("held-metadata");
+    let image = raw_iso_image();
+    let mut builder = tar::Builder::new(Vec::new());
+    for (name, data, modified) in [
+        ("game.bin", &image[..], 1_000_000_000),
+        ("game.cue", RAW_ISO_SHEET.as_bytes(), 1_100_000_000),
+    ] {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(data.len() as u64);
+        header.set_mode(0o644);
+        header.set_mtime(modified);
+        header.set_cksum();
+        builder.append_data(&mut header, name, data).unwrap();
+    }
+    let archive = scratch.write("game.tar", &builder.into_inner().unwrap());
+
+    let mut seen = Vec::new();
+    Loader::from_path(&archive)
+        .visit_with_report(EntryType::All, |entry| {
+            let metadata = entry.metadata.expect("metadata");
+            seen.push((
+                entry.path.rsplit('/').next().unwrap().to_string(),
+                metadata.modified.map(|modified| modified.seconds),
+                metadata.mode.is_some(),
+            ));
+            Ok(VisitAction::Handled)
+        })
+        .unwrap();
+    assert_eq!(
+        seen,
+        [
+            ("game.cue".to_string(), Some(1_100_000_000), true),
+            ("game.bin".to_string(), Some(1_000_000_000), true),
+        ]
+    );
+}
+
 #[cfg(feature = "common")]
 #[test]
 fn an_audio_track_is_a_leaf_whatever_its_samples_look_like() {

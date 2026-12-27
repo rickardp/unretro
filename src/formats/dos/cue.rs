@@ -13,7 +13,7 @@ use crate::compat::{Cow, FastMap, String, ToString, Vec, format};
 use crate::error::{Error, Result};
 use crate::format::ContainerFormat;
 use crate::limits::{OutputBudget, checked_output_size};
-use crate::{Container, ContainerInfo, Entry};
+use crate::{Container, ContainerInfo, Entry, Metadata};
 
 const MAX_SHEET_SIZE: usize = 1024 * 1024;
 const MAX_FILE_COMMANDS: usize = 99;
@@ -827,6 +827,7 @@ pub(crate) struct HeldBack {
     pub(crate) container_path: String,
     // Relative to the container.
     pub(crate) file: String,
+    pub(crate) metadata: Option<Metadata>,
     sheets: Vec<usize>,
 }
 
@@ -969,6 +970,7 @@ impl SheetIndex {
             path: entry.path.to_string(),
             container_path: entry.container_path.to_string(),
             file: file.to_string(),
+            metadata: entry.metadata.cloned(),
             sheets,
         });
         true
