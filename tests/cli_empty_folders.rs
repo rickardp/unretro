@@ -410,3 +410,17 @@ fn exec_ignores_empty_folders() {
         assert_eq!(paths(case.dir.path()), [case.name, "out/"]);
     }
 }
+
+// More data than a pipe holds, so that writing it always fails.
+#[cfg(unix)]
+#[test]
+fn exec_command_may_ignore_its_input() {
+    let data = vec![b'x'; 4 << 20];
+    let case = Case::new("a.zip", &zip(&[("file", &data)]));
+    let (stdout, stderr) = succeeded(&case.run(&["-x", "--exec=echo {}", "-f", case.name]));
+    assert_eq!(stdout, "file\n");
+    assert_eq!(stderr, "");
+
+    let (_, stderr) = succeeded(&case.run(&["-x", "--exec=exit 3", "-f", case.name]));
+    assert!(stderr.contains("exit status: 3"), "{stderr}");
+}

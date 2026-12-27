@@ -865,11 +865,17 @@ fn run_exec_command(cmd: &str, data: &[u8]) -> Result<(), Box<dyn std::error::Er
         .stderr(Stdio::inherit())
         .spawn()?;
 
-    if let Some(ref mut stdin) = child.stdin {
-        stdin.write_all(data)?;
-    }
-
+    let written = child
+        .stdin
+        .take()
+        .map_or(Ok(()), |mut stdin| stdin.write_all(data));
     let status = child.wait()?;
+    // A command may end without reading all its input; its status decides.
+    if let Err(err) = written {
+        if err.kind() != std::io::ErrorKind::BrokenPipe {
+            return Err(err.into());
+        }
+    }
     if !status.success() {
         return Err(format!("Command exited with status: {}", status).into());
     }

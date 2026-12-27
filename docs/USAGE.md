@@ -1370,6 +1370,9 @@ Resource forks are not exploded into per-resource files next to their owner:
 - `xvf archive.zip/app/..namedfork/rsrc` extracts that fork's resources as
   `<TYPE>/<name>` files; `--exec` receives every individual resource.
 
+The `--exec` command gets the data of each file on standard input and may ignore it. A
+command that exits with a non-zero status is reported as a non-fatal warning.
+
 The CLI opens the selected output directory and creates files and folders relative to
 that handle. A destination path that leads outside this directory through a symbolic link
 fails extraction. Permission bits, Finder attributes and native resource forks are
