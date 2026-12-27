@@ -80,6 +80,25 @@ impl ConfinedDir {
         }
         Ok(file)
     }
+
+    /// Returns `false` if something other than a directory has the name of
+    /// `path` or of one of its parents.
+    pub(crate) fn create_dir(&self, path: &Path) -> io::Result<bool> {
+        Self::relative(path)?;
+        let Err(error) = self.0.create_dir_all(path) else {
+            return Ok(true);
+        };
+        for path in path.ancestors().filter(|p| !p.as_os_str().is_empty()) {
+            match self.0.metadata(path) {
+                Ok(metadata) if metadata.is_dir() => break,
+                Ok(_) => return Ok(false),
+                // Names the escaping link rather than "file exists".
+                Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return Err(e),
+                Err(_) => {}
+            }
+        }
+        Err(error)
+    }
 }
 
 #[cfg(test)]

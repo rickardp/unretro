@@ -1,6 +1,6 @@
 //! Command-line interface for `unretro`.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::env;
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
@@ -412,8 +412,7 @@ fn extract_files(
 
             let is_container = entry.container_format.is_some();
             let is_target = entry.path == full_virtual_path;
-            let relative_to_target = below_target_path(entry.path, &full_virtual_path);
-            let below_target = relative_to_target.is_some();
+            let below_target = below_target_path(entry.path, &full_virtual_path).is_some();
             // --exec gets the individual resources instead.
             let is_fork_file = options.exec_command.is_none()
                 && (is_target || below_target)
@@ -433,16 +432,7 @@ fn extract_files(
             //
             // We determine case 3 when entry.path exactly equals full_virtual_path
             // (meaning the virtual path pointed to this exact file, not a container)
-            let rel_path = if entry.path == full_virtual_path {
-                // Case 3: exact file match - use just the filename
-                Path::new(entry.path)
-                    .file_name()
-                    .and_then(|f| f.to_str())
-                    .unwrap_or(entry.path)
-            } else {
-                // Case 1 or 2: strip the full virtual path prefix
-                relative_to_target.unwrap_or(entry.path)
-            };
+            let rel_path = path_from_target(entry.path, &full_virtual_path).unwrap_or(entry.path);
 
             // Skip if this is exactly the prefix (the container itself, not its contents)
             if rel_path.is_empty() {
@@ -665,6 +655,40 @@ fn extract_files(
             .retain(|diag| diag.code != unretro::TraversalDiagnosticCode::RootUnsupportedFormat);
     }
 
+    if let Some(output_directory) = &output_directory {
+        let mut created: HashSet<String> = HashSet::new();
+        for folder in &report.empty_directories {
+            let Some(rel_path) = path_from_target(folder, &full_virtual_path) else {
+                continue;
+            };
+            let stripped_path = strip_path_components(rel_path, options.strip_components);
+            if stripped_path.is_empty() {
+                continue;
+            }
+            let sanitized = match normalize_output_relative_path(&stripped_path) {
+                Ok(path) => path,
+                Err(reason) => {
+                    nonfatal_warnings.push(format!(
+                        "skipped unsafe entry path '{}': {}",
+                        stripped_path, reason
+                    ));
+                    continue;
+                }
+            };
+            if !output_directory.create_dir(Path::new(&sanitized))? {
+                nonfatal_warnings.push(format!(
+                    "skipped empty folder '{}': a file has its name or the name of a parent folder",
+                    stripped_path
+                ));
+                continue;
+            }
+            let out_path = output_root_path.join(&sanitized);
+            if created.insert(sanitized) && options.verbose {
+                println!("{}", out_path.display());
+            }
+        }
+    }
+
     if !nonfatal_warnings.is_empty() {
         eprintln!(
             "Warning: extraction completed with {} non-fatal issue(s)",
@@ -716,6 +740,16 @@ fn below_target_path<'a>(path: &'a str, target: &str) -> Option<&'a str> {
     } else {
         None
     }
+}
+
+// The output path of an entry: relative to the target, or the last component
+// of the target itself. `None` outside the target.
+fn path_from_target<'a>(path: &'a str, target: &str) -> Option<&'a str> {
+    if path == target {
+        let name = Path::new(path).file_name().and_then(|f| f.to_str());
+        return Some(name.unwrap_or(path));
+    }
+    below_target_path(path, target)
 }
 
 fn normalize_output_relative_path(path: &str) -> Result<String, String> {
@@ -982,6 +1016,7 @@ fn print_list_json(path: &str, numeric: bool) -> Result<VisitReport, Box<dyn std
         size: u64,
         format: Option<ContainerFormat>,
         metadata: Option<String>,
+        is_folder: bool,
         children: Vec<JsonNode>,
     }
 
@@ -1001,7 +1036,9 @@ fn print_list_json(path: &str, numeric: bool) -> Result<VisitReport, Box<dyn std
                 parts.push(format!("{}\"metadata\": {}", pad1, json_string(meta)));
             }
 
-            if !self.children.is_empty() {
+            if self.is_folder && self.children.is_empty() {
+                parts.push(format!("{pad1}\"children\": []"));
+            } else if !self.children.is_empty() {
                 let children_json: Vec<String> = self
                     .children
                     .iter()
@@ -1034,9 +1071,7 @@ fn print_list_json(path: &str, numeric: bool) -> Result<VisitReport, Box<dyn std
     let mut root = JsonNode {
         name: file_name.to_string(),
         size: root_size,
-        format: None,
-        metadata: None,
-        children: Vec::new(),
+        ..Default::default()
     };
 
     let full_virtual_path = match &parsed.internal_path {
@@ -1091,7 +1126,7 @@ fn print_list_json(path: &str, numeric: bool) -> Result<VisitReport, Box<dyn std
                     .as_ref()
                     .map(|m| m.to_string())
                     .filter(|text| !text.is_empty()),
-                children: Vec::new(),
+                ..Default::default()
             };
 
             // Insert into tree
@@ -1116,6 +1151,40 @@ fn print_list_json(path: &str, numeric: bool) -> Result<VisitReport, Box<dyn std
         })?;
 
     root.format = report.root_format;
+
+    // Like files, folders are listed by their last component directly in the
+    // container that holds them.
+    let node_at = |indices: &[usize]| indices.iter().fold(&root, |node, &i| &node.children[i]);
+    let containers: HashMap<&str, &Vec<usize>> = path_to_indices
+        .iter()
+        .filter(|(_, indices)| node_at(indices).format.is_some())
+        .map(|(path, indices)| (path.as_str(), indices))
+        .collect();
+    let container_lengths: BTreeSet<usize> = containers.keys().map(|path| path.len()).collect();
+    let mut listed: HashSet<&str> = HashSet::new();
+    for folder in &report.empty_directories {
+        let Some(rel_path) = below_target_path(folder, &full_virtual_path) else {
+            continue;
+        };
+        if path_to_indices.contains_key(rel_path) || !listed.insert(rel_path) {
+            continue;
+        }
+        // By length, as trying every parent of a long path takes quadratic time.
+        let container = container_lengths
+            .iter()
+            .rev()
+            .filter(|&&length| rel_path.as_bytes().get(length) == Some(&b'/'))
+            .find_map(|&length| containers.get(&rel_path[..length]).copied());
+        let mut parent = &mut root;
+        for &index in container.into_iter().flatten() {
+            parent = &mut parent.children[index];
+        }
+        parent.children.push(JsonNode {
+            name: rel_path.rsplit('/').next().unwrap_or(rel_path).to_string(),
+            is_folder: true,
+            ..Default::default()
+        });
+    }
 
     forgive_unsupported_root_with_entries(&mut report);
     if report.has_root_failures() {

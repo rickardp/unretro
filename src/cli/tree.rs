@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::Path;
 
@@ -11,6 +11,7 @@ struct TreeNode {
     size: u64,
     format: Option<ContainerFormat>,
     metadata: Option<String>,
+    is_folder: bool,
     children: Vec<TreeNode>,
 }
 
@@ -103,6 +104,20 @@ fn build_tree(
     }
 
     root.format = report.root_format;
+    let container_lengths: BTreeSet<usize> = path_to_indices
+        .iter()
+        .filter(|(_, indices)| node_at(&root, indices).format.is_some())
+        .map(|(path, _)| path.len())
+        .collect();
+    for folder in &report.empty_directories {
+        insert_empty_folder(
+            folder,
+            path,
+            &mut root,
+            &mut path_to_indices,
+            &container_lengths,
+        );
+    }
 
     Ok((root, report))
 }
@@ -216,6 +231,51 @@ fn insert_entry_into_tree(
     }
 }
 
+// As for files: folders of the root archive nest, a nested container's
+// members are listed by their full member name. So is a folder nested too
+// deeply to print by recursion.
+fn insert_empty_folder(
+    folder: &str,
+    root_container_path: &str,
+    root: &mut TreeNode,
+    path_to_indices: &mut HashMap<String, Vec<usize>>,
+    container_lengths: &BTreeSet<usize>,
+) {
+    const MAX_NESTING: usize = 256;
+
+    let rel_path = folder
+        .strip_prefix(root_container_path)
+        .unwrap_or(folder)
+        .trim_start_matches('/');
+    if rel_path.is_empty() || path_to_indices.contains_key(rel_path) {
+        return;
+    }
+
+    // By length, as trying every parent of a long path takes quadratic time.
+    let container = container_lengths
+        .iter()
+        .rev()
+        .filter(|&&length| rel_path.as_bytes().get(length) == Some(&b'/'))
+        .find_map(|&length| {
+            let indices = path_to_indices.get(&rel_path[..length])?;
+            node_at(root, indices).format?;
+            Some((indices.clone(), &rel_path[length + 1..]))
+        })
+        .or_else(|| (rel_path.matches('/').count() >= MAX_NESTING).then(|| (Vec::new(), rel_path)));
+    if let Some((mut indices, name)) = container {
+        let parent = get_node_mut_or_root(root, &indices);
+        indices.push(parent.children.len());
+        parent.children.push(TreeNode {
+            is_folder: true,
+            ..TreeNode::new(name)
+        });
+        path_to_indices.insert(rel_path.to_string(), indices);
+    } else {
+        let indices = ensure_path_exists(rel_path, root, path_to_indices);
+        get_node_mut_or_root(root, &indices).is_folder = true;
+    }
+}
+
 fn ensure_path_exists(
     path: &str,
     root: &mut TreeNode,
@@ -259,6 +319,10 @@ fn ensure_path_exists(
     current_indices
 }
 
+fn node_at<'a>(root: &'a TreeNode, indices: &[usize]) -> &'a TreeNode {
+    indices.iter().fold(root, |node, &idx| &node.children[idx])
+}
+
 fn get_node_mut_or_root<'a>(root: &'a mut TreeNode, indices: &[usize]) -> &'a mut TreeNode {
     let mut node = root;
     for &idx in indices {
@@ -288,7 +352,7 @@ fn print_node(node: &TreeNode, prefix: &str, is_last: bool, is_root: bool) {
     };
 
     // Add trailing slash for containers
-    let name_suffix = if !node.children.is_empty() || node.format.is_some() {
+    let name_suffix = if node.is_folder || !node.children.is_empty() || node.format.is_some() {
         "/"
     } else {
         ""
