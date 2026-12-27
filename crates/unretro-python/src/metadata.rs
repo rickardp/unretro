@@ -37,6 +37,18 @@ pub struct PyMetadata {
     /// True when `modified` is zone-less wall-clock time rather than UTC.
     #[pyo3(get)]
     pub modified_is_local: bool,
+
+    /// Creation time in seconds since 1970-01-01 00:00:00.
+    #[pyo3(get)]
+    pub created: Option<i64>,
+
+    /// True when `created` is zone-less wall-clock time rather than UTC.
+    #[pyo3(get)]
+    pub created_is_local: bool,
+
+    /// Finder flags, or `None` when none is set or stored.
+    #[pyo3(get)]
+    pub finder_flags: Option<u16>,
 }
 
 #[pymethods]
@@ -49,6 +61,8 @@ impl PyMetadata {
             && self.type_code.is_none()
             && self.creator_code.is_none()
             && self.modified.is_none()
+            && self.created.is_none()
+            && self.finder_flags.is_none()
     }
 
     fn __repr__(&self) -> String {
@@ -102,6 +116,9 @@ impl From<&Metadata> for PyMetadata {
             creator_code: m.creator_code.as_ref().map(format_mac_ostype),
             modified: m.modified.map(|time| time.seconds),
             modified_is_local: m.modified.is_some_and(|time| time.local),
+            created: m.created.map(|time| time.seconds),
+            created_is_local: m.created.is_some_and(|time| time.local),
+            finder_flags: m.finder_flags,
         }
     }
 }

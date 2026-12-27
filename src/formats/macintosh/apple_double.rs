@@ -3,6 +3,7 @@ use crate::error::{Error, Result};
 use crate::format::ContainerFormat;
 use crate::{Container, ContainerInfo, Entry, Metadata};
 
+use super::macbinary::{AppleTimes, ENTRY_FILE_DATES, finder_info_flags};
 use super::resource_fork::is_resource_fork_file;
 
 const APPLE_DOUBLE_MAGIC: u32 = 0x0005_1607;
@@ -74,8 +75,7 @@ pub fn resource_fork_paths(data_path: &str) -> Vec<String> {
 #[derive(Debug)]
 pub struct AppleDoubleFile {
     pub resource_fork: Vec<u8>,
-    pub file_type: Option<[u8; 4]>,
-    pub creator: Option<[u8; 4]>,
+    metadata: Metadata,
 }
 
 impl AppleDoubleFile {
@@ -83,9 +83,25 @@ impl AppleDoubleFile {
         let fields = AppleDoubleFields::scan(data)?;
         Ok(Self {
             resource_fork: fields.resource_fork.to_vec(),
-            file_type: fields.file_type,
-            creator: fields.creator,
+            metadata: fields.metadata(),
         })
+    }
+
+    // The data file's metadata with what the sidecar adds to it, or `None`
+    // when it adds nothing. The sidecar only supplies a modification time
+    // that the container does not have.
+    pub(crate) fn enrich(&self, entry: Option<&Metadata>) -> Option<Metadata> {
+        if self.metadata.is_empty() {
+            return None;
+        }
+        let own = &self.metadata;
+        let mut metadata = entry.cloned().unwrap_or_default();
+        metadata.modified = metadata.modified.or(own.modified);
+        metadata.created = own.created.or(metadata.created);
+        metadata.type_code = own.type_code.or(metadata.type_code);
+        metadata.creator_code = own.creator_code.or(metadata.creator_code);
+        metadata.finder_flags = own.finder_flags.or(metadata.finder_flags);
+        Some(metadata)
     }
 }
 
@@ -95,9 +111,22 @@ struct AppleDoubleFields<'a> {
     resource_fork: &'a [u8],
     file_type: Option<[u8; 4]>,
     creator: Option<[u8; 4]>,
+    finder_flags: u16,
+    times: AppleTimes,
 }
 
 impl<'a> AppleDoubleFields<'a> {
+    fn metadata(&self) -> Metadata {
+        let metadata = Metadata::new()
+            .with_modified(self.times.modified)
+            .with_created(self.times.created)
+            .with_finder_flags(self.finder_flags);
+        match (self.file_type, self.creator) {
+            (Some(file_type), Some(creator)) => metadata.with_type_creator(file_type, creator),
+            _ => metadata,
+        }
+    }
+
     fn scan(data: &'a [u8]) -> Result<Self> {
         if data.len() < 26 {
             return Err(Error::invalid_format("AppleDouble file too short"));
@@ -113,6 +142,8 @@ impl<'a> AppleDoubleFields<'a> {
         let mut resource_fork: &[u8] = &[];
         let mut file_type = None;
         let mut creator = None;
+        let mut finder_flags = 0;
+        let mut times = AppleTimes::default();
 
         for i in 0..num_entries {
             let entry_offset = 26 + i * 12;
@@ -165,7 +196,9 @@ impl<'a> AppleDoubleFields<'a> {
                         data[offset + 6],
                         data[offset + 7],
                     ]);
+                    finder_flags = finder_info_flags(body);
                 }
+                ENTRY_FILE_DATES => times = AppleTimes::read(body),
                 _ => {}
             }
         }
@@ -174,6 +207,8 @@ impl<'a> AppleDoubleFields<'a> {
             resource_fork,
             file_type,
             creator,
+            finder_flags,
+            times,
         })
     }
 }
@@ -185,8 +220,7 @@ impl<'a> AppleDoubleFields<'a> {
 pub struct AppleDoubleContainer {
     prefix: String,
     resource_fork: Vec<u8>,
-    file_type: Option<[u8; 4]>,
-    creator: Option<[u8; 4]>,
+    metadata: Metadata,
 }
 
 impl AppleDoubleContainer {
@@ -202,9 +236,8 @@ impl AppleDoubleContainer {
         }
         Ok(Self {
             prefix,
+            metadata: fields.metadata(),
             resource_fork: fields.resource_fork.to_vec(),
-            file_type: fields.file_type,
-            creator: fields.creator,
         })
     }
 }
@@ -236,14 +269,11 @@ impl Container for AppleDoubleContainer {
 
     fn visit(&self, visitor: &mut dyn FnMut(&Entry<'_>) -> Result<bool>) -> Result<()> {
         let rsrc_path = format!("{}/..namedfork/rsrc", self.prefix);
-        let metadata = match (self.file_type, self.creator) {
-            (Some(ft), Some(cr)) => Some(Metadata::new().with_type_creator(ft, cr)),
-            _ => None,
-        };
         let entry = Entry::new(&rsrc_path, &self.prefix, &self.resource_fork);
-        let entry = match &metadata {
-            Some(m) => entry.with_metadata(m),
-            None => entry,
+        let entry = if self.metadata.is_empty() {
+            entry
+        } else {
+            entry.with_metadata(&self.metadata)
         };
         visitor(&entry)?;
         Ok(())
@@ -421,7 +451,7 @@ mod tests {
             bad[rsrc_entry + 8..rsrc_entry + 12].copy_from_slice(&length.to_be_bytes());
             let ad = AppleDoubleFile::parse(&bad).unwrap();
             assert!(ad.resource_fork.is_empty(), "{offset:#x}+{length:#x}");
-            assert_eq!(ad.file_type, Some(*b"APPL"));
+            assert_eq!(ad.metadata.type_code, Some(*b"APPL"));
             assert!(!is_standalone_apple_double(&bad));
             assert!(AppleDoubleContainer::from_bytes(&bad, "x".to_string()).is_err());
         }
@@ -455,8 +485,8 @@ mod tests {
         data.extend_from_slice(&[0u8; 24]); // Rest of Finder Info
 
         let ad = AppleDoubleFile::parse(&data).unwrap();
-        assert_eq!(ad.file_type, Some(*b"TEXT"));
-        assert_eq!(ad.creator, Some(*b"ttxt"));
+        assert_eq!(ad.metadata.type_code, Some(*b"TEXT"));
+        assert_eq!(ad.metadata.creator_code, Some(*b"ttxt"));
         assert!(ad.resource_fork.is_empty());
     }
 }

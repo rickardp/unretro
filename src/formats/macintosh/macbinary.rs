@@ -100,6 +100,8 @@ pub struct MacBinaryContainer {
     file_type: [u8; 4],
     creator: [u8; 4],
     modified: Option<Timestamp>,
+    created: Option<Timestamp>,
+    finder_flags: u16,
 }
 
 impl MacBinaryContainer {
@@ -126,11 +128,17 @@ impl MacBinaryContainer {
         let rsrc_len =
             u32::from_be_bytes([header[87], header[88], header[89], header[90]]) as usize;
 
-        // Modification date: zone-less seconds since 1904.
+        // Creation and modification dates: zone-less seconds since 1904.
+        let created = Timestamp::from_mac(
+            u32::from_be_bytes([header[91], header[92], header[93], header[94]]),
+            true,
+        );
         let modified = Timestamp::from_mac(
             u32::from_be_bytes([header[95], header[96], header[97], header[98]]),
             true,
         );
+        // The low byte came with MacBinary II and is zero in version I.
+        let finder_flags = u16::from_be_bytes([header[73], header[101]]);
 
         let is_macbinary_iii = &header[102..106] == b"mBIN";
         let secondary_header_len = if is_macbinary_iii {
@@ -165,6 +173,8 @@ impl MacBinaryContainer {
             file_type,
             creator,
             modified,
+            created,
+            finder_flags,
         })
     }
 
@@ -186,7 +196,9 @@ impl Container for MacBinaryContainer {
         let full_path = self.data_path();
         let metadata = Metadata::new()
             .with_type_creator(self.file_type, self.creator)
-            .with_modified(self.modified);
+            .with_modified(self.modified)
+            .with_created(self.created)
+            .with_finder_flags(self.finder_flags);
 
         let entry = Entry::new(&full_path, &self.prefix, &self.data_fork).with_metadata(&metadata);
         visitor(&entry)?;
@@ -219,19 +231,39 @@ const APPLE_SINGLE_MAGIC: u32 = 0x0005_1600;
 const ENTRY_DATA_FORK: u32 = 1;
 const ENTRY_RESOURCE_FORK: u32 = 2;
 const ENTRY_REAL_NAME: u32 = 3;
-// File Dates Info: creation, modification, backup and access times as
-// signed seconds from 2000-01-01 00:00:00 GMT; 0x80000000 means unknown.
-const ENTRY_FILE_DATES: u32 = 8;
+pub(super) const ENTRY_FILE_DATES: u32 = 8;
 const ENTRY_FINDER_INFO: u32 = 9;
 const APPLE_SINGLE_EPOCH: i64 = 946_684_800;
-type AppleSingleParts = (
-    String,
-    Vec<u8>,
-    Vec<u8>,
-    [u8; 4],
-    [u8; 4],
-    Option<Timestamp>,
-);
+
+// File Dates Info: creation, modification, backup and access times as
+// signed seconds from 2000-01-01 00:00:00 GMT; 0x80000000 means unknown.
+#[derive(Clone, Copy, Default)]
+pub(super) struct AppleTimes {
+    pub(super) created: Option<Timestamp>,
+    pub(super) modified: Option<Timestamp>,
+}
+
+impl AppleTimes {
+    pub(super) fn read(body: &[u8]) -> Self {
+        let time = |at: usize| {
+            let bytes: [u8; 4] = body.get(at..at + 4)?.try_into().ok()?;
+            let seconds = i32::from_be_bytes(bytes);
+            (seconds != i32::MIN).then(|| Timestamp::utc(i64::from(seconds) + APPLE_SINGLE_EPOCH))
+        };
+        Self {
+            created: time(0),
+            modified: time(4),
+        }
+    }
+}
+
+// `fdFlags` of a Finder Info entry, behind type and creator.
+pub(super) fn finder_info_flags(body: &[u8]) -> u16 {
+    body.get(8..10)
+        .map_or(0, |flags| u16::from_be_bytes([flags[0], flags[1]]))
+}
+
+type AppleSingleParts = (String, Vec<u8>, Vec<u8>, [u8; 4], [u8; 4], AppleTimes, u16);
 
 #[must_use]
 pub fn is_apple_single_file(data: &[u8]) -> bool {
@@ -254,7 +286,8 @@ fn parse_apple_single(data: &[u8]) -> Result<AppleSingleParts> {
     let mut resource_fork: &[u8] = &[];
     let mut file_type = [0u8; 4];
     let mut creator = [0u8; 4];
-    let mut modified = None;
+    let mut times = AppleTimes::default();
+    let mut finder_flags = 0;
 
     for i in 0..num_entries {
         let entry_offset = 26 + i * 12;
@@ -292,20 +325,12 @@ fn parse_apple_single(data: &[u8]) -> Result<AppleSingleParts> {
             ENTRY_DATA_FORK => data_fork = body,
             ENTRY_RESOURCE_FORK => resource_fork = body,
             ENTRY_REAL_NAME => raw_name = body,
-            ENTRY_FILE_DATES if length >= 8 => {
-                let seconds = i32::from_be_bytes([
-                    data[offset + 4],
-                    data[offset + 5],
-                    data[offset + 6],
-                    data[offset + 7],
-                ]);
-                modified = (seconds != i32::MIN)
-                    .then(|| Timestamp::utc(i64::from(seconds) + APPLE_SINGLE_EPOCH));
-            }
-            // Finder Info: first 4 bytes = type, next 4 = creator
+            ENTRY_FILE_DATES if length >= 8 => times = AppleTimes::read(body),
+            // Finder Info: first 4 bytes = type, next 4 = creator, then flags
             ENTRY_FINDER_INFO if length >= 8 => {
                 file_type = data[offset..offset + 4].try_into().unwrap_or([0; 4]);
                 creator = data[offset + 4..offset + 8].try_into().unwrap_or([0; 4]);
+                finder_flags = finder_info_flags(body);
             }
             _ => {}
         }
@@ -319,7 +344,8 @@ fn parse_apple_single(data: &[u8]) -> Result<AppleSingleParts> {
         resource_fork.to_vec(),
         file_type,
         creator,
-        modified,
+        times,
+        finder_flags,
     ))
 }
 
@@ -341,11 +367,13 @@ pub struct AppleSingleContainer {
     file_type: [u8; 4],
     creator: [u8; 4],
     modified: Option<Timestamp>,
+    created: Option<Timestamp>,
+    finder_flags: u16,
 }
 
 impl AppleSingleContainer {
     pub fn from_bytes(data: &[u8], prefix: String, _depth: u32) -> Result<Self> {
-        let (filename, data_fork, resource_fork, file_type, creator, modified) =
+        let (filename, data_fork, resource_fork, file_type, creator, times, finder_flags) =
             parse_apple_single(data)?;
 
         Ok(Self {
@@ -355,7 +383,9 @@ impl AppleSingleContainer {
             resource_fork,
             file_type,
             creator,
-            modified,
+            modified: times.modified,
+            created: times.created,
+            finder_flags,
         })
     }
 
@@ -377,7 +407,9 @@ impl Container for AppleSingleContainer {
         let full_path = self.data_path();
         let metadata = Metadata::new()
             .with_type_creator(self.file_type, self.creator)
-            .with_modified(self.modified);
+            .with_modified(self.modified)
+            .with_created(self.created)
+            .with_finder_flags(self.finder_flags);
 
         let entry = Entry::new(&full_path, &self.prefix, &self.data_fork).with_metadata(&metadata);
         visitor(&entry)?;
@@ -439,6 +471,59 @@ mod tests {
         let crc = calc_macbinary_crc(&header[..124]);
         header[124..126].copy_from_slice(&crc.to_be_bytes());
         assert!(is_macbinary_file(&header));
+    }
+
+    fn only_metadata(container: &dyn Container) -> Metadata {
+        let mut found = None;
+        container
+            .visit(&mut |entry| {
+                found = found.take().or(entry.metadata.cloned());
+                Ok(true)
+            })
+            .unwrap();
+        found.unwrap()
+    }
+
+    #[test]
+    fn macbinary_gives_dates_and_both_flag_bytes() {
+        let mut file = vec![0u8; 256];
+        file[1] = 1;
+        file[2] = b'a';
+        file[73] = 0x40;
+        file[86] = 1;
+        file[91..95].copy_from_slice(&3_000_000_000u32.to_be_bytes());
+        file[95..99].copy_from_slice(&3_000_000_060u32.to_be_bytes());
+        file[101] = 0x80;
+        let container = MacBinaryContainer::from_bytes(&file, "x".to_string(), 8).unwrap();
+        let found = only_metadata(&container);
+        assert_eq!(found.finder_flags, Some(0x4080));
+        assert_eq!(found.created, Timestamp::from_mac(3_000_000_000, true));
+        assert_eq!(found.modified, Timestamp::from_mac(3_000_000_060, true));
+    }
+
+    #[test]
+    fn apple_single_gives_dates_and_flags() {
+        let mut bytes = APPLE_SINGLE_MAGIC.to_be_bytes().to_vec();
+        bytes.resize(24, 0);
+        bytes.extend(3u16.to_be_bytes());
+        for (id, offset, len) in [
+            (ENTRY_FINDER_INFO, 62u32, 10u32),
+            (ENTRY_FILE_DATES, 72, 8),
+            (ENTRY_DATA_FORK, 80, 1),
+        ] {
+            bytes.extend(id.to_be_bytes());
+            bytes.extend(offset.to_be_bytes());
+            bytes.extend(len.to_be_bytes());
+        }
+        bytes.extend(b"TEXTttxt\x40\x80");
+        bytes.extend((-5i32).to_be_bytes());
+        bytes.extend(i32::MIN.to_be_bytes());
+        bytes.push(b'x');
+        let container = AppleSingleContainer::from_bytes(&bytes, "x".to_string(), 8).unwrap();
+        let found = only_metadata(&container);
+        assert_eq!(found.finder_flags, Some(0x4080));
+        assert_eq!(found.created, Some(Timestamp::utc(APPLE_SINGLE_EPOCH - 5)));
+        assert_eq!(found.modified, None);
     }
 
     #[test]

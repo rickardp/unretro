@@ -208,6 +208,7 @@ pub struct BinHexContainer {
     resource_fork: Vec<u8>,
     file_type: [u8; 4],
     creator: [u8; 4],
+    finder_flags: u16,
     skipped: Option<String>,
 }
 
@@ -233,7 +234,7 @@ impl BinHexContainer {
         let _version = decoder.read("header")?;
         let file_type = decoder.read_array::<4>("header")?;
         let creator = decoder.read_array::<4>("header")?;
-        let _flags = decoder.read_array::<2>("header")?;
+        let finder_flags = u16::from_be_bytes(decoder.read_array("header")?);
         let data_len = u32::from_be_bytes(decoder.read_array("header")?);
         let resource_len = u32::from_be_bytes(decoder.read_array("header")?);
         decoder.verify_crc("header")?;
@@ -258,6 +259,7 @@ impl BinHexContainer {
             resource_fork,
             file_type,
             creator,
+            finder_flags,
             skipped,
         })
     }
@@ -278,7 +280,9 @@ impl Container for BinHexContainer {
 
     fn visit(&self, visitor: &mut dyn FnMut(&Entry<'_>) -> Result<bool>) -> Result<()> {
         let full_path = self.data_path();
-        let metadata = Metadata::new().with_type_creator(self.file_type, self.creator);
+        let metadata = Metadata::new()
+            .with_type_creator(self.file_type, self.creator)
+            .with_finder_flags(self.finder_flags);
 
         let entry = Entry::new(&full_path, &self.prefix, &self.data_fork).with_metadata(&metadata);
         visitor(&entry)?;
@@ -391,7 +395,7 @@ mod tests {
         let mut header = vec![name.len() as u8];
         header.extend_from_slice(name);
         header.push(0);
-        header.extend_from_slice(b"TEXTttxt\0\0");
+        header.extend_from_slice(b"TEXTttxt\x21\0");
         header.extend_from_slice(&data_len.to_be_bytes());
         header.extend_from_slice(&resource_len.to_be_bytes());
         header
@@ -432,6 +436,17 @@ mod tests {
         stream.extend(escape(&crc16(expanded).to_be_bytes()));
         stream.extend_from_slice(&[0, 0]);
         file(&stream)
+    }
+
+    #[test]
+    fn finder_flags_are_metadata() {
+        let container = decode(&plain_file(b"a", b"x", b"")).unwrap();
+        container
+            .visit(&mut |entry| {
+                assert_eq!(entry.metadata.unwrap().finder_flags, Some(0x2100));
+                Ok(true)
+            })
+            .unwrap();
     }
 
     fn assert_rle(encoded: &[u8], expanded: &[u8]) {

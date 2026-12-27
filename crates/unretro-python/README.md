@@ -230,7 +230,8 @@ Invalid combinations raise `ValueError`:
   wall-clock time (ZIP, LHA, ARJ, FAT, HFS, MFS, StuffIt and others) instead of UTC;
   build such a value with `datetime.fromtimestamp(m.modified, timezone.utc)` and read
   it as a naive local time. The "Modification Times" table of the usage guide lists the
-  source per format.
+  source per format. `Metadata.created` and `Metadata.created_is_local` are the same for
+  the creation time, and `Metadata.finder_flags` holds the Mac Finder flags.
 - A partitioned disk inside a `.dmg`, NDIF or DiskCopy 4.2 file is listed by partition
   like a raw one; `detect_format` reports the file as `Hfs`.
 - Classic Mac resources are yielded as `<owner>/..namedfork/rsrc/<TYPE>/<name or #id>`

@@ -127,6 +127,7 @@ Two layers are used:
 - Root metadata (`root_path`, `root_container_path`, `root_format`).
 - Visitation counters.
 - Diagnostic list with machine-readable `TraversalDiagnosticCode`.
+- Empty folders of ZIP and TAR archives (`empty_directories`).
 
 Root vs recoverable behavior:
 

@@ -93,6 +93,7 @@ pub struct ZipContainer {
     prefix: String,
     entries: Vec<ZipEntry>,
     path_index: FastMap<String, usize>,
+    empty_directories: Vec<String>,
     skipped: Option<String>,
 }
 
@@ -693,6 +694,7 @@ impl ZipContainer {
             .ok_or_else(|| malformed("central directory out of bounds"))?;
 
         let mut entries = Vec::new();
+        let mut directories = Vec::new();
         let mut skipped = Skipped::default();
         let mut input_left = data.len();
         // The directory size delimits the headers; the 16-bit count wraps in
@@ -706,6 +708,7 @@ impl ZipContainer {
 
             let name = entry_name(&entry);
             if name.ends_with('/') {
+                directories.push(name);
                 continue;
             }
             // Entries are independent (APPNOTE 4.1.8): one that cannot be
@@ -732,10 +735,16 @@ impl ZipContainer {
         let path_index =
             crate::formats::build_path_index(entries.iter().enumerate().map(|(i, e)| (i, &e.path)));
 
+        let empty_directories = crate::formats::empty_directories(
+            &directories,
+            entries.iter().map(|entry| entry.path.as_str()),
+        );
+
         Ok(Self {
             prefix,
             entries,
             path_index,
+            empty_directories,
             skipped: skipped.into_message(),
         })
     }
@@ -760,6 +769,13 @@ impl Container for ZipContainer {
             visitor(&e)?;
         }
         Ok(())
+    }
+
+    fn empty_directories(&self) -> Vec<String> {
+        self.empty_directories
+            .iter()
+            .map(|path| self.entry_path(path))
+            .collect()
     }
 
     fn skipped_entries(&self) -> Option<String> {
@@ -1555,6 +1571,8 @@ mod tests {
         ]));
         let paths: Vec<String> = listing(&container).into_iter().map(|e| e.0).collect();
         assert_eq!(paths, ["a.zip/dir/file.txt"]);
+        // Only `dir/sub` is not shown by the path of a file.
+        assert_eq!(container.empty_directories(), ["a.zip/dir/sub"]);
     }
 
     #[test]

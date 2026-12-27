@@ -33,8 +33,10 @@ const F_VOLUME: usize = 35;
 const F_FILEPOS: usize = 36;
 const F_FTYPE: usize = 40;
 const F_CREATOR: usize = 44;
-// Modification date: zone-less seconds since 1904.
+// Creation and modification dates: zone-less seconds since 1904.
+const F_CREATDATE: usize = 48;
 const F_MODDATE: usize = 52;
+const F_FNDRFLAGS: usize = 56;
 const F_FILECRC: usize = 58;
 const F_CPTFLAG: usize = 62;
 const F_RSRCLENGTH: usize = 64;
@@ -338,6 +340,8 @@ struct FileHeader {
     comp_data_length: u32,
     file_crc: u32,
     modified: u32,
+    created: u32,
+    finder_flags: u16,
 }
 
 fn parse_header(data: &[u8]) -> Result<CptHeader> {
@@ -404,6 +408,8 @@ fn parse_file_header(data: &[u8]) -> Result<FileHeader> {
             comp_data_length: 0,
             file_crc: 0,
             modified: 0,
+            created: 0,
+            finder_flags: 0,
         });
     }
 
@@ -434,6 +440,8 @@ fn parse_file_header(data: &[u8]) -> Result<FileHeader> {
         comp_data_length,
         file_crc,
         modified: get4(&data[F_MODDATE..F_MODDATE + 4]),
+        created: get4(&data[F_CREATDATE..F_CREATDATE + 4]),
+        finder_flags: get2(&data[F_FNDRFLAGS..F_FNDRFLAGS + 2]),
     })
 }
 
@@ -449,7 +457,9 @@ fn compression_method_name(flag: u16, is_rsrc: bool) -> &'static str {
 fn build_metadata(hdr: &FileHeader) -> Option<Metadata> {
     let mut meta = Metadata::new()
         .with_type_creator(hdr.file_type, hdr.creator)
-        .with_modified(crate::Timestamp::from_mac(hdr.modified, true));
+        .with_modified(crate::Timestamp::from_mac(hdr.modified, true))
+        .with_created(crate::Timestamp::from_mac(hdr.created, true))
+        .with_finder_flags(hdr.finder_flags);
 
     let rsrc_method = compression_method_name(hdr.cpt_flag, true);
     let data_method = compression_method_name(hdr.cpt_flag, false);

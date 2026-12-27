@@ -98,6 +98,21 @@ class Metadata:
         """True when `modified` is zone-less wall-clock time, not UTC."""
         ...
 
+    @property
+    def created(self) -> Optional[int]:
+        """Creation time in seconds since 1970-01-01 00:00:00."""
+        ...
+
+    @property
+    def created_is_local(self) -> bool:
+        """True when `created` is zone-less wall-clock time, not UTC."""
+        ...
+
+    @property
+    def finder_flags(self) -> Optional[int]:
+        """Mac Finder flags, or None when none is set or stored."""
+        ...
+
     def is_empty(self) -> bool:
         """Check if any metadata is present."""
         ...

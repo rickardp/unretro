@@ -117,6 +117,7 @@ pub struct TarContainer {
     prefix: String,
     entries: Vec<TarEntry>,
     path_index: FastMap<String, usize>,
+    empty_directories: Vec<String>,
     skipped: Option<String>,
 }
 
@@ -532,7 +533,10 @@ struct Reader<'a> {
     // Bytes of entry paths still allowed. Every name comes from archive
     // bytes of its own except a global pax path, which each member reuses.
     name_budget: usize,
+    // The same for directories, which are left out without a note.
+    directory_budget: usize,
     entries: Vec<TarEntry>,
+    directories: Vec<String>,
     skipped: Skipped,
 }
 
@@ -551,7 +555,9 @@ impl<'a> Reader<'a> {
                 .saturating_mul(SPARSE_EXPANSION)
                 .clamp(SPARSE_FLOOR, crate::MAX_DECOMPRESSED_SIZE),
             name_budget: data.len(),
+            directory_budget: data.len(),
             entries: Vec::new(),
+            directories: Vec::new(),
             skipped: Skipped::default(),
         }
     }
@@ -676,14 +682,21 @@ impl<'a> Reader<'a> {
         // Listed as files: '0', NUL and '7' (regular and contiguous files),
         // GNU 'S' (sparse) and, as POSIX asks for types a reader does not
         // know, every value not named here. Skipped: '1' and '2' (links),
-        // '3' and '4' (devices), '5' (directory), '6' (FIFO), GNU 'D'
+        // '3' and '4' (devices), '5' (directory, kept by name), '6' (FIFO), GNU 'D'
         // (directory dump), 'M' (part of a file continued from another
         // volume), 'N' (obsolete rename list), 'V' (volume label) and the
         // Solaris/AIX 'A' (ACL). Old archives mark a directory by a trailing
         // slash instead of a type.
-        if matches!(typeflag, b'1'..=b'6' | b'D' | b'M' | b'N' | b'V' | b'A')
-            || raw_path.last() == Some(&b'/')
-        {
+        let directory = matches!(typeflag, b'5' | b'D') || raw_path.last() == Some(&b'/');
+        if matches!(typeflag, b'1'..=b'4' | b'6' | b'M' | b'N' | b'V' | b'A') {
+            return Ok(Flow::Continue);
+        }
+        if directory {
+            if let Some(left) = self.directory_budget.checked_sub(raw_path.len()) {
+                self.directory_budget = left;
+                self.directories
+                    .push(String::from_utf8_lossy(raw_path).into_owned());
+            }
             return Ok(Flow::Continue);
         }
 
@@ -772,6 +785,7 @@ impl TarContainer {
         }
         let Reader {
             mut entries,
+            directories,
             skipped,
             ..
         } = reader;
@@ -782,10 +796,16 @@ impl TarContainer {
         let path_index =
             crate::formats::build_path_index(entries.iter().enumerate().map(|(i, e)| (i, &e.path)));
 
+        let empty_directories = crate::formats::empty_directories(
+            &directories,
+            entries.iter().map(|entry| entry.path.as_str()),
+        );
+
         Ok(Self {
             prefix,
             entries,
             path_index,
+            empty_directories,
             skipped: skipped.into_message(),
         })
     }
@@ -860,6 +880,13 @@ impl Container for TarContainer {
             visitor(&e)?;
         }
         Ok(())
+    }
+
+    fn empty_directories(&self) -> Vec<String> {
+        self.empty_directories
+            .iter()
+            .map(|path| self.entry_path(path))
+            .collect()
     }
 
     fn skipped_entries(&self) -> Option<String> {

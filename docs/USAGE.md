@@ -191,6 +191,21 @@ partition tables and disc images (MBR, GPT, APM, NeXT labels, CUE/BIN, NRG), El 
 boot images and the game formats. Rock Ridge and Joliet do not change the ISO 9660
 value. A date the container stores as zero or with fields out of range is not set.
 
+### Creation Times, Finder Flags and Empty Folders
+
+`Metadata::created` is an `Option<Timestamp>` like `modified`. It is set for FAT, HFS, MFS,
+HFS Plus and HFSX, StuffIt, CompactPro, MacBinary, AppleSingle and files with an
+AppleDouble sidecar that holds dates. It has the same `local` flag as `modified` in the
+table above; a sidecar's dates are UTC. A sidecar's modification time is used only when the
+archive has none.
+
+`Metadata::finder_flags` is the 16-bit Finder flags word (`macintosh` feature), as stored:
+HFS, MFS, HFS Plus, StuffIt, CompactPro, BinHex, MacBinary, AppleSingle and AppleDouble.
+Flags without any bit set are `None`. MacBinary I stores only the high byte.
+
+`VisitReport::empty_directories` lists the folders of ZIP and TAR archives that hold no
+listed file and no other folder. They are not visited as entries.
+
 ## Classic Mac Resource Forks
 
 Every resource is yielded as `<owner>/..namedfork/rsrc/<TYPE>/<name>` (or `<TYPE>/#<id>`

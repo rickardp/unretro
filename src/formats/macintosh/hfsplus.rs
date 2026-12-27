@@ -378,6 +378,9 @@ struct FileRecord {
     creator: [u8; 4],
     // contentModDate: seconds since 1904, GMT (TN1150, "HFS Plus Dates").
     modified: u32,
+    // createDate, which TN1150 keeps in local time only for the volume.
+    created: u32,
+    finder_flags: u16,
     file_mode: u16,
     // `iNodeNum` for hard link files.
     special: u32,
@@ -432,6 +435,8 @@ fn parse_catalog(tree: &BTree<'_>) -> Catalog {
                     file_type: four_cc(data, 48),
                     creator: four_cc(data, 52),
                     modified: be32(data, 16),
+                    created: be32(data, 12),
+                    finder_flags: be16(data, 56),
                     file_mode: be16(data, 42),
                     special: be32(data, 44),
                     data_fork: Fork::read(&data[88..88 + FORK_DATA_SIZE]),
@@ -461,6 +466,8 @@ pub(super) struct File {
     pub(super) file_type: [u8; 4],
     pub(super) creator: [u8; 4],
     pub(super) modified: u32,
+    pub(super) created: u32,
+    pub(super) finder_flags: u16,
     pub(super) content: Content,
 }
 
@@ -774,6 +781,8 @@ pub(super) fn read_volume(volume: &[u8], backed: Vec<Range<usize>>) -> Result<Vo
                     file_type: target.file_type,
                     creator: target.creator,
                     modified: target.modified,
+                    created: target.created,
+                    finder_flags: target.finder_flags,
                     content: Content::Inode(index),
                 });
             }
@@ -788,6 +797,8 @@ pub(super) fn read_volume(volume: &[u8], backed: Vec<Range<usize>>) -> Result<Vo
             file_type: file.file_type,
             creator: file.creator,
             modified: file.modified,
+            created: file.created,
+            finder_flags: file.finder_flags,
             content: Content::Own(forks),
         });
     }

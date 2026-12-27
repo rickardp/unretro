@@ -445,7 +445,8 @@ impl<'a> FatVolume<'a> {
             let file_size =
                 u32::from_le_bytes([entry[28], entry[29], entry[30], entry[31]]) as usize;
 
-            if first_cluster < 2 || (!is_directory && file_size == 0) {
+            // An empty file has no cluster.
+            if first_cluster < 2 && (is_directory || file_size > 0) {
                 continue;
             }
             if is_directory
@@ -492,7 +493,7 @@ impl<'a> FatVolume<'a> {
                     }
                     data.extend_from_slice(chunk);
                 }
-                if !data.is_empty() {
+                if !data.is_empty() || file_size == 0 {
                     walk.entries.push(FatFileEntry {
                         path: full_path,
                         data,
@@ -500,6 +501,12 @@ impl<'a> FatVolume<'a> {
                         modified: Timestamp::from_dos(
                             u16::from_le_bytes([entry[24], entry[25]]),
                             u16::from_le_bytes([entry[22], entry[23]]),
+                        ),
+                        // Creation time at 14 and date at 16; zero before
+                        // MS-DOS 7.
+                        created: Timestamp::from_dos(
+                            u16::from_le_bytes([entry[16], entry[17]]),
+                            u16::from_le_bytes([entry[14], entry[15]]),
                         ),
                     });
                 }
@@ -516,6 +523,7 @@ struct FatFileEntry {
     path: String,
     data: Vec<u8>,
     modified: Option<Timestamp>,
+    created: Option<Timestamp>,
 }
 
 fn parse_short_name(entry: &[u8]) -> String {
@@ -650,12 +658,14 @@ impl Container for FatContainer {
     fn visit(&self, visitor: &mut dyn FnMut(&Entry<'_>) -> Result<bool>) -> Result<()> {
         for entry in &self.entries {
             let path = format!("{}/{}", self.prefix, sanitize_archive_path(&entry.path));
-            let metadata = Metadata::new().with_modified(entry.modified);
+            let metadata = Metadata::new()
+                .with_modified(entry.modified)
+                .with_created(entry.created);
             let e = Entry::new(&path, &self.prefix, &entry.data);
-            let e = if entry.modified.is_some() {
-                e.with_metadata(&metadata)
-            } else {
+            let e = if metadata.is_empty() {
                 e
+            } else {
+                e.with_metadata(&metadata)
             };
 
             if !visitor(&e)? {
@@ -1025,6 +1035,40 @@ mod tests {
 
         assert_eq!(visited.len(), 1);
         assert!(visited[0].contains("file.dat"));
+    }
+
+    #[test]
+    fn empty_files_and_creation_times_are_listed() {
+        let mut image = create_fat12_image(&[("empty.txt", b""), ("full.txt", b"x")]);
+        // DOS writes cluster zero for an empty file.
+        let root = 512 * 5;
+        image[root + 26..root + 28].fill(0);
+        // 1996-07-04 12:30:42.
+        let date = (16u16 << 9) | (7 << 5) | 4;
+        let time = (12u16 << 11) | (30 << 5) | 21;
+        image[root + 14..root + 16].copy_from_slice(&time.to_le_bytes());
+        image[root + 16..root + 18].copy_from_slice(&date.to_le_bytes());
+
+        let container = FatContainer::from_bytes(&image, "d".to_string(), 32).unwrap();
+        let mut seen = Vec::new();
+        container
+            .visit(&mut |e| {
+                let created = e.metadata.and_then(|m| m.created);
+                seen.push((e.path.to_string(), e.data.len(), created));
+                Ok(true)
+            })
+            .unwrap();
+        assert_eq!(
+            seen,
+            [
+                (
+                    "d/empty.txt".to_string(),
+                    0,
+                    Timestamp::from_dos(date, time)
+                ),
+                ("d/full.txt".to_string(), 1, None),
+            ]
+        );
     }
 
     #[test]

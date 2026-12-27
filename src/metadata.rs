@@ -128,6 +128,7 @@ impl Timestamp {
 /// All fields are optional since not all containers provide all metadata.
 /// Use the `Display` implementation for a compact human-readable format.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Metadata {
     /// Compression method name (e.g., "deflate", "lzah", "rle").
     pub compression_method: Option<String>,
@@ -142,6 +143,10 @@ pub struct Metadata {
     /// Not part of the `Display` output.
     pub modified: Option<Timestamp>,
 
+    /// When the entry was created, if the container says. Not part of the
+    /// `Display` output.
+    pub created: Option<Timestamp>,
+
     /// Mac file type code (e.g., "TEXT", "APPL").
     #[cfg(feature = "macintosh")]
     pub type_code: Option<[u8; 4]>,
@@ -149,6 +154,12 @@ pub struct Metadata {
     /// Mac creator code (e.g., "MOSS", "ttxt").
     #[cfg(feature = "macintosh")]
     pub creator_code: Option<[u8; 4]>,
+
+    /// Finder flags (`fdFlags` of the Finder information), as the container
+    /// stores them; zero is stored as `None`. Not part of the `Display`
+    /// output.
+    #[cfg(feature = "macintosh")]
+    pub finder_flags: Option<u16>,
 }
 
 impl Metadata {
@@ -160,10 +171,13 @@ impl Metadata {
             compression_level: None,
             mode: None,
             modified: None,
+            created: None,
             #[cfg(feature = "macintosh")]
             type_code: None,
             #[cfg(feature = "macintosh")]
             creator_code: None,
+            #[cfg(feature = "macintosh")]
+            finder_flags: None,
         }
     }
 
@@ -174,13 +188,17 @@ impl Metadata {
             || self.compression_level.is_some()
             || self.mode.is_some()
             || self.modified.is_some()
+            || self.created.is_some()
         {
             return false;
         }
 
         #[cfg(feature = "macintosh")]
         {
-            if self.creator_code.is_some() || self.type_code.is_some() {
+            if self.creator_code.is_some()
+                || self.type_code.is_some()
+                || self.finder_flags.is_some()
+            {
                 return false;
             }
         }
@@ -212,6 +230,21 @@ impl Metadata {
     #[must_use]
     pub const fn with_modified(mut self, modified: Option<Timestamp>) -> Self {
         self.modified = modified;
+        self
+    }
+
+    /// Set the creation time; `None` leaves it unset.
+    #[must_use]
+    pub const fn with_created(mut self, created: Option<Timestamp>) -> Self {
+        self.created = created;
+        self
+    }
+
+    /// Set the Finder flags. Zero, meaning no flag set, is not stored.
+    #[cfg(feature = "macintosh")]
+    #[must_use]
+    pub const fn with_finder_flags(mut self, flags: u16) -> Self {
+        self.finder_flags = if flags == 0 { None } else { Some(flags) };
         self
     }
 
@@ -325,6 +358,23 @@ mod tests {
         assert!(!meta.is_empty());
         assert_eq!(format!("{meta}"), "");
         assert!(Metadata::new().with_modified(None).is_empty());
+    }
+
+    #[test]
+    fn creation_time_is_metadata_but_not_displayed() {
+        let meta = Metadata::new().with_created(Some(Timestamp::local(0)));
+        assert!(!meta.is_empty());
+        assert_eq!(format!("{meta}"), "");
+    }
+
+    #[cfg(feature = "macintosh")]
+    #[test]
+    fn finder_flags_are_metadata_but_not_displayed() {
+        let meta = Metadata::new().with_finder_flags(0x4000);
+        assert_eq!(meta.finder_flags, Some(0x4000));
+        assert!(!meta.is_empty());
+        assert_eq!(format!("{meta}"), "");
+        assert!(Metadata::new().with_finder_flags(0).is_empty());
     }
 
     #[test]

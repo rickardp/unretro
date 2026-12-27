@@ -403,6 +403,12 @@ pub(crate) trait Container: Send + Sync {
         None
     }
 
+    /// Paths of folders in which no entry and no other folder lies, for
+    /// formats that store folders by themselves.
+    fn empty_directories(&self) -> crate::compat::Vec<String> {
+        crate::compat::Vec::new()
+    }
+
     #[cfg(feature = "dos")]
     fn consumed_siblings(&self) -> &[compat::String] {
         &[]

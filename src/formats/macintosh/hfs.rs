@@ -549,8 +549,10 @@ struct HfsFileEntry {
     file_id: u32,
     file_type: [u8; 4],
     creator: [u8; 4],
-    // filMdDat: zone-less seconds since 1904.
+    // filMdDat and filCrDat: zone-less seconds since 1904.
     modified: u32,
+    created: u32,
+    finder_flags: u16,
     data_fork_size: u32,
     data_fork_extents: [ExtentDescriptor; 3],
     resource_fork_size: u32,
@@ -631,8 +633,10 @@ struct MfsFileEntry {
     name: String,
     file_type: [u8; 4],
     creator: [u8; 4],
-    // flMdDat: zone-less seconds since 1904.
+    // flMdDat and flCrDat: zone-less seconds since 1904.
     modified: u32,
+    created: u32,
+    finder_flags: u16,
     data_fork: Vec<u8>,
     resource_fork: Vec<u8>,
 }
@@ -2174,6 +2178,13 @@ impl<'a> HfsVolume<'a> {
                         record_data[50],
                         record_data[51],
                     ]),
+                    created: u32::from_be_bytes([
+                        record_data[44],
+                        record_data[45],
+                        record_data[46],
+                        record_data[47],
+                    ]),
+                    finder_flags: u16::from_be_bytes([record_data[12], record_data[13]]),
                     data_fork_size,
                     data_fork_extents,
                     resource_fork_size,
@@ -2533,6 +2544,16 @@ impl MfsVolume {
                         dir_data[offset + 48],
                         dir_data[offset + 49],
                     ]),
+                    created: u32::from_be_bytes([
+                        dir_data[offset + 42],
+                        dir_data[offset + 43],
+                        dir_data[offset + 44],
+                        dir_data[offset + 45],
+                    ]),
+                    finder_flags: u16::from_be_bytes([
+                        dir_data[offset + 10],
+                        dir_data[offset + 11],
+                    ]),
                     data_fork,
                     resource_fork,
                 }),
@@ -2691,6 +2712,8 @@ struct HfsEntry {
     file_type: [u8; 4],
     creator: [u8; 4],
     modified: Option<Timestamp>,
+    created: Option<Timestamp>,
+    finder_flags: u16,
     // HFS+ hard link: the forks are those of `HfsContainer::link_targets`.
     link_target: Option<usize>,
 }
@@ -2751,6 +2774,8 @@ impl HfsContainer {
                 file_type: file.file_type,
                 creator: file.creator,
                 modified: Timestamp::from_mac(file.modified, true),
+                created: Timestamp::from_mac(file.created, true),
+                finder_flags: file.finder_flags,
                 link_target: None,
             })
             .collect();
@@ -2828,6 +2853,8 @@ impl HfsContainer {
                         file_type: file.file_type,
                         creator: file.creator,
                         modified: Timestamp::from_mac(file.modified, false),
+                        created: Timestamp::from_mac(file.created, false),
+                        finder_flags: file.finder_flags,
                         link_target,
                     }
                 })
@@ -2870,6 +2897,8 @@ impl HfsContainer {
                 file_type: file.file_type,
                 creator: file.creator,
                 modified: Timestamp::from_mac(file.modified, true),
+                created: Timestamp::from_mac(file.created, true),
+                finder_flags: file.finder_flags,
                 link_target: None,
             });
         }
@@ -2897,7 +2926,9 @@ impl Container for HfsContainer {
         for entry in &self.entries {
             let metadata = Metadata::new()
                 .with_type_creator(entry.file_type, entry.creator)
-                .with_modified(entry.modified);
+                .with_modified(entry.modified)
+                .with_created(entry.created)
+                .with_finder_flags(entry.finder_flags);
             let (data, resource_fork) =
                 match entry.link_target.and_then(|i| self.link_targets.get(i)) {
                     Some(target) => (&target.data, &target.resource),

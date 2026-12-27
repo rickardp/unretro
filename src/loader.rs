@@ -220,6 +220,7 @@ impl core::fmt::Display for TraversalDiagnostic {
 
 /// Report emitted by [`Loader::visit_with_report`].
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct VisitReport {
     /// Root source path/name that traversal started from.
     pub root_path: String,
@@ -235,6 +236,9 @@ pub struct VisitReport {
     pub visited_containers: usize,
     /// Recoverable and hard diagnostics emitted during traversal.
     pub diagnostics: Vec<TraversalDiagnostic>,
+    /// Folders of ZIP and TAR archives that hold no file and no other folder,
+    /// so that no entry's path shows them. A path filter applies here too.
+    pub empty_directories: Vec<String>,
 }
 
 impl VisitReport {
@@ -1034,6 +1038,10 @@ impl Container for MultipartContainer {
     fn skipped_entries(&self) -> Option<String> {
         self.inner.skipped_entries()
     }
+
+    fn empty_directories(&self) -> Vec<String> {
+        self.inner.empty_directories()
+    }
     fn consumed_siblings(&self) -> &[String] {
         &self.consumed
     }
@@ -1251,16 +1259,7 @@ where
                     Some(data) if apple_double::is_apple_double_file(data) => {
                         match apple_double::AppleDoubleFile::parse(data) {
                             Ok(ad) => {
-                                let metadata = match (ad.file_type, ad.creator) {
-                                    (Some(ft), Some(cr)) => Some(
-                                        entry
-                                            .metadata
-                                            .cloned()
-                                            .unwrap_or_default()
-                                            .with_type_creator(ft, cr),
-                                    ),
-                                    _ => None,
-                                };
+                                let metadata = ad.enrich(entry.metadata);
                                 // An empty placeholder fork is no fork.
                                 let rsrc = if ResourceFork::has_resources(&ad.resource_fork) {
                                     Some(ad.resource_fork)
@@ -1639,6 +1638,13 @@ where
 
     if let Some(err) = visitor_error {
         return Err(err);
+    }
+
+    for path in container.empty_directories() {
+        if !matches!(path_filter, PathFilter::Prefix(filter) if !path_matches_prefix(&path, filter))
+        {
+            report.empty_directories.push(path);
+        }
     }
 
     if let Err(err) = visit_result {
