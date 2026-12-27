@@ -3028,30 +3028,26 @@ fn extract_relative_path<'a>(full_path: &'a str, prefix: &str) -> Option<Cow<'a,
 
 /// Check if an entry path matches a prefix filter.
 ///
-/// Matches whole path segments only:
-/// - Entry path equals filter exactly
-/// - Entry path starts with filter + "/" (filter is directory prefix)
-/// - Filter starts with entry path + "/" (entry is ancestor of target)
+/// Matches whole path segments only, and ignores segments that are empty or
+/// `.`, which archives store in names such as `./file`:
+/// - Entry path equals filter
+/// - Entry path lies below filter (filter is directory prefix)
+/// - Filter lies below entry path (entry is ancestor of target)
 fn path_matches_prefix(entry_path: &str, filter: &str) -> bool {
-    entry_path == filter
-        || (entry_path.starts_with(filter)
-            && entry_path.as_bytes().get(filter.len()) == Some(&b'/'))
-        || (filter.starts_with(entry_path)
-            && filter.as_bytes().get(entry_path.len()) == Some(&b'/'))
+    path_segments(entry_path)
+        .zip(path_segments(filter))
+        .all(|(a, b)| a == b)
 }
 
-// Whether `prefix/name` is `filter` or lies below it; decided without
-// building the path, which may be long.
+fn path_segments(path: &str) -> impl Iterator<Item = &str> {
+    path.split('/')
+        .filter(|segment| !matches!(*segment, "" | "."))
+}
+
+// Whether `prefix/name` is `filter` or lies below it.
 fn is_at_or_below(prefix: &str, name: &str, filter: &str) -> bool {
-    let within = |path: &str, top: &str| {
-        path.strip_prefix(top)
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-    };
-    within(prefix, filter)
-        || filter
-            .strip_prefix(prefix)
-            .and_then(|rest| rest.strip_prefix('/'))
-            .is_some_and(|rest| within(name, rest))
+    let mut path = path_segments(prefix).chain(path_segments(name));
+    path_segments(filter).all(|segment| path.next() == Some(segment))
 }
 
 #[cfg(test)]
@@ -3537,6 +3533,20 @@ mod tests {
     }
 
     #[test]
+    fn test_path_matches_prefix_ignores_current_directory_segments() {
+        for (path, filter, expected) in [
+            ("a.tar/./docs/f", "a.tar/docs/f", true),
+            ("a.tar/./docs/f", "a.tar/docs", true),
+            ("a.tar/docs//f", "a.tar/docs/f", true),
+            ("./a.tar/f", "a.tar", true),
+            ("a.tar/./docs", "a.tar/doc", false),
+            ("a.tar/.docs", "a.tar/docs", false),
+        ] {
+            assert_eq!(path_matches_prefix(path, filter), expected, "{path}");
+        }
+    }
+
+    #[test]
     fn test_path_matches_prefix_directory() {
         // Filter is a directory prefix of entry
         assert!(path_matches_prefix(
@@ -3614,6 +3624,8 @@ mod tests {
             ("a.zip", "xy", "a.zip/x", false),
             ("a.zip", "x", "a.zi", false),
             ("a.zip", "x", "a.zip.zip/x", false),
+            ("a.tar", "./x", "a.tar/x", true),
+            ("a.tar", "y//x", "a.tar/y", true),
         ] {
             assert_eq!(is_at_or_below(prefix, name, filter), expected, "{filter}");
         }
