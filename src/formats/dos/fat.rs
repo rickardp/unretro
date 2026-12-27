@@ -502,12 +502,7 @@ impl<'a> FatVolume<'a> {
                             u16::from_le_bytes([entry[24], entry[25]]),
                             u16::from_le_bytes([entry[22], entry[23]]),
                         ),
-                        // Creation time at 14 and date at 16; zero before
-                        // MS-DOS 7.
-                        created: Timestamp::from_dos(
-                            u16::from_le_bytes([entry[16], entry[17]]),
-                            u16::from_le_bytes([entry[14], entry[15]]),
-                        ),
+                        created: creation_time(entry),
                     });
                 }
             }
@@ -524,6 +519,18 @@ struct FatFileEntry {
     data: Vec<u8>,
     modified: Option<Timestamp>,
     created: Option<Timestamp>,
+}
+
+// Creation time at 14 and date at 16, zero before MS-DOS 7. Byte 13 adds 0 to
+// 199 units of 10 ms to the two-second resolution of the time.
+fn creation_time(entry: &[u8]) -> Option<Timestamp> {
+    let time = u16::from_le_bytes([entry[14], entry[15]]);
+    let mut created = Timestamp::from_dos(u16::from_le_bytes([entry[16], entry[17]]), time)?;
+    // `from_dos` clamps the two-second fields 30 and 31 to 59 seconds.
+    if (100..200).contains(&entry[13]) && time & 0x1F < 30 {
+        created.seconds += 1;
+    }
+    Some(created)
 }
 
 fn parse_short_name(entry: &[u8]) -> String {
@@ -1069,6 +1076,40 @@ mod tests {
                 ("d/full.txt".to_string(), 1, None),
             ]
         );
+    }
+
+    #[test]
+    fn creation_times_count_the_odd_second() {
+        let created = |date: u16, time: u16, centiseconds: u8| {
+            let mut image = create_fat12_image(&[("a.txt", b"x")]);
+            let root = 512 * 5;
+            image[root + 13] = centiseconds;
+            image[root + 14..root + 16].copy_from_slice(&time.to_le_bytes());
+            image[root + 16..root + 18].copy_from_slice(&date.to_le_bytes());
+            let container = FatContainer::from_bytes(&image, "d".to_string(), 32).unwrap();
+            container.entries[0].created
+        };
+        let date = 0x5021;
+        let midnight = 1_577_836_800;
+        for (time, centiseconds, seconds) in [
+            (0, 0, 0),
+            (0, 99, 0),
+            (0, 100, 1),
+            (0, 199, 1),
+            (0, 200, 0),
+            (0, 255, 0),
+            (29, 99, 58),
+            (29, 100, 59),
+            (30, 100, 59),
+            (31, 199, 59),
+        ] {
+            assert_eq!(
+                created(date, time, centiseconds),
+                Some(Timestamp::local(midnight + seconds)),
+                "{time} {centiseconds}"
+            );
+        }
+        assert_eq!(created(0, 0, 100), None);
     }
 
     #[test]
