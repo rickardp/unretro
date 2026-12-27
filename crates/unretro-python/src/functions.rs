@@ -1,4 +1,5 @@
-use std::collections::HashMap;
+use std::cmp::Ordering;
+use std::collections::{HashMap, HashSet};
 use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -7,7 +8,9 @@ use crossbeam_channel::{Receiver, bounded};
 use pyo3::exceptions::{PyFileNotFoundError, PyOSError, PyRuntimeError};
 use pyo3::prelude::*;
 use pyo3::types::PyList;
-use unretro::{EntryType, Loader, TraversalDiagnosticCode, VisitAction, VisitReport};
+use unretro::{
+    EntryType, Loader, TraversalDiagnosticCode, VisitAction, VisitReport, parse_virtual_path,
+};
 
 use crate::entry::PyEntry;
 use crate::iterator::SharedEntryData;
@@ -139,6 +142,20 @@ pub struct PyWalkResult {
     filenames: Vec<String>,
 }
 
+impl PyWalkResult {
+    fn empty(dirpath: String) -> Self {
+        Self {
+            dirpath,
+            dirnames: Vec::new(),
+            filenames: Vec::new(),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.dirnames.is_empty() && self.filenames.is_empty()
+    }
+}
+
 #[pymethods]
 impl PyWalkResult {
     #[getter]
@@ -255,13 +272,21 @@ fn run_walk(
 ) {
     let mut containers: HashMap<String, (Vec<String>, Vec<String>)> = HashMap::new();
     let mut container_stack: Vec<String> = Vec::new();
-    let mut topdown_buffer: Vec<PyWalkResult> = Vec::new();
+    // Bottom-up. Empty folders are known only after the visit, so a container
+    // also gets an empty result where it is met, for when it has no entries.
+    let mut walked: Vec<PyWalkResult> = Vec::new();
+    let start = parse_virtual_path(path);
+    let start = start
+        .internal_path
+        .map(|internal| format!("{}/{internal}", start.archive_path));
+    let mut start_is_entry = false;
 
     let loader = Loader::from_virtual_path(path).with_max_depth(max_depth);
 
     let report = match loader.visit_with_report(EntryType::All, |entry| {
         let cp = entry.container_path.to_string();
         let name = entry.name().to_string();
+        start_is_entry |= start.as_deref() == Some(entry.path);
 
         // Detect container completion when container_path changes
         if container_stack.last().is_none_or(|top| *top != cp) {
@@ -273,16 +298,11 @@ fn run_walk(
                 }
                 let completed = container_stack.pop().unwrap();
                 if let Some((dirnames, filenames)) = containers.remove(&completed) {
-                    let walk_result = PyWalkResult {
+                    walked.push(PyWalkResult {
                         dirpath: completed,
                         dirnames,
                         filenames,
-                    };
-                    if topdown {
-                        topdown_buffer.push(walk_result);
-                    } else if sender.send(Ok(WalkEvent::Item(walk_result))).is_err() {
-                        return Ok(VisitAction::Handled);
-                    }
+                    });
                 }
             }
 
@@ -298,6 +318,7 @@ fn run_walk(
             .or_insert_with(|| (Vec::new(), Vec::new()));
         if entry.container_format.is_some() {
             entry_map.0.push(name); // dirnames
+            walked.push(PyWalkResult::empty(entry.path.to_string()));
         } else {
             entry_map.1.push(name); // filenames
         }
@@ -312,6 +333,13 @@ fn run_walk(
     };
 
     if let Some(root_failure) = reportable_root_failure(&report) {
+        if !topdown {
+            for walk_result in walked.into_iter().filter(|result| !result.is_empty()) {
+                if sender.send(Ok(WalkEvent::Item(walk_result))).is_err() {
+                    return;
+                }
+            }
+        }
         let _ = sender.send(Err(format!(
             "{} ({})",
             root_failure.message, root_failure.path
@@ -322,30 +350,133 @@ fn run_walk(
     // Flush remaining containers from the stack (deepest first)
     while let Some(completed) = container_stack.pop() {
         if let Some((dirnames, filenames)) = containers.remove(&completed) {
-            let walk_result = PyWalkResult {
+            walked.push(PyWalkResult {
                 dirpath: completed,
                 dirnames,
                 filenames,
-            };
-            if topdown {
-                topdown_buffer.push(walk_result);
-            } else if sender.send(Ok(WalkEvent::Item(walk_result))).is_err() {
-                return;
-            }
+            });
         }
     }
+    if let Some(root) = &report.root_container_path {
+        walked.push(PyWalkResult::empty(root.clone()));
+    }
 
-    // For topdown, reverse the buffer (bottom-up → top-down) and send
-    if topdown {
-        for walk_result in topdown_buffer.into_iter().rev() {
-            if sender.send(Ok(WalkEvent::Item(walk_result))).is_err() {
-                return;
-            }
+    let start_folder = start.filter(|start| {
+        !start_is_entry && report.empty_directories.iter().any(|path| path == start)
+    });
+    let results = match start_folder {
+        Some(folder) => vec![PyWalkResult::empty(folder)],
+        None => with_empty_folders(walked, &report.empty_directories, topdown),
+    };
+    for walk_result in results {
+        if sender.send(Ok(WalkEvent::Item(walk_result))).is_err() {
+            return;
         }
     }
 
     if let Some(message) = report_warning_message("walk", path, &report) {
         let _ = sender.send(Ok(WalkEvent::Warning(message)));
+    }
+}
+
+/// Adds `folders` to their innermost containers in the bottom-up `walked`,
+/// drops the containers that hold nothing, and puts all in the final order.
+fn with_empty_folders(
+    mut walked: Vec<PyWalkResult>,
+    folders: &[String],
+    topdown: bool,
+) -> Vec<PyWalkResult> {
+    let mut folders_of: Vec<Vec<&str>> = vec![Vec::new(); walked.len()];
+    for (folder, owner) in folders.iter().zip(innermost_containers(&walked, folders)) {
+        if let Some(owner) = owner {
+            folders_of[owner].push(folder);
+        }
+    }
+
+    for (container, folders) in walked.iter_mut().zip(&folders_of) {
+        if !folders.is_empty() {
+            append_folder_names(&mut container.dirnames, folders.iter().copied());
+        }
+    }
+
+    let groups = walked
+        .into_iter()
+        .zip(folders_of)
+        .filter(|(container, _)| !container.is_empty());
+    let mut results = Vec::new();
+    let folder_result = |folder: &str| PyWalkResult::empty(folder.to_string());
+    if topdown {
+        for (container, folders) in groups.rev() {
+            results.push(container);
+            results.extend(folders.into_iter().map(folder_result));
+        }
+    } else {
+        for (container, folders) in groups {
+            results.extend(folders.into_iter().map(folder_result));
+            results.push(container);
+        }
+    }
+    results
+}
+
+/// Index in `containers` of the innermost one around each folder. `None` also
+/// marks a repeated folder path.
+fn innermost_containers(containers: &[PyWalkResult], folders: &[String]) -> Vec<Option<usize>> {
+    let path = |index: usize| containers[index].dirpath.as_str();
+    let mut by_path: Vec<usize> = (0..containers.len()).collect();
+    // Of results for the same path, one with entries comes first and is kept.
+    by_path.sort_by(|&a, &b| {
+        tree_order(path(a), path(b))
+            .then_with(|| containers[a].is_empty().cmp(&containers[b].is_empty()))
+    });
+    by_path.dedup_by(|a, b| path(*a) == path(*b));
+
+    let mut folder_order: Vec<usize> = (0..folders.len()).collect();
+    folder_order.sort_by(|&a, &b| tree_order(&folders[a], &folders[b]));
+    folder_order.dedup_by(|a, b| folders[*a] == folders[*b]);
+
+    let mut owners = vec![None; folders.len()];
+    let mut pending = by_path.into_iter().peekable();
+    let mut around: Vec<usize> = Vec::new();
+    for index in folder_order {
+        let folder = folders[index].as_str();
+        while let Some(container) =
+            pending.next_if(|&container| tree_order(path(container), folder).is_lt())
+        {
+            around.truncate(enclosing(&around, path, path(container)));
+            around.push(container);
+        }
+        around.truncate(enclosing(&around, path, folder));
+        owners[index] = around.last().copied();
+    }
+    owners
+}
+
+/// How many of the nested containers `around` still enclose `path`.
+fn enclosing<'a>(around: &[usize], path_of: impl Fn(usize) -> &'a str, path: &str) -> usize {
+    around
+        .iter()
+        .rposition(|&container| {
+            path.strip_prefix(path_of(container))
+                .is_some_and(|rest| rest.starts_with('/'))
+        })
+        .map_or(0, |last| last + 1)
+}
+
+/// Orders paths so that everything below a path directly follows it.
+fn tree_order(a: &str, b: &str) -> Ordering {
+    let key = |byte: u8| if byte == b'/' { 0 } else { u16::from(byte) + 1 };
+    a.bytes().map(key).cmp(b.bytes().map(key))
+}
+
+/// Appends the last component of each folder path, unless already listed.
+fn append_folder_names<'a>(names: &mut Vec<String>, folders: impl Iterator<Item = &'a str>) {
+    let mut seen: HashSet<String> = names.iter().cloned().collect();
+    for folder in folders {
+        let name = folder.rsplit('/').next().unwrap_or(folder);
+        if seen.insert(name.to_string()) {
+            names.push(name.to_string());
+        }
     }
 }
 
@@ -369,6 +500,14 @@ pub fn listdir(py: Python<'_>, path: &str) -> PyResult<Py<PyList>> {
                 }
                 Ok(VisitAction::Continue)
             })?;
+
+            // At this depth all empty folders are in the root container.
+            if report.root_container_path.as_deref() == Some(target_container.as_str()) {
+                append_folder_names(
+                    &mut entries,
+                    report.empty_directories.iter().map(String::as_str),
+                );
+            }
 
             Ok((entries, report))
         })

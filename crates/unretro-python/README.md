@@ -99,6 +99,16 @@ for dirpath, dirnames, filenames in unretro.walk("archive.zip"):
 print(unretro.listdir("archive.zip"))
 ```
 
+`walk` yields one tuple per container, with the files of all its folders in `filenames`.
+Folders of ZIP and TAR archives in which nothing is stored are also shown:
+
+- `walk` lists their names in the container's `dirnames` and yields `(path, [], [])` for
+  each, after the container, or before it with `topdown=False`.
+- `listdir` appends their names to the list.
+- A name that is already listed is not repeated.
+
+`Loader` iteration yields files only, so it does not show these folders.
+
 ## Loader Construction Rules
 
 `Loader(...)` accepts exactly one source:

@@ -472,7 +472,16 @@ def walk(
     Walk through an archive tree, similar to os.walk().
 
     Generates tuples of (dirpath, dirnames, filenames) for each container
-    in the archive tree.
+    in the archive tree. Files are listed under their container, not under
+    the folders inside it.
+
+    A folder of a ZIP or TAR archive in which nothing is stored is listed in
+    the dirnames of its container and gets its own (path, [], []) tuple, after
+    the container's tuple if topdown is True and before it otherwise. A name
+    that dirnames already holds is not repeated. Walking such a folder's own
+    path yields only its tuple.
+
+    Results are yielded once the whole archive has been read.
 
     Args:
         path: Path to the archive or directory to walk.
@@ -494,17 +503,20 @@ def listdir(path: str) -> List[str]:
     List entries in an archive at a specific path level.
 
     Similar to os.listdir(), returns a list of entry names at the given
-    path level without recursing into nested containers.
+    path level without recursing into nested containers. Folders of ZIP and
+    TAR archives in which nothing is stored are listed after the entries,
+    unless the list already holds their name. Listing such a folder itself
+    returns an empty list.
 
     Args:
         path: Path to the archive or container to list.
 
     Returns:
-        List of entry names (files and containers) at that level.
+        List of names (files, containers and empty folders) at that level.
 
     Example:
         >>> unretro.listdir("archive.zip")
-        ['folder', 'readme.txt', 'data.bin']
+        ['readme.txt', 'data.bin', 'empty_folder']
     """
     ...
 
