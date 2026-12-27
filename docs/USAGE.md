@@ -1429,8 +1429,8 @@ fmt = unretro.detect_format("archive.zip")
 Behavior notes:
 
 - `open(path)` returns the first matching leaf entry from traversal scope.
-- `walk` yields one tuple per container, with the files of all its folders in `filenames`. A ZIP or TAR folder in which nothing is stored is listed in the container's `dirnames` and gets its own `(path, [], [])` tuple, after the container, or before it with `topdown=False`. `listdir` appends the names of such folders. A name that is already listed is not repeated. Walking such a folder's own path yields only its tuple, and listing it returns `[]`. `Loader` iteration yields files only.
-- `walk` yields its results once the whole archive has been read, in both orders.
+- `walk` follows `os.walk`: one `(dirpath, dirnames, filenames)` tuple per folder, containers included, with joinable paths, and `dirnames` can be changed in place to steer a top-down walk. The [Python README](../crates/unretro-python/README.md#open-walk-and-listdir) lists the differences. The whole archive is read when the first result is asked for.
+- `listdir` lists the files of all folders of a container by name, then the names of the empty ZIP and TAR folders in it. `Loader` iteration yields files only.
 - `Loader` iteration, `walk` and `listdir` emit Python warnings for recoverable traversal diagnostics, including damaged or unsupported files that were skipped. `Loader` and `walk` warn on the thread that exhausts the iterator. `listdir` warns before returning. Python warning filters can promote the warning to an exception. Stopping iteration early does not produce a completion warning.
 - `Loader` iteration, `walk` and `listdir` raise `RuntimeError` for root-level failures (root missing, unreadable, unsupported, or corrupt).
 - `open` raises `FileNotFoundError` when the root path or entry does not exist, `OSError` when the root exists but cannot be read, and `RuntimeError` when the root is unsupported or corrupt.

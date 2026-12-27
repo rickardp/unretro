@@ -562,7 +562,7 @@ class TestListdir:
 
 
 # =============================================================================
-# Tests: Empty Folders in walk() and listdir()
+# Tests: Empty Folders
 # =============================================================================
 
 def _zip_tree(members):
@@ -591,7 +591,7 @@ def _tar_tree(members):
 
 @pytest.mark.parametrize("ext, build", [("zip", _zip_tree), ("tar", _tar_tree)])
 class TestEmptyFolders:
-    """Empty ZIP and TAR folders in walk() and listdir()."""
+    """Empty ZIP and TAR folders in listdir(), Loader and open()."""
 
     @staticmethod
     def _write(tmp_path, ext, data):
@@ -599,121 +599,17 @@ class TestEmptyFolders:
         path.write_bytes(data)
         return str(path)
 
-    @staticmethod
-    def _walk(path, root=None, **kwargs):
-        """Walk results with paths relative to `root`."""
-        root = root or path
-        results = []
-        for dirpath, dirnames, filenames in unretro.walk(path, **kwargs):
-            assert dirpath.startswith(root)
-            results.append((dirpath[len(root):], dirnames, filenames))
-        return results
-
-    def test_files_and_folders(self, tmp_path, ext, build):
+    def test_listdir(self, tmp_path, ext, build):
         path = self._write(tmp_path, ext, build([
             ("top.txt", b"top"),
-            ("full/", b""),
             ("full/f.txt", b"f"),
             ("full/sub/", b""),
             ("hollow/", b""),
+            ("other/sub/", b""),
         ]))
-        root = ("", ["sub", "hollow"], ["f.txt", "top.txt"])
-        folders = [("/full/sub", [], []), ("/hollow", [], [])]
-        assert self._walk(path) == [root, *folders]
-        assert self._walk(path, topdown=False) == [*folders, root]
         assert unretro.listdir(path) == ["f.txt", "top.txt", "sub", "hollow"]
-
-    def test_only_empty_folders(self, tmp_path, ext, build):
-        path = self._write(tmp_path, ext, build([("a/", b""), ("b/", b""), ("b/c/", b"")]))
-        root = ("", ["a", "c"], [])
-        folders = [("/a", [], []), ("/b/c", [], [])]
-        assert self._walk(path) == [root, *folders]
-        assert self._walk(path, topdown=False) == [*folders, root]
-        assert unretro.listdir(path) == ["a", "c"]
-
-    def test_nested_archives(self, tmp_path, ext, build):
-        path = self._write(tmp_path, ext, build([
-            ("d/only.zip", _zip_tree([("x/", b"")])),
-            ("mixed.tar", _tar_tree([("m.txt", b"m"), ("y/", b"")])),
-            # Sorts between `mixed.tar` and the paths below it.
-            ("mixed.tar-old/", b""),
-            ("last.txt", b"last"),
-        ]))
-        root = ("", ["only.zip", "mixed.tar", "mixed.tar-old"], ["last.txt"])
-        only = ("/d/only.zip", ["x"], [])
-        mixed = ("/mixed.tar", ["y"], ["m.txt"])
-        old = ("/mixed.tar-old", [], [])
-        x = ("/d/only.zip/x", [], [])
-        y = ("/mixed.tar/y", [], [])
-        assert self._walk(path) == [root, old, mixed, y, only, x]
-        assert self._walk(path, topdown=False) == [x, only, y, mixed, old, root]
-        assert self._walk(path, max_depth=1) == [root, old]
-        assert unretro.listdir(path) == ["only.zip", "last.txt", "mixed.tar", "mixed.tar-old"]
-
-    def test_folders_at_every_level(self, tmp_path, ext, build):
-        inner = _zip_tree([("i/", b"")])
-        middle = _tar_tree([("inner.zip", inner), ("m/", b"")])
-        path = self._write(tmp_path, ext, build([("middle.tar", middle), ("o/", b"")]))
-        expected = [
-            ("", ["middle.tar", "o"], []),
-            ("/o", [], []),
-            ("/middle.tar", ["inner.zip", "m"], []),
-            ("/middle.tar/m", [], []),
-            ("/middle.tar/inner.zip", ["i"], []),
-            ("/middle.tar/inner.zip/i", [], []),
-        ]
-        assert self._walk(path) == expected
-        assert sorted(self._walk(path, topdown=False)) == sorted(expected)
-
-    def test_archive_in_a_real_directory(self, tmp_path, ext, build):
-        self._write(tmp_path, ext, build([("hollow/", b"")]))
-        name = f"a.{ext}"
-        assert self._walk(str(tmp_path)) == [
-            ("", [name], []),
-            (f"/{name}", ["hollow"], []),
-            (f"/{name}/hollow", [], []),
-        ]
-        assert unretro.listdir(str(tmp_path)) == [name]
-
-    @pytest.mark.parametrize("topdown", [True, False])
-    def test_start_on_an_empty_folder(self, tmp_path, ext, build, topdown):
-        nested = _zip_tree([("deep/", b""), ("n.txt", b"n")])
-        path = self._write(tmp_path, ext, build([
-            ("f.txt", b"f"), ("hollow/", b""), ("nested.zip", nested),
-        ]))
-        for start in ("/hollow", "/nested.zip/deep"):
-            assert self._walk(path + start, path, topdown=topdown) == [(start, [], [])]
-            assert unretro.listdir(path + start) == []
-        assert self._walk(path + "/hollow/", path, topdown=topdown) == [("/hollow", [], [])]
-
-    def test_start_above_an_empty_folder(self, tmp_path, ext, build):
-        nested = _zip_tree([("x/", b"")])
-        path = self._write(tmp_path, ext, build([
-            ("d/e/", b""), ("d/f.txt", b"f"), ("other/", b""), ("nested.zip", nested),
-        ]))
-        assert self._walk(f"{path}/d", path) == [("", ["e"], ["f.txt"]), ("/d/e", [], [])]
-        assert self._walk(f"{path}/nested.zip", path) == [
-            ("", ["nested.zip"], []),
-            ("/nested.zip", ["x"], []),
-            ("/nested.zip/x", [], []),
-        ]
-
-    def test_missing_path_yields_nothing(self, tmp_path, ext, build):
-        path = self._write(tmp_path, ext, build([("f.txt", b"f"), ("hollow/", b"")]))
-        for missing in ("/nope", "/hollow/nope", "/hollow2"):
-            assert self._walk(path + missing, path) == []
-            assert unretro.listdir(path + missing) == []
-
-    def test_no_duplicates(self, tmp_path, ext, build):
-        path = self._write(tmp_path, ext, build([
-            ("a/same/", b""), ("b/same/", b""), ("c/same", b"file"),
-        ]))
-        assert self._walk(path) == [
-            ("", ["same"], ["same"]),
-            ("/a/same", [], []),
-            ("/b/same", [], []),
-        ]
-        assert unretro.listdir(path) == ["same"]
+        assert unretro.listdir(path + "/hollow") == []
+        assert unretro.listdir(path + "/nope") == []
 
     def test_loader_and_open_see_files_only(self, tmp_path, ext, build):
         path = self._write(tmp_path, ext, build([("hollow/", b""), ("f.txt", b"f")]))
@@ -721,21 +617,185 @@ class TestEmptyFolders:
         with pytest.raises(FileNotFoundError):
             unretro.open(f"{path}/hollow")
 
+
+# =============================================================================
+# Tests: walk() Follows os.walk()
+# =============================================================================
+
+@pytest.mark.parametrize("ext, build", [("zip", _zip_tree), ("tar", _tar_tree)])
+class TestWalkLikeOsWalk:
+    """walk() on an archive against os.walk() on the same tree on disk."""
+
+    MEMBERS = [
+        ("top.txt", b"top"),
+        ("docs/readme", b"r"),
+        ("docs/deep/er/a", b"a"),
+        ("docs/same", b"1"),
+        ("other/same", b"2"),
+        ("hollow/", b""),
+        ("p/q/", b""),
+        ("p-old/x", b"x"),
+    ]
+    INNER = [("in/x.txt", b"x"), ("void/", b""), ("y", b"y")]
+
+    @staticmethod
+    def _extract(root, members):
+        root.mkdir()
+        for name, data in members:
+            path = root / name
+            if name.endswith("/"):
+                path.mkdir(parents=True, exist_ok=True)
+            else:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+
+    def _trees(self, tmp_path, ext, build):
+        """The same tree as an archive and as folders, a nested archive included."""
+        archive = tmp_path / f"a.{ext}"
+        members = self.MEMBERS + [("docs/in.zip", _zip_tree(self.INNER))]
+        archive.write_bytes(build(members))
+        folder = tmp_path / "real"
+        self._extract(folder, self.MEMBERS)
+        self._extract(folder / "docs" / "in.zip", self.INNER)
+        return str(archive), str(folder)
+
+    @staticmethod
+    def _normal(results, top):
+        """Results by path; the order of siblings is arbitrary in os.walk()."""
+        return {
+            dirpath[len(top):].replace(os.sep, "/"): (sorted(dirs), sorted(files))
+            for dirpath, dirs, files in results
+        }
+
+    @pytest.mark.parametrize("topdown", [True, False])
+    @pytest.mark.parametrize("start", [
+        "", "/", "/docs", "/docs/", "/docs/deep", "/docs/in.zip", "/docs/in.zip/void",
+        "/hollow", "/p", "/top.txt", "/nope", "/hollow/nope",
+    ])
+    def test_same_tuples(self, tmp_path, ext, build, start, topdown):
+        archive, folder = self._trees(tmp_path, ext, build)
+        got = list(unretro.walk(archive + start, topdown=topdown))
+        expected = list(os.walk(folder + start, topdown=topdown))
+        assert len(got) == len(expected)
+        assert self._normal(got, archive) == self._normal(expected, folder)
+        for result in got:
+            assert type(result).__mro__[1] is tuple
+            assert result == (result.dirpath, result.dirnames, result.filenames)
+
+        # Each folder comes after its parent, or before it bottom-up.
+        order = [r.dirpath.rstrip("/") for r in got]
+        if not topdown:
+            order.reverse()
+        for index, dirpath in enumerate(order[1:], 1):
+            assert dirpath.rsplit("/", 1)[0] in order[:index]
+        if got:
+            assert (got[0] if topdown else got[-1]).dirpath == archive + start
+
+    def test_joined_paths_open(self, tmp_path, ext, build):
+        archive, _ = self._trees(tmp_path, ext, build)
+        seen = {}
+        for dirpath, _, filenames in unretro.walk(archive):
+            for name in filenames:
+                with unretro.open(os.path.join(dirpath, name)) as entry:
+                    seen[entry.path] = entry.read()
+        assert seen == {e.path: e.read() for e in unretro.Loader(path=archive)}
+
+    def test_current_directory_names(self, tmp_path, ext, build):
+        """`tar cf a.tar .` stores names such as `./docs/readme`."""
+        path = tmp_path / f"a.{ext}"
+        path.write_bytes(build([
+            ("./", b""), ("./top", b"t"), ("./docs/", b""), ("./docs/readme", b"r"),
+            ("docs//more", b"m"), ("./hollow/", b""),
+        ]))
+        results = list(unretro.walk(str(path)))
+        assert self._normal(results, str(path)) == {
+            "": (["docs", "hollow"], ["top"]),
+            "/docs": ([], ["more", "readme"]),
+            "/hollow": ([], []),
+        }
+        for dirpath, _, filenames in results:
+            for name in filenames:
+                assert unretro.open(f"{dirpath}/{name}").read() == name[:1].encode()
+
+    @pytest.mark.parametrize("walk", [unretro.walk, os.walk])
+    def test_dirnames_steer_a_top_down_walk(self, tmp_path, ext, build, walk):
+        top = self._trees(tmp_path, ext, build)[walk is os.walk]
+
+        def visited(change, **kwargs):
+            paths = []
+            for dirpath, dirnames, _ in walk(top, **kwargs):
+                paths.append(dirpath[len(top):].replace(os.sep, "/"))
+                change(dirnames)
+            return paths
+
+        everything = visited(lambda names: None)
+        without_docs = [p for p in everything if not p.startswith("/docs")]
+
+        def prune(names):
+            names[:] = [name for name in names if name != "docs"]
+
+        assert visited(prune) == without_docs
+        assert visited(lambda names: names.clear()) == [""]
+        assert visited(lambda names: names.append("nope")) == everything
+        assert visited(lambda names: names.sort(reverse=True))[1:3] == ["/p-old", "/p"]
+        assert sorted(visited(lambda names: names.clear(), topdown=False)) == sorted(everything)
+
+    def test_empty_archives_and_depth(self, tmp_path, ext, build):
+        path = tmp_path / f"a.{ext}"
+        path.write_bytes(build([("e.zip", _zip_tree([])), ("n.zip", _zip_tree(self.INNER))]))
+        root = (str(path), ["e.zip", "n.zip"], [])
+        results = list(unretro.walk(str(path)))
+        assert results[:2] == [root, (f"{path}/e.zip", [], [])]
+        # Like a folder that cannot be read: named, but without a tuple.
+        assert list(unretro.walk(str(path), max_depth=1)) == [root]
+
+    def test_real_directory(self, tmp_path, ext, build):
+        archive, folder = self._trees(tmp_path, ext, build)
+        walked = self._normal(unretro.walk(str(tmp_path)), str(tmp_path))
+        assert walked[""] == ([f"a.{ext}", "real"], [])
+        assert walked[f"/a.{ext}"][0] == ["docs", "hollow", "other", "p", "p-old"]
+        assert walked["/real/docs/deep"] == (["er"], [])
+
+    def test_name_that_is_both_file_and_folder(self, tmp_path, ext, build):
+        path = tmp_path / f"a.{ext}"
+        path.write_bytes(build([("a", b"1"), ("a/b", b"2")]))
+        assert list(unretro.walk(str(path))) == [
+            (str(path), ["a"], ["a"]), (f"{path}/a", [], ["b"]),
+        ]
+
     def test_many_folders_in_many_archives(self, tmp_path, ext, build):
         inner = _zip_tree([(f"e{i}/", b"") for i in range(20)])
         members = [(f"n{i}.zip", inner) for i in range(200)]
         members += [(f"top{i}/", b"") for i in range(5000)]
-        path = self._write(tmp_path, ext, build(members))
-        down = self._walk(path)
-        up = self._walk(path, topdown=False)
-        assert len(down) == len({r[0] for r in down}) == 1 + 5000 + 200 * 21
+        path = tmp_path / f"a.{ext}"
+        path.write_bytes(build(members))
+        down = list(unretro.walk(str(path)))
+        up = list(unretro.walk(str(path), topdown=False))
+        assert len(down) == 1 + 5000 + 200 * 21
         assert sorted(down) == sorted(up)
-        # Each folder follows its container, or precedes it bottom-up.
-        for results in (down, up[::-1]):
-            seen = set()
-            for dirpath, _, _ in results:
-                assert dirpath == "" or dirpath.rsplit("/", 1)[0] in seen
-                seen.add(dirpath)
+
+    def test_starts_when_iterated(self, tmp_path, ext, build):
+        path = tmp_path / f"a.{ext}"
+        iterator = unretro.walk(str(path))
+        path.write_bytes(build([("f", b"f")]))
+        assert next(iterator) == (str(path), [], ["f"])
+        assert next(iterator, None) is None
+        assert next(iterator, None) is None
+
+
+def test_walk_lists_a_file_with_a_fork_once(tmp_path):
+    sidecar = _apple_double([(b"TEXT", 1, b"Main", b"x")])
+    path = tmp_path / "a.zip"
+    path.write_bytes(_zip_tree([
+        ("d/app", b"data"), ("__MACOSX/d/._app", sidecar),
+    ]))
+    assert list(unretro.walk(str(path))) == [
+        (str(path), ["d"], []), (f"{path}/d", [], ["app"]),
+    ]
+    # The fork is found by walking the file itself.
+    assert [r.dirpath[len(f"{path}/d/app"):] for r in unretro.walk(f"{path}/d/app")] == [
+        "", "/..namedfork", "/..namedfork/rsrc", "/..namedfork/rsrc/TEXT",
+    ]
 
 
 # =============================================================================
@@ -986,7 +1046,9 @@ class TestAppleDoubleAndResourceForks:
             pytest.skip("filesystem without native resource forks")
 
         walked = {r.dirpath[len(str(app)):]: r.filenames for r in unretro.walk(str(app))}
-        assert walked == {"": ["rsrc"], "/..namedfork/rsrc": ["Main", "#2"]}
+        types = {path: files for path, files in walked.items() if files}
+        assert sorted(name for files in types.values() for name in files) == ["#2", "Main"]
+        assert all(path.startswith("/..namedfork/rsrc/") for path in types)
         assert unretro.listdir(str(app)) == ["rsrc"]
 
     def test_standalone_apple_double(self, tmp_path):

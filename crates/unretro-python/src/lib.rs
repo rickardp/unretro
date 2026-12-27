@@ -11,15 +11,16 @@ mod functions;
 mod iterator;
 mod loader;
 mod metadata;
+mod walk;
 
 use pyo3::prelude::*;
 
 use entry::PyEntry;
 use format::PyContainerFormat;
-use functions::{PyWalkIterator, PyWalkResult};
 use iterator::PyArchiveIterator;
 use loader::PyLoader;
 use metadata::PyMetadata;
+use walk::PyWalkIterator;
 
 /// Detect the container format of a file.
 ///
@@ -49,13 +50,13 @@ fn _unretro(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyEntry>()?;
     m.add_class::<PyMetadata>()?;
     m.add_class::<PyContainerFormat>()?;
-    m.add_class::<PyWalkResult>()?;
+    m.add("WalkResult", walk::walk_result_type(m.py())?)?;
     m.add_class::<PyWalkIterator>()?;
 
     // Functions
     m.add_function(wrap_pyfunction!(detect_format, m)?)?;
     m.add_function(wrap_pyfunction!(functions::open, m)?)?;
-    m.add_function(wrap_pyfunction!(functions::walk, m)?)?;
+    m.add_function(wrap_pyfunction!(walk::walk, m)?)?;
     m.add_function(wrap_pyfunction!(functions::listdir, m)?)?;
 
     // Metadata

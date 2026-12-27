@@ -1,6 +1,6 @@
 """Type stubs for unretro."""
 
-from typing import Iterator, Optional, List, Tuple, Union
+from typing import NamedTuple, Iterator, Optional, List, Tuple, Union
 from types import TracebackType
 
 class ContainerFormat:
@@ -406,30 +406,19 @@ def detect_format(path: str) -> Optional[ContainerFormat]:
     """
     ...
 
-class WalkResult:
+class WalkResult(NamedTuple):
     """
-    A walk result tuple: (dirpath, dirnames, filenames).
-
-    Can be unpacked like a tuple or accessed via properties.
+    A walk result: the tuple (dirpath, dirnames, filenames), as os.walk() yields.
     """
 
-    @property
-    def dirpath(self) -> str:
-        """The directory/container path being walked."""
-        ...
+    dirpath: str
+    """The path of the folder or container."""
 
-    @property
-    def dirnames(self) -> List[str]:
-        """List of subdirectory/container names."""
-        ...
+    dirnames: List[str]
+    """Names of its folders and nested containers."""
 
-    @property
-    def filenames(self) -> List[str]:
-        """List of file names."""
-        ...
-
-    def __len__(self) -> int: ...
-    def __getitem__(self, idx: int) -> Union[str, List[str]]: ...
+    filenames: List[str]
+    """Names of its files."""
 
 class WalkIterator:
     """Iterator for walk() results."""
@@ -469,19 +458,24 @@ def walk(
     topdown: bool = True,
 ) -> WalkIterator:
     """
-    Walk through an archive tree, similar to os.walk().
+    Walk through an archive tree like os.walk().
 
-    Generates tuples of (dirpath, dirnames, filenames) for each container
-    in the archive tree. Files are listed under their container, not under
-    the folders inside it.
+    Yields (dirpath, dirnames, filenames) for every folder. Archives, disk
+    images and other containers are folders too. `dirpath + "/" + name` is the
+    full path of a name, which open() and walk() accept.
 
-    A folder of a ZIP or TAR archive in which nothing is stored is listed in
-    the dirnames of its container and gets its own (path, [], []) tuple, after
-    the container's tuple if topdown is True and before it otherwise. A name
-    that dirnames already holds is not repeated. Walking such a folder's own
-    path yields only its tuple.
+    When topdown is True, dirnames may be modified in place: walk() only
+    descends into the names left in it, in that order.
 
-    Results are yielded once the whole archive has been read.
+    A path inside the archive that does not exist, or is a file, yields
+    nothing. Unlike os.walk(), a root that is missing or cannot be read raises
+    RuntimeError. A nested container that is not opened, because it is damaged
+    or below max_depth, is named in dirnames but gets no tuple.
+
+    A file with a resource fork is listed as a file only. Walk the path of the
+    file itself to see its resources.
+
+    The whole archive is read when the first result is asked for.
 
     Args:
         path: Path to the archive or directory to walk.

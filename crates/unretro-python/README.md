@@ -99,15 +99,24 @@ for dirpath, dirnames, filenames in unretro.walk("archive.zip"):
 print(unretro.listdir("archive.zip"))
 ```
 
-`walk` yields one tuple per container, with the files of all its folders in `filenames`.
-Folders of ZIP and TAR archives in which nothing is stored are also shown:
+`walk` follows `os.walk`: it yields a `(dirpath, dirnames, filenames)` tuple for every
+folder, and `os.path.join(dirpath, name)` is a path that `open` and `walk` accept.
+Containers such as nested archives and disk images are folders. With `topdown=True`,
+changing `dirnames` in place selects and orders the folders to descend into.
 
-- `walk` lists their names in the container's `dirnames` and yields `(path, [], [])` for
-  each, after the container, or before it with `topdown=False`.
-- `listdir` appends their names to the list.
-- A name that is already listed is not repeated.
+It differs from `os.walk` in these points:
 
-`Loader` iteration yields files only, so it does not show these folders.
+- A root that is missing or cannot be read raises `RuntimeError`.
+- Empty folders are known only for ZIP and TAR archives. Other formats and directories on
+  disk show the folders that hold something.
+- A nested container that is not opened (damaged, or below `max_depth`) is in `dirnames`
+  but gets no tuple.
+- A file with a resource fork is in `filenames` only; walk the file's own path to see its
+  resources.
+- The whole archive is read when the first result is asked for.
+
+`listdir` lists the files of all folders of the container by name, then the names of empty
+folders. `Loader` iteration yields files only.
 
 ## Loader Construction Rules
 
