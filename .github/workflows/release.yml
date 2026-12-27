@@ -30,9 +30,65 @@ jobs:
             exit 1
           fi
 
+  # `cargo release` pushes the commit and the tag together, so CI for the
+  # commit usually still runs when this workflow starts.
+  wait-for-ci:
+    name: Wait for CI on the tagged commit
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 80
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Wait for the CI and Sample Data Tests runs
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TIMEOUT_SECONDS: "4500"
+          POLL_SECONDS: "30"
+        run: |
+          deadline=$((SECONDS + TIMEOUT_SECONDS))
+          while true; do
+            waiting=""
+            for workflow in ci.yml sample-data.yml; do
+              # A run reports the state of its latest attempt.
+              if ! run=$(gh api --method GET \
+                "repos/${GITHUB_REPOSITORY}/actions/workflows/${workflow}/runs" \
+                -f head_sha="$GITHUB_SHA" -f branch=main -f event=push \
+                --jq '.workflow_runs | sort_by(.run_number) | last // empty
+                  | "\(.status) \(.conclusion // "none") \(.html_url)"'); then
+                echo "::warning::Could not query ${workflow}; trying again"
+                waiting="${waiting} ${workflow} (query failed)"
+                continue
+              fi
+              if [ -z "$run" ]; then
+                waiting="${waiting} ${workflow} (no run yet)"
+                continue
+              fi
+              read -r status conclusion url <<< "$run"
+              if [ "$status" != "completed" ]; then
+                waiting="${waiting} ${workflow} (${status})"
+              elif [ "$conclusion" != "success" ]; then
+                echo "::error::${workflow} ended with '${conclusion}' for ${GITHUB_SHA}: ${url} - nothing was published. Rerun it until it passes, then rerun the failed jobs of this release."
+                exit 1
+              fi
+            done
+            if [ -z "$waiting" ]; then
+              echo "CI and sample data tests passed for ${GITHUB_SHA}"
+              exit 0
+            fi
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "::error::Timed out waiting for main push runs of ${GITHUB_SHA}:${waiting}. Nothing was published. Once they pass, rerun the failed jobs of this release."
+              exit 1
+            fi
+            echo "Waiting for:${waiting}"
+            sleep "$POLL_SECONDS"
+          done
+
   create-release:
     name: Create draft release
-    needs: verify
+    needs: wait-for-ci
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -97,7 +153,7 @@ jobs:
 
   build-wheels:
     name: Build wheels (${{ matrix.target }})
-    needs: verify
+    needs: wait-for-ci
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -133,7 +189,7 @@ jobs:
 
   build-sdist:
     name: Build sdist
-    needs: verify
+    needs: wait-for-ci
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
