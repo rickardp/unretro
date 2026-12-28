@@ -703,15 +703,21 @@ fn tar_modes_do_not_contradict_an_access_control_list() {
         ("SCHILY.acl.access", b"".as_slice()),
         ("SCHILY.acl.default", ACL.as_bytes()),
     ] {
-        let out = set(&tar_of(&[(key, value)], 0o644, 5), "a.tar", &mode(0o600));
+        let source = tar_of(&[(key, value)], 0o644, 5);
+        let out = set(&source, "a.tar", &mode(0o600));
         assert_eq!(
             listing(&out, "a.tar")["f"].1.mode.as_deref(),
             Some("-rw-------")
         );
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a.tar");
-        std::fs::write(&path, out).unwrap();
-        if let Some(text) = run("tar", &["-tvf"], &path) {
+        let listed = |bytes: &[u8]| {
+            std::fs::write(&path, bytes).unwrap();
+            run("tar", &["-tvf"], &path)
+        };
+        // The tar of Windows shows no permissions beside such a record.
+        if listed(&source).is_some_and(|text| text.starts_with("-rw-r--r--")) {
+            let text = listed(&out).unwrap();
             assert!(text.starts_with("-rw-------"), "{text}");
         }
     }
