@@ -3,6 +3,7 @@ use crate::{
     EditErrorKind, Error, Result,
     edit::{
         ArchiveEditor, EditLimits, MemberData, MemberName, Payload,
+        attributes::{FileAttributes, unsupported},
         budget::{Budget, limit_error},
         container::ArchiveNode,
         error::ArchivePath,
@@ -35,8 +36,28 @@ impl ArchiveEditor for Members {
             lossless: true,
         }))
     }
+    #[cfg(feature = "macintosh")]
+    fn exact_names(&self) -> bool {
+        true
+    }
     fn validate_add(&self, name: &str) -> Result<()> {
         flat_name(name)
+    }
+    fn check_attributes(
+        &self,
+        _: &[u8],
+        _: Option<usize>,
+        attributes: &FileAttributes,
+    ) -> Result<FileAttributes> {
+        if attributes.modified.is_some()
+            || attributes.mode.is_some()
+            || attributes.dos_attributes.is_some()
+        {
+            return Err(unsupported(
+                "set times and permissions of a directory's files through the filesystem",
+            ));
+        }
+        Ok(attributes.clone())
     }
     fn can_delete(&self, _: usize) -> Result<()> {
         Ok(())

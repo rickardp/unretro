@@ -163,7 +163,7 @@ date and time of day but not as an instant. With `local` false the value is Unix
 | Format | Source | `local` |
 |:--|:--|:--|
 | tar | header `mtime`, or the pax `mtime` record (fraction dropped) | no |
-| ZIP | Info-ZIP extended timestamp if present, else the MS-DOS date and time | no / yes |
+| ZIP | Unix time field (`0x5455`), else NTFS (`0x000A`), else old Info-ZIP (`0x5855`), each from the central or else the local header; else the MS-DOS date and time | no / yes |
 | gzip | `MTIME` of the first member; zero is "not set" | no |
 | LHA / LZH | Unix or Windows time of an extended header, else the MS-DOS field | no / yes |
 | ARJ | MS-DOS date and time; Unix time for archives written on Unix or NeXT hosts | yes / no |
@@ -190,6 +190,19 @@ native resource fork entries, partitions and tracks of
 partition tables and disc images (MBR, GPT, APM, NeXT labels, CUE/BIN, NRG), El Torito
 boot images and the game formats. Rock Ridge and Joliet do not change the ISO 9660
 value. A date the container stores as zero or with fields out of range is not set.
+
+### Unix Permissions and DOS Attributes
+
+`Metadata::mode` is an `ls`-style string. It is set for TAR, UFS and BFS, for ZIP, ARJ and
+RAR files made on Unix, and for LHA files that record permissions. The CLI shows it,
+and applies it on extraction when asked to preserve permissions.
+
+`Metadata::dos_attributes` holds the read-only (`0x01`), hidden (`0x02`), system (`0x04`)
+and archive (`0x20`) bits. `Some(0)` means that the entry has none of them set, `None` that
+the format does not say. It is set for FAT and CAB, for ZIP, ARJ and RAR entries made on
+DOS, OS/2 or Windows, for RAR 1.3/1.4, and for LHA entries with an MS-DOS attribute header or a level 0
+or 1 header from such a system. The CLI neither shows it nor applies it on extraction.
+Neither value is derived from the other.
 
 ### Creation Times, Finder Flags and Empty Folders
 
@@ -235,6 +248,10 @@ Notes:
   and its resource fork. A sidecar is paired only when traversing the archive or
   directory that contains both files; opening the data file on its own does not pick up
   its sidecar.
+- Beside `app` a sidecar is `._app`, or else `__MACOSX/<dir>/._app`; the first that exists
+  counts, even if it is no AppleDouble file. In most archives its name may differ in case, and
+  in `.` segments such as `./._app`, while only one sidecar and one owner fit. A file below
+  `__MACOSX/` is not described by the `._` files there, which belong to the files outside.
 - A sidecar fork with no resources (the 286-byte placeholder macOS writes on volumes
   without native forks) is not a fork: the companion gets type/creator only, and no
   `..namedfork/rsrc` entry.
@@ -1355,6 +1372,10 @@ existing folder is left as it is. When a file has the name of the folder or of o
 parents, the file is kept and the folder is reported as a non-fatal warning. `--exec`
 ignores empty folders.
 
+With `--preserve-permissions`, files that deny their owner write access get that mode after
+all files and forks are written, also when extraction stops early. Extracting again over
+such files fails.
+
 Resource forks are not exploded into per-resource files next to their owner:
 
 - A fork attached to a file (`app/..namedfork/rsrc`) is written as the native fork of
@@ -1488,7 +1509,7 @@ Regular-file deletion is supported in TAR, ZIP, LHA, ARJ, RAR, StuffIt, CompactP
 | Resource fork | Add, replace or delete by type and signed ID, for example `TEXT/#128`. | Retains names, IDs and map attributes. Edits that make the fork larger than 16 MiB are rejected, because the Resource Manager cannot open it. |
 | StuffIt and CompactPro | Add files at the root or in existing folders in classic StuffIt, StuffIt 5 and CompactPro. Replace individual forks, delete a resource fork, or delete a file with both forks. | StuffIt retains fork methods 0, 1, 2, 3, 13, 15, and the verified raw-Deflate variant of method 14. CompactPro retains RLE or RLE+LZH. |
 | MBR, GPT, Apple Partition Map, NeXT disk labels | Replace a partition with exactly as many bytes, or enter its filesystem. | Use zero-based slot names such as `p0.img`. Partition tables remain in place. GPT requires consistent primary and backup tables. |
-| FAT12/16/32 | Add, delete or resize regular files in supported writable directories. | Retains the disk size and updates allocation metadata. Replacements keep the stored modification date. Added files are dated 1980-01-01 so that edits are reproducible. Adding to a directory clears any leftover bytes after its end marker. |
+| FAT12/16/32 | Add, delete or resize regular files in supported writable directories. | Retains the disk size and updates allocation metadata. Replacements keep the stored modification date. Added files are dated 1980-01-01 unless a date is given, so that edits are reproducible. Names that are not 8.3 get a unique alias such as `LONGNA~1.TXT`. Adding to a directory clears any leftover bytes after its end marker. |
 | ADF, UFS1, BFS and Lisa FS | Same-size replacements on supported layouts. | For Lisa FS, the writable layouts are tagged DiskCopy (whose checksums are updated) and direct raw dumps. |
 | HFS, HFS Plus, HFSX and MFS | Same-size replacement of supported contiguous forks. | The editor preserves the volume layout. Supported compressed wrappers include standalone DART data forks (with the `lisa` feature) and single-segment, single-table whole-volume UDIF with raw, ADC, zlib, bzip2 or LZMA (XZ) runs and CRC32 checksums. When recompression would exceed the reader’s expansion limit, the writer adds whitespace to the image’s XML property list. |
 | RAR | Regular files in supported old-format, classic and RAR5 single-volume archives. | Replacement retains the compression method. The editor reconstructs dependent solid members and regenerates their checksums. Supported profiles include RAR 1.5, 2.0, 2.9 LZ and PPMd, and RAR5 algorithms 0 and 1. Encrypted, split, active recovery and quick-open layouts are outside this profile. |
@@ -1498,11 +1519,63 @@ Regular-file deletion is supported in TAR, ZIP, LHA, ARJ, RAR, StuffIt, CompactP
 
 For GZIP, BZIP2 and Unix compress (`common`), or XZ and legacy LZMA (`xz`), use `replace` on the sole payload or enter it with `container`. For example, `tx.container("release.tar")?.add("notes.txt", b"updated")?` edits the TAR inside `release.tgz`. Concatenated BZIP2 and XZ streams expose one logical payload. Replacements keep the stream count, each BZIP2 stream’s block-size setting, and each XZ stream’s checksum and padding. XZ retains the original filter chains and dictionary declarations when rewriting blocks. GZIP with extra fields and concatenated GZIP members remain outside the writable subset.
 
-The TAR editor rejects sparse archives and unsupported global pax attributes. It copies members with set-ID bits, extended attributes, a local pax size override, or unknown payload-dependent attributes unchanged. A file cannot be replaced while a pax hard link to it stores its own copy of the data. The ZIP editor rejects ZIP64, split, prefixed, and aligned archives. Method 95 replacements preserve concatenated XZ streams and their per-stream settings. Encrypted, special, and set-ID members and members with unrecognized extra fields retain their original records unless explicitly deleted.
+The TAR editor rejects sparse archives and unsupported global pax attributes. It copies members with set-ID bits, extended attributes, a local pax size override, or unknown payload-dependent attributes without letting their data be replaced; attributes can still be set on regular ones. A file cannot be replaced while a pax hard link to it stores its own copy of the data. The ZIP editor rejects ZIP64, split, prefixed, and aligned archives. Method 95 replacements preserve concatenated XZ streams and their per-stream settings. Encrypted, special, and set-ID members and members with unrecognized extra fields retain their original records unless explicitly deleted.
 
 Use a normalized relative path with `add`. Existing spellings such as `./notes` reserve the same name as `notes`. The editor reserves implicit directories and rejects file/directory conflicts, ambiguous targets, and overlapping edits. When an unflagged ZIP name has different UTF-8 and code page 437 spellings, both are reserved. Path-addressed edits require an unambiguous stored identity. Traversal includes empty PAK files.
 
-`Loader::edit_with_limits` takes an `EditLimits`: start from `EditLimits::default()` and assign the fields to change. It sets transaction-wide limits for the root snapshot, retained decoded and staged data, member count, member names, and bytes emitted during a commit. Edited child archives can spill to temporary storage. Dropping the transaction discards staged changes. For a single-file root, `commit_bytes()` returns the complete edited file on every platform.
+`Loader::edit_with_limits` takes an `EditLimits`: start from `EditLimits::default()` and assign the fields to change. It sets transaction-wide limits for the root snapshot, retained decoded and staged data, member count, member names, and bytes emitted during a commit. Setting attributes stored by the format holds one or two extra copies of the encoded archive in memory during the commit; the output limit bounds each, the retained-data limit does not. Edited child archives can spill to temporary storage. Dropping the transaction discards staged changes. For a single-file root, `commit_bytes()` returns the complete edited file on every platform.
+
+### Dates, permissions, DOS attributes and Mac metadata
+
+`add_with` and `replace_with` take a `FileAttributes`, and `set_attributes` changes an existing or staged file without touching its data. A field left at `None` keeps the stored value. `FileAttributes::from(&metadata)` copies what a reader reported, except set-ID and sticky bits, and clears the Finder flags when a type or creator is present without flags. The resource fork is the path `<file>/..namedfork/rsrc`, as in traversal. Add the file before its fork, and set attributes on the file, not on the fork.
+
+```rust,no_run
+use unretro::{FileAttributes, Loader, Timestamp};
+
+# fn main() -> unretro::Result<()> {
+let attributes = FileAttributes::new()
+    .with_type_creator(*b"APPL", *b"ttxt")
+    .with_finder_flags(0x2000)
+    .with_modified(Timestamp::local(1_000_000_000));
+let mut tx = Loader::from_path("release.sit").edit()?;
+tx.add_with("App", std::fs::read("App.data")?, &attributes)?;
+tx.add("App/..namedfork/rsrc", std::fs::read("App.rsrc")?)?;
+# Ok(())
+# }
+```
+
+| Format | Modified | Created | Mode | DOS attributes | Type, creator, flags and resource fork |
+| --- | --- | --- | --- | --- | --- |
+| StuffIt, CompactPro, MacBinary | local | local | no | no | native |
+| AppleSingle, standalone AppleDouble | UTC | UTC | no | no | native |
+| BinHex | no | no | no | no | native |
+| HFS, MFS | local | local | no | no | native; existing forks only |
+| HFS Plus, HFSX | UTC | UTC | no | no | native; existing forks only |
+| TAR | UTC | no | yes | no | AppleDouble |
+| ZIP | UTC if the entry has a UTC time field, else local; new entries take either | no | Unix and new entries | DOS and new entries | AppleDouble |
+| gzip | UTC | no | no | no | no |
+| LHA | UTC with a Unix or Windows time, else local; new entries take either | no | entries that record it, and new ones | entries that record them, and new ones | AppleDouble |
+| ARJ | UTC on Unix hosts, else local; new entries take either | no | Unix and new entries | DOS and new entries | AppleDouble |
+| RAR 1.5 to 4.x | local | no | Unix and new entries | DOS and new entries | AppleDouble |
+| RAR 5 | UTC | no | Unix and new entries | Windows and new entries | AppleDouble |
+| FAT | local | local | no | yes | AppleDouble |
+| RAR 1.3/1.4 | no | no | no | yes | AppleDouble |
+| PAK, WAD, Linux directories | no | no | no | no | AppleDouble, where the name fits |
+
+Other writable formats take no attributes. An attribute that cannot be stored fails with `UnsupportedMetadata` and stages nothing.
+
+- "Local" and "UTC" are the `local` flag of `Timestamp`. The other kind is rejected, because the format records no time zone; convert with `Timestamp::to_local` or `to_utc`. MS-DOS times round down to two seconds. Setting the time that is already stored keeps its fraction.
+- ZIP and LHA entries can record a UTC time beside an MS-DOS one. Both are updated, and the MS-DOS time keeps its offset from UTC when that is a plausible time zone.
+- Writes take the permission bits `0o777`. Changing the mode of a TAR or ZIP entry keeps set-ID and sticky bits it already has, where that entry can be edited. A TAR entry with an access control list keeps its mode, which the list would contradict.
+- An AppleDouble file is `._name` beside its owner, or `__MACOSX/<dir>/._name` in ZIP. An existing one is updated. It never gets dates: macOS `ditto` and `tar` ignore the whole file when it has a dates record, losing the type and fork too. A creation date is therefore rejected in formats without a field for it.
+- The AppleDouble file that changes is the one [readers apply](#classic-mac-resource-forks), such as `._app` for `App`. An `add` that would hide it or leave its owner unclear fails with `Conflict`.
+- `container("App/..namedfork/rsrc")` opens the resources of a stored file for editing, wherever the fork is kept. An AppleDouble file cannot tell an empty fork from none, so `add` and `replace` refuse empty data there; use `delete`.
+- In TAR, a new AppleDouble file is placed directly before its owner, where macOS `tar` needs it.
+- Deleting a file leaves its AppleDouble file. Delete that by its own name.
+- A new ZIP, RAR, ARJ or LHA entry takes a mode or DOS attributes, not both: the choice marks it as made on Unix or on DOS. A new ARJ entry with a mode or a UTC time is a Unix entry, so it takes no local time or DOS attributes.
+- HFS Plus rejects the types `hlnk` and `fdrp`, which would turn the file into a link.
+- AppleSingle and AppleDouble version 1 files keep dates in a record the editor does not write, so dates are rejected there. An AppleSingle file without a data fork takes attributes once an empty one is added with `add_with`.
+- On FAT, a read-only or system file cannot be replaced or entered. Clear those bits with `set_attributes` first, or in the same `replace_with`; the replacement can be part of the same transaction, and the bits can be set again afterwards. Deleting needs a commit in between. A file in a read-only or system directory stays locked.
 
 ### Publishing a file
 

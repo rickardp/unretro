@@ -12,6 +12,10 @@ pub struct EditLimits {
     /// Maximum size of the original root snapshot.
     pub max_input_bytes: u64,
     /// Aggregate capacity of retained decoded buffers and staged file contents.
+    ///
+    /// Does not cover commit. Writing attributes that the format stores itself
+    /// then takes up to a few more buffers of the size of the encoded archive,
+    /// each within `max_output_bytes`, for one nested archive at a time.
     pub max_retained_bytes: u64,
     /// Total number of indexed and added members.
     pub max_members: usize,
@@ -101,6 +105,17 @@ impl Budget {
         self.local.names += names;
         self.local.retained += retained;
         Ok(())
+    }
+
+    // Return the space of a staged buffer that was dropped or replaced.
+    pub(super) fn release(&mut self, members: usize, names: usize, retained: u64) {
+        let mut total = self.total.lock().unwrap();
+        total.members -= members;
+        total.names -= names;
+        total.retained -= retained;
+        self.local.members -= members;
+        self.local.names -= names;
+        self.local.retained -= retained;
     }
 }
 

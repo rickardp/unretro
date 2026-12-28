@@ -41,7 +41,10 @@ mod edit;
         feature = "lisa"
     )
 ))]
-pub use edit::{CommitError, EditContainer, EditError, EditErrorKind, EditLimits, EditTransaction};
+pub use edit::{
+    CommitError, EditContainer, EditError, EditErrorKind, EditLimits, EditTransaction,
+    FileAttributes,
+};
 mod error;
 mod format;
 #[cfg(feature = "std")]

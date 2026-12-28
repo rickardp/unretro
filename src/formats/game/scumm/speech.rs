@@ -21,7 +21,7 @@
 #[cfg(feature = "edit")]
 pub(crate) mod edit;
 
-use crate::compat::{FastMap, String, Vec, format};
+use crate::compat::{String, Vec, format};
 use crate::error::{Error, Result};
 use crate::format::ContainerFormat;
 use crate::{Container, ContainerInfo, Entry};
@@ -55,7 +55,7 @@ pub struct ScummSpeechContainer {
     prefix: String,
     source: Vec<u8>,
     entries: Vec<SpeechEntry>,
-    path_index: FastMap<String, usize>,
+    path_index: crate::formats::PathIndex,
     trailing_error: Option<Error>,
 }
 
@@ -93,8 +93,7 @@ impl ScummSpeechContainer {
             }
         }
 
-        let path_index =
-            crate::formats::build_path_index(entries.iter().enumerate().map(|(i, e)| (i, &e.path)));
+        let path_index = crate::formats::PathIndex::new(entries.iter().map(|e| e.path.as_str()));
 
         Ok(Self {
             prefix,
@@ -215,11 +214,15 @@ impl Container for ScummSpeechContainer {
     }
 
     fn get_file(&self, path: &str) -> Option<&[u8]> {
-        let lower = path.to_lowercase();
-        self.path_index.get(&lower).map(|&idx| {
+        self.path_index.find(path).map(|idx| {
             let e = &self.entries[idx];
             &self.source[e.offset..e.offset + e.size]
         })
+    }
+
+    #[cfg(any(feature = "macintosh", feature = "dos"))]
+    fn sibling_key(&self, path: &str) -> String {
+        self.path_index.key(path)
     }
 }
 

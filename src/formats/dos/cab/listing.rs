@@ -50,7 +50,7 @@ pub(super) struct File {
     folder: u16,
     pub(super) date: u16,
     pub(super) time: u16,
-    attributes: u16,
+    pub(super) attributes: u16,
     pub(super) name: Range<usize>,
 }
 

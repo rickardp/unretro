@@ -1,5 +1,9 @@
 //! Fixed-size replacements in Macintosh filesystems and supported disk images.
-use crate::edit::{budget::Budget, fixed::FixedEditor};
+use crate::edit::{
+    attributes::encode::MacFields,
+    budget::Budget,
+    fixed::{Catalog, FixedEditor},
+};
 use crate::{Error, Result, sanitize_path_component};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -85,6 +89,8 @@ struct Members {
     records: Vec<(String, Range<usize>)>,
     unsupported: Vec<String>,
     names: HashSet<String>,
+    // Catalog record of each writable file.
+    catalog: BTreeMap<String, usize>,
     case_sensitive: bool,
 }
 impl Members {
@@ -93,22 +99,33 @@ impl Members {
             records: Vec::new(),
             unsupported: Vec::new(),
             names: HashSet::new(),
+            catalog: BTreeMap::new(),
             case_sensitive,
         }
     }
-    fn path(&mut self, path: &str, budget: &mut Budget) -> Result<()> {
-        budget.charge(1, path.len(), 0)?;
-        let key = if self.case_sensitive {
+    fn key(&self, path: &str) -> String {
+        if self.case_sensitive {
             path.into()
         } else {
             path.to_ascii_lowercase()
-        };
-        if !self.names.insert(key) {
+        }
+    }
+    fn writable(&mut self, path: &str, record: usize) {
+        self.catalog.insert(self.key(path), record);
+    }
+    fn path(&mut self, path: &str, budget: &mut Budget) -> Result<()> {
+        budget.charge(1, path.len(), 0)?;
+        if !self.names.insert(self.key(path)) {
             return Err(invalid());
         }
         Ok(())
     }
-    fn finish(mut self, budget: &mut Budget) -> Result<FixedEditor> {
+    fn finish(
+        mut self,
+        fields: MacFields,
+        link_types: &'static [[u8; 4]],
+        budget: &mut Budget,
+    ) -> Result<FixedEditor> {
         self.records.sort_unstable_by_key(|(_, r)| (r.start, r.end));
         let mut editor = FixedEditor::for_forks(self.case_sensitive);
         for (name, r) in self.records {
@@ -117,6 +134,11 @@ impl Members {
         for name in self.unsupported {
             editor.push_unsupported(name, budget)?;
         }
+        editor.set_catalog(Catalog {
+            fields,
+            records: self.catalog,
+            link_types,
+        });
         Ok(editor)
     }
 }

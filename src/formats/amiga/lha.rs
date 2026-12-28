@@ -6,7 +6,7 @@
 #[cfg(feature = "edit")]
 pub(crate) mod edit;
 
-use crate::compat::{FastMap, String, ToString, Vec, format};
+use crate::compat::{String, ToString, Vec, format};
 use crate::error::{Error, Result};
 use crate::format::ContainerFormat;
 use crate::limits::BUDGET_FLOOR;
@@ -39,7 +39,7 @@ pub struct LhaContainer {
     prefix: String,
     entries: Vec<LhaEntry>,
     // Case-insensitive path index for sibling lookups.
-    path_index: FastMap<String, usize>,
+    path_index: crate::formats::PathIndex,
     skipped: Option<String>,
 }
 
@@ -67,13 +67,7 @@ impl LhaContainer {
                 Ok(data) => entries.push(LhaEntry {
                     path: escape_c1(&entry.path),
                     data,
-                    metadata: entry_metadata(
-                        &entry.method_id,
-                        entry.modified.map(|seconds| Timestamp {
-                            seconds,
-                            local: entry.modified_local,
-                        }),
-                    ),
+                    metadata: entry_metadata(entry),
                 }),
                 Err(err) => skipped.entry(&entry.path, &err),
             }
@@ -82,8 +76,7 @@ impl LhaContainer {
         // Sort for consistent ordering
         entries.sort_by(|a, b| a.path.cmp(&b.path));
 
-        let path_index =
-            crate::formats::build_path_index(entries.iter().enumerate().map(|(i, e)| (i, &e.path)));
+        let path_index = crate::formats::PathIndex::new(entries.iter().map(|e| e.path.as_str()));
 
         Ok(Self {
             prefix,
@@ -151,12 +144,18 @@ fn escape_c1(path: &str) -> String {
 }
 
 // The three characters of a "-xxx-" identifier; nothing for stored data.
-fn entry_metadata(method_id: &[u8; 5], modified: Option<Timestamp>) -> Option<Metadata> {
-    let metadata = Metadata::new().with_modified(modified);
-    if matches!(method_id, b"-lh0-" | b"-lz4-") {
-        return modified.map(|_| metadata);
+fn entry_metadata(entry: &lzh::LzhEntry) -> Option<Metadata> {
+    let metadata = Metadata::new()
+        .with_modified(entry.modified.map(|seconds| Timestamp {
+            seconds,
+            local: entry.modified_local,
+        }))
+        .with_dos_word(entry.dos_attributes.map(u32::from))
+        .with_unix_mode(entry.mode.map(u32::from));
+    if matches!(&entry.method_id, b"-lh0-" | b"-lz4-") {
+        return (!metadata.is_empty()).then_some(metadata);
     }
-    let name = String::from_utf8_lossy(&method_id[1..4]).into_owned();
+    let name = String::from_utf8_lossy(&entry.method_id[1..4]).into_owned();
     Some(metadata.with_compression_method(name))
 }
 
@@ -190,10 +189,14 @@ impl Container for LhaContainer {
     }
 
     fn get_file(&self, path: &str) -> Option<&[u8]> {
-        let lower = path.to_lowercase();
         self.path_index
-            .get(&lower)
-            .map(|&idx| self.entries[idx].data.as_slice())
+            .find(path)
+            .map(|idx| self.entries[idx].data.as_slice())
+    }
+
+    #[cfg(any(feature = "macintosh", feature = "dos"))]
+    fn sibling_key(&self, path: &str) -> String {
+        self.path_index.key(path)
     }
 }
 

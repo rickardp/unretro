@@ -6,7 +6,10 @@ struct File {
     name: String,
     forks: [Option<Range<usize>>; 2],
     writable: bool,
+    record: usize,
 }
+// Hard links to files and to directories. HFS Plus only.
+const LINK_TYPES: &[[u8; 4]] = &[*b"hlnk", *b"fdrp"];
 type Folder = (usize, String);
 
 /// Walk the allocated leaf chain with strict record boundaries. Small trees have their node bitmap in the header.
@@ -267,7 +270,7 @@ pub(super) fn open(bytes: &[u8], h: &[u8], budget: &mut Budget) -> Result<FixedE
                         && b[40] == 0
                         && b[41] == 0
                         && (mode == 0 || (mode & 0o176000 == 0o100000))
-                        && !matches!(&b[48..52], b"hlnk" | b"fdrp");
+                        && !LINK_TYPES.iter().any(|code| b[48..52] == *code);
                     ([data, rsrc], safe)
                 } else {
                     let data = fork(&mut a, &b[74..86], false, long(b, 26), Some(long(b, 30)))?;
@@ -280,6 +283,7 @@ pub(super) fn open(bytes: &[u8], h: &[u8], budget: &mut Budget) -> Result<FixedE
                     name,
                     forks,
                     writable,
+                    record: b.as_ptr() as usize - bytes.as_ptr() as usize,
                 });
             }
             _ => return Err(unsupported()),
@@ -340,6 +344,7 @@ pub(super) fn open(bytes: &[u8], h: &[u8], budget: &mut Budget) -> Result<FixedE
             members.unsupported.push(path);
             continue;
         }
+        members.writable(&path, file.record);
         for (i, range) in file.forks.into_iter().enumerate() {
             if let Some(r) = range {
                 let name = if i == 0 {
@@ -353,5 +358,24 @@ pub(super) fn open(bytes: &[u8], h: &[u8], budget: &mut Budget) -> Result<FixedE
             }
         }
     }
-    members.finish(budget)
+    let fields = if plus {
+        MacFields {
+            type_code: 48,
+            creator: 52,
+            flags: 56,
+            created: 12,
+            modified: 16,
+            local: false,
+        }
+    } else {
+        MacFields {
+            type_code: 4,
+            creator: 8,
+            flags: 12,
+            created: 44,
+            modified: 48,
+            local: true,
+        }
+    };
+    members.finish(fields, if plus { LINK_TYPES } else { &[] }, budget)
 }

@@ -1,6 +1,11 @@
 use super::{
-    apple_single_filename, calc_macbinary_crc, decode_mac_roman, is_apple_single_file,
-    is_macbinary_file,
+    ENTRY_FILE_DATES, apple_single_filename, calc_macbinary_crc, decode_mac_roman,
+    is_apple_single_file, is_macbinary_file,
+};
+use crate::edit::attributes::{
+    AttributeEdits, FileAttributes,
+    encode::{self, MacFields},
+    unsupported,
 };
 use crate::edit::{ArchiveEditor, MemberData, MemberName, Payload, budget::Budget};
 use crate::formats::macintosh::{
@@ -12,6 +17,9 @@ use std::{
     io::Write,
     ops::Range,
 };
+
+const ENTRY_FILE_INFO: u32 = 7;
+const ENTRY_FINDER_INFO: u32 = 9;
 
 struct Fork {
     name: String,
@@ -235,11 +243,7 @@ impl ForkEditor {
         let rows = || bytes[26..table_end].chunks_exact(12).enumerate();
         // Without opaque records, which can hold absolute offsets, the body moves as a
         // whole. Streaming decoders need the name to stay ahead of the forks.
-        let movable = rows().all(|(_, row)| match be32(&row[..4]) {
-            1..=8 | 10..=15 => true,
-            9 => be32(&row[8..]) <= 32,
-            _ => false,
-        });
+        let movable = table_is_movable(&bytes[26..table_end]);
         let shift = if movable {
             new_end.saturating_sub(table_end)
         } else {
@@ -355,7 +359,13 @@ impl ForkEditor {
                     .to_be_bytes(),
             );
         }
-        u32::try_from(cursor).map_err(|_| invalid())?;
+        let end = u32::try_from(cursor).map_err(|_| invalid())?;
+        // Empty records may point past a fork that has become shorter.
+        for row in table[26..].chunks_exact_mut(12) {
+            if be32(&row[8..]) == 0 && be32(&row[4..8]) > cursor {
+                row[4..8].copy_from_slice(&end.to_be_bytes());
+            }
+        }
         out.write_all(&table)?;
         patches.sort_unstable_by_key(|(r, _)| r.start);
         let mut pos = table_end;
@@ -376,6 +386,181 @@ impl ForkEditor {
         Ok(())
     }
 }
+
+/// Change Finder info and file dates of an AppleSingle or AppleDouble file
+/// that `ForkEditor::apple` accepts.
+fn set_apple_attributes(bytes: &[u8], attributes: &FileAttributes) -> Result<Vec<u8>> {
+    const FINDER: MacFields = MacFields {
+        type_code: 0,
+        creator: 4,
+        flags: 8,
+        created: 0,
+        modified: 0,
+        local: false,
+    };
+    let table_end = 26 + 12 * usize::from(u16::from_be_bytes([bytes[24], bytes[25]]));
+    // The current body of a record, padded with `default` to its full length.
+    let body = |id: u32, default: &[u8]| {
+        let range = bytes[26..table_end]
+            .chunks_exact(12)
+            .find(|row| be32(&row[..4]) == id as usize)
+            .map(|row| be32(&row[4..8])..be32(&row[4..8]) + be32(&row[8..]));
+        let mut data = range.map_or_else(Vec::new, |range| bytes[range].to_vec());
+        if data.len() < default.len() {
+            data.extend_from_slice(&default[data.len()..]);
+        }
+        data
+    };
+    let mut records = Vec::new();
+    let finder = FileAttributes {
+        modified: None,
+        created: None,
+        mode: None,
+        ..*attributes
+    };
+    if !finder.is_empty() {
+        let mut data = body(ENTRY_FINDER_INFO, &[0; 32]);
+        FINDER.patch_finder(&mut data, &finder);
+        records.push((ENTRY_FINDER_INFO, data));
+    }
+    if attributes.created.or(attributes.modified).is_some() {
+        let has = |id: u32| {
+            bytes[26..table_end]
+                .chunks_exact(12)
+                .any(|row| be32(&row[..4]) == id as usize)
+        };
+        if be32(&bytes[4..8]) == 0x10000 && (has(ENTRY_FILE_INFO) || !has(ENTRY_FILE_DATES)) {
+            return Err(unsupported(
+                "AppleSingle/Double version 1 keeps dates in a File Info entry, which cannot be changed",
+            ));
+        }
+        if is_apple_double_file(bytes) && !has(ENTRY_FILE_DATES) {
+            return Err(unsupported(
+                "macOS rejects AppleDouble files that record dates",
+            ));
+        }
+        // Creation, modification, backup and access, all unknown.
+        let mut data = body(ENTRY_FILE_DATES, &i32::MIN.to_be_bytes().repeat(4));
+        for (at, time) in [(0, attributes.created), (4, attributes.modified)] {
+            if let Some(time) = time {
+                data[at..at + 4].copy_from_slice(&encode::apple(time)?);
+            }
+        }
+        records.push((ENTRY_FILE_DATES, data));
+    }
+    let mut out = bytes.to_vec();
+    for (id, data) in records {
+        put_apple_record(&mut out, id, &data)?;
+    }
+    Ok(out)
+}
+
+fn put_apple_record(out: &mut Vec<u8>, id: u32, data: &[u8]) -> Result<()> {
+    let count = u16::from_be_bytes([out[24], out[25]]);
+    let mut table_end = 26 + 12 * usize::from(count);
+    let row = (26..table_end)
+        .step_by(12)
+        .find(|&at| be32(&out[at..at + 4]) == id as usize);
+    let row = if let Some(row) = row {
+        let (start, len) = (be32(&out[row + 4..row + 8]), be32(&out[row + 8..row + 12]));
+        if len == data.len() {
+            out[start..start + len].copy_from_slice(data);
+            return Ok(());
+        }
+        out[start..start + len].fill(0);
+        row
+    } else {
+        if !table_is_movable(&out[26..table_end]) {
+            return Err(unsupported(
+                "adding a record would relocate opaque AppleSingle/Double metadata",
+            ));
+        }
+        for at in (26..table_end).step_by(12) {
+            let start = be32(&out[at + 4..at + 8]);
+            if start >= table_end {
+                let moved = u32::try_from(start + 12).map_err(|_| invalid())?;
+                out[at + 4..at + 8].copy_from_slice(&moved.to_be_bytes());
+            }
+        }
+        out.splice(table_end..table_end, [0; 12]);
+        out[24..26].copy_from_slice(&count.checked_add(1).ok_or_else(invalid)?.to_be_bytes());
+        out[table_end..table_end + 4].copy_from_slice(&id.to_be_bytes());
+        table_end += 12;
+        table_end - 12
+    };
+    let start = u32::try_from(out.len()).map_err(|_| invalid())?;
+    out[row + 4..row + 8].copy_from_slice(&start.to_be_bytes());
+    out[row + 8..row + 12].copy_from_slice(&(data.len() as u32).to_be_bytes());
+    out.extend_from_slice(data);
+    Ok(())
+}
+
+// Whether no record can hold absolute offsets, so that the body can move.
+fn table_is_movable(table: &[u8]) -> bool {
+    table.chunks_exact(12).all(|row| match be32(&row[..4]) {
+        1..=8 | 10..=15 => true,
+        9 => be32(&row[8..]) <= 32,
+        _ => false,
+    })
+}
+
+/// The AppleDouble file `old`, or a new one, with changed attributes and fork.
+pub(crate) fn update_apple_double(
+    old: Option<&[u8]>,
+    attributes: &FileAttributes,
+    fork: Option<&[u8]>,
+) -> Result<Vec<u8>> {
+    let mut bytes = if let Some(old) = old {
+        old.to_vec()
+    } else {
+        // macOS wants Finder info first and a resource descriptor second.
+        let mut new = 0x0005_1607u32.to_be_bytes().to_vec();
+        new.extend(0x0002_0000u32.to_be_bytes());
+        new.extend(b"Mac OS X        ");
+        new.extend(2u16.to_be_bytes());
+        for (id, offset, len) in [(ENTRY_FINDER_INFO, 50u32, 32u32), (2, 82, 0)] {
+            for field in [id, offset, len] {
+                new.extend(field.to_be_bytes());
+            }
+        }
+        new.resize(82, 0);
+        new
+    };
+    // Validates the layout for both steps.
+    let editor = ForkEditor::apple(&bytes, &mut Budget::new(Default::default()))?;
+    if !attributes.is_empty() {
+        bytes = set_apple_attributes(&bytes, attributes)?;
+    }
+    let Some(fork) = fork else {
+        return Ok(bytes);
+    };
+    if !fork.is_empty()
+        && !is_resource_fork_file(fork)
+        && !super::super::resource_fork::edit::empty_map(fork)
+    {
+        return Err(Error::edit(
+            EditErrorKind::UnsupportedMember,
+            "",
+            "expected a resource fork",
+        ));
+    }
+    let editor = if attributes.is_empty() {
+        editor
+    } else {
+        ForkEditor::apple(&bytes, &mut Budget::new(Default::default()))?
+    };
+    let mut changes = BTreeMap::new();
+    let mut additions = Vec::new();
+    if editor.forks.is_empty() {
+        additions.push(("..namedfork/rsrc".to_owned(), fork.to_vec()));
+    } else {
+        changes.insert(0, Payload::Slice(fork));
+    }
+    let mut out = Vec::new();
+    editor.write(&bytes, &changes, &additions, &Default::default(), &mut out)?;
+    Ok(out)
+}
+
 fn write_zeros(out: &mut dyn Write, mut count: usize) -> Result<()> {
     let zeros = [0; 4096];
     while count > 0 {
@@ -433,6 +618,81 @@ impl ArchiveEditor for ForkEditor {
     }
     fn allows_fork_add(&self) -> bool {
         matches!(self.layout, Layout::Apple { .. })
+    }
+    fn fork_needs_owner(&self) -> bool {
+        false
+    }
+    fn check_attributes(
+        &self,
+        bytes: &[u8],
+        _: Option<usize>,
+        attributes: &FileAttributes,
+    ) -> Result<FileAttributes> {
+        match self.layout {
+            // The low flag byte came with MacBinary II.
+            Layout::Mac {
+                with_crc: false, ..
+            } if attributes.finder_flags.is_some_and(|f| f & 0xff != 0) => Err(unsupported(
+                "MacBinary I stores only the high byte of the Finder flags",
+            )),
+            Layout::Mac { .. } => encode::check_mac(attributes, true),
+            Layout::Apple { .. } => {
+                let known = FileAttributes {
+                    mode: None,
+                    dos_attributes: None,
+                    ..*attributes
+                };
+                set_apple_attributes(bytes, &known)?;
+                Ok(FileAttributes {
+                    mode: attributes.mode,
+                    dos_attributes: attributes.dos_attributes,
+                    ..FileAttributes::default()
+                })
+            }
+        }
+    }
+    fn set_attributes(
+        &self,
+        mut archive: Vec<u8>,
+        mut edits: AttributeEdits,
+        budget: &mut Budget,
+    ) -> Result<Vec<u8>> {
+        const FIELDS: MacFields = MacFields {
+            type_code: 65,
+            creator: 69,
+            flags: 73, // The low byte is elsewhere.
+            created: 91,
+            modified: 95,
+            local: true,
+        };
+        let name = match &self.layout {
+            Layout::Apple { double: true, .. } => "..namedfork/rsrc",
+            Layout::Apple { owner, .. } => owner,
+            Layout::Mac { .. } => &self.forks[0].name,
+        };
+        if let Some(attributes) = edits.take(self, name) {
+            match self.layout {
+                Layout::Apple { .. } => {
+                    // Validates the ranges that are about to be used.
+                    Self::apple(&archive, budget)?;
+                    archive = set_apple_attributes(&archive, &attributes)?;
+                }
+                Layout::Mac { with_crc, .. } => {
+                    let version = archive[74];
+                    FIELDS.patch(&mut archive[..128], &attributes)?;
+                    archive[74] = version;
+                    if let Some(flags) = attributes.finder_flags {
+                        archive[101] = flags as u8;
+                    }
+                    if with_crc {
+                        let crc = calc_macbinary_crc(&archive[..124]);
+                        archive[124..126].copy_from_slice(&crc.to_be_bytes());
+                    }
+                }
+            }
+        }
+        edits.finish()?;
+        Ok(archive)
     }
     fn validate_add(&self, path: &str) -> Result<()> {
         self.new_id(path).map(|_| ())

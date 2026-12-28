@@ -14,7 +14,7 @@
 #[cfg(feature = "edit")]
 pub(crate) mod edit;
 
-use crate::compat::{FastMap, String, ToString, Vec, format};
+use crate::compat::{String, ToString, Vec, format};
 use crate::error::{Error, Result};
 use crate::format::ContainerFormat;
 use crate::limits::OutputBudget;
@@ -53,7 +53,7 @@ pub struct ImuseBundleContainer {
     prefix: String,
     source: Vec<u8>,
     entries: Vec<BundleEntry>,
-    path_index: FastMap<String, usize>,
+    path_index: crate::formats::PathIndex,
 }
 
 impl ImuseBundleContainer {
@@ -99,8 +99,7 @@ impl ImuseBundleContainer {
             });
         }
 
-        let path_index =
-            crate::formats::build_path_index(entries.iter().enumerate().map(|(i, e)| (i, &e.path)));
+        let path_index = crate::formats::PathIndex::new(entries.iter().map(|e| e.path.as_str()));
 
         Ok(Self {
             prefix,
@@ -420,13 +419,17 @@ impl Container for ImuseBundleContainer {
     }
 
     fn get_file(&self, path: &str) -> Option<&[u8]> {
-        let lower = path.to_lowercase();
         self.path_index
-            .get(&lower)
-            .map(|&idx| match &self.entries[idx].data {
+            .find(path)
+            .map(|idx| match &self.entries[idx].data {
                 EntryData::Raw { offset, size } => &self.source[*offset..*offset + *size],
                 EntryData::Owned(v) => v.as_slice(),
             })
+    }
+
+    #[cfg(any(feature = "macintosh", feature = "dos"))]
+    fn sibling_key(&self, path: &str) -> String {
+        self.path_index.key(path)
     }
 }
 

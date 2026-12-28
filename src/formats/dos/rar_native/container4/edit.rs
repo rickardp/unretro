@@ -82,7 +82,8 @@ pub(crate) fn open(bytes: &[u8], budget: &mut Budget) -> Result<RarEditor> {
             || (part.host_os != 3 && part.attributes & 0x10 != 0);
         let regular = match part.host_os {
             0..=2 => part.attributes & 0x418 == 0,
-            3 => part.attributes & 0xf000 == 0x8000 && part.attributes & 0o6000 == 0,
+            // Without a file type it is a file, as for the reader.
+            3 => matches!(part.attributes & 0xf000, 0 | 0x8000) && part.attributes & 0o6000 == 0,
             _ => false,
         };
         let stored = part.method == METHOD_STORED;
@@ -115,6 +116,7 @@ pub(crate) fn open(bytes: &[u8], budget: &mut Budget) -> Result<RarEditor> {
             start: at,
             payload: payload_start..end,
             crc: Some(part.crc32),
+            modified: part.times[0].and_then(crate::formats::dos::rar::rar4_modified),
             five: None,
         });
         at = end;

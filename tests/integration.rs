@@ -969,7 +969,7 @@ fn test_metadata_display_borrowed() {
         .unwrap();
 
     assert_eq!(display_strings.len(), 1);
-    assert_eq!(display_strings[0], "deflate");
+    assert_eq!(display_strings[0], "deflate, -rw-r--r--");
 }
 
 #[test]
@@ -2656,7 +2656,7 @@ mod cli {
         );
         let json = json_listing(dir.0.join("t.zip").to_str().unwrap());
         let expected = format!(
-            r#""format":"Zip","children":[{{"name":"app","size":9,"metadata":"APPL/test","children":[{fork_node}]}}]}}"#
+            r#""format":"Zip","children":[{{"name":"app","size":9,"metadata":"APPL/test, -rw-r--r--","children":[{fork_node}]}}]}}"#
         );
         assert!(json.ends_with(&expected), "{json}");
 
@@ -2682,7 +2682,7 @@ mod cli {
         dir.write("n.zip", &build_zip(&[("dir/app.rsrc", &fork)]));
         let json = json_listing(dir.0.join("n.zip").to_str().unwrap());
         let expected = format!(
-            r#""format":"Zip","children":[{{"name":"app.rsrc","size":{},"format":"ResourceFork","children":[{fork_node}]}}]}}"#,
+            r#""format":"Zip","children":[{{"name":"app.rsrc","size":{},"format":"ResourceFork","metadata":"-rw-r--r--","children":[{fork_node}]}}]}}"#,
             fork.len()
         );
         assert!(json.ends_with(&expected), "{json}");

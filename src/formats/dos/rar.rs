@@ -7,7 +7,7 @@ pub(crate) mod edit;
 #[cfg(feature = "edit")]
 mod encode;
 
-use crate::compat::{Cow, FastMap, String, ToString, Vec, format, vec};
+use crate::compat::{Cow, String, ToString, Vec, format, vec};
 use crate::error::{Error, Result};
 use crate::format::ContainerFormat;
 use crate::formats::dos::arj::decode_cp437;
@@ -211,7 +211,7 @@ pub struct RarContainer {
     consumed_volumes: Vec<usize>,
     prefix: String,
     entries: Vec<RarEntry>,
-    path_index: FastMap<String, usize>,
+    path_index: crate::formats::PathIndex,
     // Why some entries are missing, if any are.
     skipped: Option<String>,
 }
@@ -355,8 +355,7 @@ impl RarContainer {
         let mut entries = out.entries;
         // Sort for consistent ordering
         entries.sort_by(|a, b| a.path.cmp(&b.path));
-        let path_index =
-            crate::formats::build_path_index(entries.iter().enumerate().map(|(i, e)| (i, &e.path)));
+        let path_index = crate::formats::PathIndex::new(entries.iter().map(|e| e.path.as_str()));
 
         Ok(Self {
             prefix,
@@ -821,10 +820,19 @@ fn reason(error: &Error) -> String {
     text.strip_prefix("RAR: ").unwrap_or(text).to_string()
 }
 
-fn method_metadata(level: u8, modified: Option<crate::Timestamp>) -> Option<Metadata> {
-    let metadata = Metadata::new().with_modified(modified);
+// `dos` and `unix` are the attribute field, for the host that defines it.
+fn method_metadata(
+    level: u8,
+    modified: Option<crate::Timestamp>,
+    dos: Option<u32>,
+    unix: Option<u32>,
+) -> Option<Metadata> {
+    let metadata = Metadata::new()
+        .with_modified(modified)
+        .with_dos_word(dos)
+        .with_unix_mode(unix);
     let method_name = match level {
-        0 => return modified.map(|_| metadata), // Stored
+        0 => return (!metadata.is_empty()).then_some(metadata), // Stored
         1 => "fastest",
         2 => "fast",
         3 => "normal",
@@ -835,8 +843,12 @@ fn method_metadata(level: u8, modified: Option<crate::Timestamp>) -> Option<Meta
     Some(metadata.with_compression_method(method_name))
 }
 
+// MS-DOS, OS/2 and Windows come first.
+const RAR4_HOST_WINDOWS: u8 = 2;
+const RAR4_HOST_UNIX: u8 = 3;
+
 // RAR 1.5 to 4.x record the zone-less local time of the archiving machine.
-fn rar4_modified(time: container4::Timestamp) -> Option<crate::Timestamp> {
+pub(crate) fn rar4_modified(time: container4::Timestamp) -> Option<crate::Timestamp> {
     crate::Timestamp::civil_seconds(
         i64::from(time.year),
         u32::from(time.month),
@@ -998,6 +1010,7 @@ struct OldMember<'a> {
     // Continues the decoder state left by the packed file before it.
     solid: bool,
     level: u8,
+    attributes: u8,
 }
 
 // Reads consecutive volumes in order; decoder state carries across them.
@@ -1126,8 +1139,11 @@ impl OldReader<'_> {
             Checksum::Sum16(member.checksum).verify(&data)?;
             Ok(data)
         });
-        self.out
-            .deliver(member.name, method_metadata(member.level, None), result);
+        self.out.deliver(
+            member.name,
+            method_metadata(member.level, None, Some(u32::from(member.attributes)), None),
+            result,
+        );
     }
 
     fn unpack(
@@ -1257,6 +1273,7 @@ impl OldReader<'_> {
                     stored,
                     solid,
                     level: file.method,
+                    attributes: file.attributes,
                 },
                 packed,
             );
@@ -1460,6 +1477,8 @@ impl Rar4Run<'_, '_> {
         let metadata = method_metadata(
             member.method.wrapping_sub(RAR4_METHOD_STORE),
             member.modified.and_then(rar4_modified),
+            (member.host_os <= RAR4_HOST_WINDOWS).then_some(member.attributes),
+            (member.host_os == RAR4_HOST_UNIX).then_some(member.attributes),
         );
         let _entry = out.deliver(&name, metadata, result);
         #[cfg(feature = "edit")]
@@ -1675,9 +1694,12 @@ fn read_rar5_run(out: &mut Output, volumes: &[&[u8]], base: usize, parsed: Parse
                 }
             }
         };
+        let attributes = member.attributes.map(|attributes| attributes as u32);
         let metadata = method_metadata(
             member.compression.method,
             member.mtime.map(|time| crate::Timestamp::utc(time.seconds)),
+            attributes.filter(|_| member.host_os == container5::HostOs::Windows),
+            attributes.filter(|_| member.host_os == container5::HostOs::Unix),
         );
         if let Some(slot) = delivered.get_mut(index) {
             *slot = out.deliver(&name, metadata, result);
@@ -1866,9 +1888,14 @@ impl Container for RarContainer {
 
     fn get_file(&self, path: &str) -> Option<&[u8]> {
         self.path_index
-            .get(&path.to_lowercase())
-            .and_then(|&index| self.entries.get(index))
+            .find(path)
+            .and_then(|index| self.entries.get(index))
             .map(|entry| entry.data.as_slice())
+    }
+
+    #[cfg(any(feature = "macintosh", feature = "dos"))]
+    fn sibling_key(&self, path: &str) -> String {
+        self.path_index.key(path)
     }
 }
 

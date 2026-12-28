@@ -1,8 +1,13 @@
 mod lzh;
 use super::super::edit_forks::{ForkNames, validate_name};
 use super::{
-    CIRCSIZE, ESC1, ESC2, FLAG_DATA_COMPRESSED, FLAG_RSRC_COMPRESSED, crc32_update, get2, get4,
-    lzh_to, parse_header, rle_to,
+    CIRCSIZE, ESC1, ESC2, F_CREATDATE, F_CREATOR, F_FNDRFLAGS, F_FTYPE, F_MODDATE, F_VOLUME,
+    FLAG_DATA_COMPRESSED, FLAG_RSRC_COMPRESSED, crc32_update, get2, get4, lzh_to, parse_header,
+    rle_to,
+};
+use crate::edit::attributes::{
+    AttributeEdits, FileAttributes,
+    encode::{self, MacFields},
 };
 use crate::edit::{
     ArchiveEditor, MemberData, MemberName, Payload,
@@ -15,6 +20,8 @@ use std::{
     io::{self, Write},
     ops::Range,
 };
+
+const RESOURCE_SUFFIX: &str = "/..namedfork/rsrc";
 
 struct Fork {
     packed: Range<usize>,
@@ -250,7 +257,7 @@ fn encode_rle(p: &Payload<'_>, out: &mut dyn Write) -> Result<u32> {
     p.write_to(&mut sink)?;
     u32::try_from(sink.size).map_err(|_| limit_error("CompactPro packed fork length"))
 }
-fn encode(p: &Payload<'_>, compressed: bool, out: &mut dyn Write) -> Result<u32> {
+fn encode_fork(p: &Payload<'_>, compressed: bool, out: &mut dyn Write) -> Result<u32> {
     if !compressed {
         return encode_rle(p, out);
     }
@@ -304,7 +311,46 @@ impl ArchiveEditor for CompactProEditor {
         )
     }
     fn validate_add(&self, path: &str) -> Result<()> {
-        validate_name(self.destination(path)?.1)
+        let file = path.strip_suffix(RESOURCE_SUFFIX).unwrap_or(path);
+        validate_name(self.destination(file)?.1)
+    }
+    fn allows_fork_add(&self) -> bool {
+        true
+    }
+    fn check_attributes(
+        &self,
+        _: &[u8],
+        _: Option<usize>,
+        attributes: &FileAttributes,
+    ) -> Result<FileAttributes> {
+        encode::check_mac(attributes, true)
+    }
+    fn set_attributes(
+        &self,
+        mut archive: Vec<u8>,
+        mut edits: AttributeEdits,
+        budget: &mut Budget,
+    ) -> Result<Vec<u8>> {
+        // The reader's offsets count from a 32-byte name field.
+        const FIELDS: MacFields = MacFields {
+            type_code: F_FTYPE - F_VOLUME,
+            creator: F_CREATOR - F_VOLUME,
+            flags: F_FNDRFLAGS - F_VOLUME,
+            created: F_CREATDATE - F_VOLUME,
+            modified: F_MODDATE - F_VOLUME,
+            local: true,
+        };
+        let written = Self::open(&archive, budget)?;
+        for file in &written.files {
+            if let Some(attributes) = edits.take(&written, &file.names.data) {
+                let fields = file.index.start + file.fields;
+                FIELDS.patch(&mut archive[fields..file.index.end], &attributes)?;
+            }
+        }
+        edits.finish()?;
+        let crc = crc32_update(u32::MAX, &archive[written.index + 4..]);
+        archive[written.index..written.index + 4].copy_from_slice(&crc.to_be_bytes());
+        Ok(archive)
     }
     fn can_delete(&self, _: usize) -> Result<()> {
         Ok(())
@@ -346,6 +392,20 @@ impl ArchiveEditor for CompactProEditor {
         deleted: &std::collections::BTreeSet<usize>,
         out: &mut dyn Write,
     ) -> Result<()> {
+        let mut forks: BTreeMap<_, _> = adds
+            .iter()
+            .filter_map(|(path, data)| Some((path.strip_suffix(RESOURCE_SUFFIX)?, data)))
+            .map(|(owner, data)| (self.key(owner), data.as_slice()))
+            .collect();
+        // Path, data fork and resource fork of each new file.
+        let adds: Vec<(&str, [&[u8]; 2])> = adds
+            .iter()
+            .filter(|(path, _)| !path.ends_with(RESOURCE_SUFFIX))
+            .map(|(path, data)| {
+                let resource = forks.remove(&self.key(path)).unwrap_or_default();
+                (path.as_str(), [data.as_slice(), resource])
+            })
+            .collect();
         let count = self.order.len() + adds.len() - deleted.iter().filter(|i| *i % 2 == 0).count();
         if count > 10000 {
             return Err(limit_error("CompactPro record count"));
@@ -406,7 +466,7 @@ impl ArchiveEditor for CompactProEditor {
             let (mut header, fields) = if let Some(file) = old {
                 (bytes[file.index.clone()].to_vec(), file.fields)
             } else {
-                let (_, name) = self.destination(&adds[i - self.files.len()].0)?;
+                let (_, name) = self.destination(adds[i - self.files.len()].0)?;
                 let fields = 1 + name.len();
                 let mut header = vec![0; fields + 45];
                 header[0] = name.len() as u8;
@@ -432,11 +492,7 @@ impl ArchiveEditor for CompactProEditor {
             }
             for slot in [1, 0] {
                 let p = if old.is_none() {
-                    Some(if slot == 0 {
-                        Payload::Slice(&adds[i - self.files.len()].1)
-                    } else {
-                        Payload::Slice(&[])
-                    })
+                    Some(Payload::Slice(adds[i - self.files.len()].1[slot]))
                 } else if deleted.contains(&(i * 2 + slot)) {
                     Some(Payload::Slice(&[]))
                 } else {
@@ -447,7 +503,7 @@ impl ArchiveEditor for CompactProEditor {
                     let raw = 1 - slot;
                     let size =
                         u32::try_from(p.len()).map_err(|_| limit_error("CompactPro fork size"))?;
-                    let packed = encode(&p, compressed, &mut io::sink())?;
+                    let packed = encode_fork(&p, compressed, &mut io::sink())?;
                     fixed[29 + 4 * raw..33 + 4 * raw].copy_from_slice(&size.to_be_bytes());
                     fixed[37 + 4 * raw..41 + 4 * raw].copy_from_slice(&packed.to_be_bytes());
                     p.write_to(&mut crc)?;
@@ -473,14 +529,17 @@ impl ArchiveEditor for CompactProEditor {
         for entry in order {
             let Entry::File(i) = entry else { continue };
             let Some(file) = self.files.get(i) else {
-                encode(&Payload::Slice(&adds[i - self.files.len()].1), false, out)?;
+                for slot in [1, 0] {
+                    let fork = adds[i - self.files.len()].1[slot];
+                    encode_fork(&Payload::Slice(fork), false, out)?;
+                }
                 continue;
             };
             for slot in [1, 0] {
                 if deleted.contains(&(i * 2 + slot)) {
-                    encode(&Payload::Slice(&[]), file.forks[slot].lzh, out)?;
+                    encode_fork(&Payload::Slice(&[]), file.forks[slot].lzh, out)?;
                 } else if let Some(p) = changes.get(&(i * 2 + slot)) {
-                    encode(p, file.forks[slot].lzh, out)?;
+                    encode_fork(p, file.forks[slot].lzh, out)?;
                 } else {
                     out.write_all(&bytes[file.forks[slot].packed.clone()])?;
                 }

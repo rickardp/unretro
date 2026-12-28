@@ -1,13 +1,21 @@
+use crate::edit::attributes::{AttributeEdits, FileAttributes, encode, unsupported};
 use crate::edit::{Payload, budget::Budget};
-use std::{collections::BTreeMap, io::Write, ops::Range};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::Write,
+    ops::Range,
+};
 
 use super::{
-    BLOCK, CHECKSUM, MAX_EXTENSION_SIZE, MODE, NAME, PREFIX, PREFIX_LEN, PaxRecords, SIZE,
+    BLOCK, CHECKSUM, MAX_EXTENSION_SIZE, MODE, MTIME, NAME, PREFIX, PREFIX_LEN, PaxRecords, SIZE,
     TYPEFLAG, block_at, body_extent, checksum_matches, field, has_member_data, header_path,
-    is_extension_record, malformed, parse_decimal, parse_number, until_nul,
+    is_extension_record, malformed, parse_decimal, parse_number, pax_time, until_nul,
 };
 use crate::edit::{ArchiveEditor, MemberData, MemberName};
-use crate::{EditErrorKind, Error, Result};
+use crate::{EditErrorKind, Error, Result, Timestamp};
+
+// What eleven octal digits hold.
+const USTAR_TIME_MAX: i64 = (1 << 33) - 1;
 
 pub(crate) struct TarEditor {
     members: Vec<Member>,
@@ -25,6 +33,8 @@ struct Member {
     next: usize,
     regular: bool,
     replaceable: bool,
+    // A later hard link brings its own copy of the file.
+    overwritten: bool,
     directory: bool,
     lossless: bool,
 }
@@ -91,7 +101,56 @@ impl<'a> Extensions<'a> {
     }
 }
 
+impl Member {
+    // The bodies of its pax headers.
+    fn pax_records<'a>(&self, bytes: &'a [u8]) -> impl Iterator<Item = &'a [u8]> {
+        self.extensions
+            .iter()
+            .filter_map(|range| pax_body(&bytes[range.clone()]))
+    }
+
+    fn has_acl(&self, bytes: &[u8]) -> bool {
+        self.pax_records(bytes)
+            .flat_map(|rest| PaxRecords { rest })
+            .any(|(key, value)| {
+                !value.is_empty()
+                    && ([b"SCHILY.acl.access".as_slice(), b"SCHILY.acl.ace"].contains(&key)
+                        || key.ends_with(b".system.posix_acl_access")
+                        || key.ends_with(b".system.nfs4_acl"))
+            })
+    }
+
+    // As the reader reports it.
+    fn modified(&self, bytes: &[u8]) -> Option<Timestamp> {
+        self.pax_records(bytes)
+            .flat_map(|rest| PaxRecords { rest })
+            .filter(|&(key, _)| key == b"mtime")
+            .last()
+            .and_then(|(_, value)| pax_time(value))
+            .or_else(|| {
+                let time = parse_number(field(&bytes[self.header..], MTIME))?;
+                i64::try_from(time).ok().map(Timestamp::utc)
+            })
+    }
+}
+
+fn pax_body(record: &[u8]) -> Option<&[u8]> {
+    if !matches!(record[TYPEFLAG], b'x' | b'X') {
+        return None;
+    }
+    let len = parse_number(field(record, SIZE))?;
+    record.get(BLOCK..BLOCK + usize::try_from(len).ok()?)
+}
+
 impl TarEditor {
+    // Old writers store the target's size on links without data. After a new
+    // pax header it would announce data.
+    fn needs_empty_link(&self, member: &Member) -> bool {
+        member.hardlink
+            && member.data.is_empty()
+            && self.first_pax.is_none_or(|at| at > member.header)
+    }
+
     fn deleted_target<'a>(
         &'a self,
         link: &str,
@@ -237,6 +296,7 @@ impl TarEditor {
                     next,
                     regular,
                     replaceable,
+                    overwritten: false,
                     directory,
                     lossless,
                 });
@@ -295,6 +355,109 @@ impl ArchiveEditor for TarEditor {
         Ok(())
     }
 
+    // `check_attributes` decides about those kept in the headers.
+    fn can_set_attributes(&self, index: usize) -> Result<()> {
+        if self.members[index].regular {
+            return Ok(());
+        }
+        Err(Error::edit(
+            EditErrorKind::UnsupportedMember,
+            &self.members[index].name,
+            "expected a regular TAR file",
+        ))
+    }
+
+    fn check_attributes(
+        &self,
+        bytes: &[u8],
+        index: Option<usize>,
+        attributes: &FileAttributes,
+    ) -> Result<FileAttributes> {
+        let member = index.map(|i| &self.members[i]);
+        let native = attributes.mode.is_some() || attributes.modified.is_some();
+        if native && member.is_some_and(|m| m.overwritten) {
+            return Err(unsupported("a later hard link brings its own attributes"));
+        }
+        if let Some(member) = member.filter(|_| attributes.mode.is_some()) {
+            let old = stored_mode(&bytes[member.header..member.data.start])?;
+            // The list grants access of its own, whatever the mode says.
+            if attributes.mode != Some(old & 0o777) && member.has_acl(bytes) {
+                return Err(unsupported(
+                    "the entry has an access control list that would contradict the new mode",
+                ));
+            }
+        }
+        let rest = encode::check_modified(attributes, |time| {
+            // Readers negate the digits of a pax time.
+            let seconds = encode::utc(time)?;
+            if seconds == i64::MIN {
+                return Err(unsupported("time is outside the pax range"));
+            }
+            let full = |body: &[u8]| body.len() + 64 > MAX_EXTENSION_SIZE as usize;
+            if member.is_some_and(|m| m.pax_records(bytes).any(full)) {
+                return Err(unsupported("no space for a time in the pax header"));
+            }
+            Ok(())
+        })?;
+        Ok(FileAttributes { mode: None, ..rest })
+    }
+
+    fn set_attributes(
+        &self,
+        archive: Vec<u8>,
+        mut edits: AttributeEdits,
+        budget: &mut Budget,
+    ) -> Result<Vec<u8>> {
+        let written = Self::open_limited(&archive, budget)?;
+        let mut out = Vec::with_capacity(archive.len());
+        let mut cursor = 0;
+        let mut pax_added = false;
+        for member in &written.members {
+            let edit = member.regular.then(|| edits.take(&written, &member.name));
+            let Some(attributes) = edit.flatten() else {
+                if pax_added && written.needs_empty_link(member) {
+                    out.extend_from_slice(&archive[cursor..member.header]);
+                    write_link(&archive, member, &mut out)?;
+                    cursor = member.next;
+                }
+                continue;
+            };
+            let raw = &archive[member.header..member.data.start];
+            let mut header: [u8; BLOCK] = raw.try_into().unwrap();
+            if let Some(mode) = attributes.mode {
+                let mode = encode::permissions(stored_mode(raw)?, mode);
+                header[MODE.0..MODE.0 + MODE.1].copy_from_slice(format!("{mode:07o}\0").as_bytes());
+            }
+            // An equal time may have a fraction.
+            let modified = attributes
+                .modified
+                .filter(|&time| member.modified(&archive) != Some(time));
+            if let Some(time) = modified {
+                let seconds = encode::utc(time)?;
+                let field = seconds.clamp(0, USTAR_TIME_MAX);
+                header[MTIME.0..MTIME.0 + MTIME.1]
+                    .copy_from_slice(format!("{field:011o}\0").as_bytes());
+                pax_added |= write_pax_time(
+                    &archive,
+                    member,
+                    seconds,
+                    field != seconds,
+                    &mut cursor,
+                    &mut out,
+                )?;
+            }
+            out.extend_from_slice(&archive[cursor..member.header]);
+            if header != *raw {
+                set_checksum(&mut header);
+            }
+            out.extend_from_slice(&header);
+            cursor = member.data.start;
+        }
+        edits.finish()?;
+        out.extend_from_slice(&archive[cursor..]);
+        Ok(out)
+    }
+
     fn validate_add(&self, name: &str) -> Result<()> {
         if name.len().saturating_add(32) > MAX_EXTENSION_SIZE as usize {
             return Err(Error::edit(
@@ -311,7 +474,7 @@ impl ArchiveEditor for TarEditor {
         bytes: &[u8],
         changes: &BTreeMap<usize, Payload<'_>>,
         additions: &[(String, Vec<u8>)],
-        deleted: &std::collections::BTreeSet<usize>,
+        deleted: &BTreeSet<usize>,
         out: &mut dyn Write,
     ) -> Result<()> {
         let mut cursor = 0;
@@ -328,7 +491,14 @@ impl ArchiveEditor for TarEditor {
                 .iter()
                 .enumerate()
                 .any(|(i, m)| m.hardlink && !m.data.is_empty() && !deleted.contains(&i));
+        let mut sidecars = Sidecars::new(additions);
         for (index, member) in self.members.iter().enumerate() {
+            if let Some((name, payload)) = sidecars.take(&member.name, deleted.contains(&index)) {
+                let start = member.extensions.first().map_or(member.header, |r| r.start);
+                out.write_all(&bytes[cursor..start])?;
+                pax_added |= write_new(name, payload, out)?;
+                cursor = start;
+            }
             let original_target =
                 if !removed.is_empty() && member.hardlink && !deleted.contains(&index) {
                     self.deleted_target(member.link.as_deref().unwrap(), &removed, &mut targets)?
@@ -383,42 +553,161 @@ impl ArchiveEditor for TarEditor {
                 header.copy_from_slice(&bytes[member.header..member.data.start]);
                 write_record(out, header, payload)?;
                 cursor = member.next;
-            } else if pax_added
-                && member.hardlink
-                && member.data.is_empty()
-                && self.first_pax.is_none_or(|at| at > member.header)
-            {
-                // Old writers store the target's size on links without data.
-                // After a pax header it would announce data.
+            } else if pax_added && self.needs_empty_link(member) {
                 out.write_all(&bytes[cursor..member.header])?;
-                let mut header = [0; BLOCK];
-                header.copy_from_slice(&bytes[member.header..member.data.start]);
-                if parse_number(field(&header, SIZE)) == Some(0) {
-                    out.write_all(&header)?;
-                } else {
-                    write_record(out, header, &Payload::Slice(&[]))?;
-                }
+                write_link(bytes, member, out)?;
                 cursor = member.next;
             }
         }
         out.write_all(&bytes[cursor..self.trailer])?;
         for (name, payload) in additions {
-            let mut header = new_header(b'0');
-            if !set_path(&mut header, name) {
-                let mut pax_header = new_header(b'x');
-                set_path(&mut pax_header, "PaxHeaders/unretro");
-                write_record(out, pax_header, &Payload::Slice(&pax_path_record(name)))?;
-                set_path(&mut header, "PaxFile");
+            if let Some((name, payload)) = sidecars.take(name, false) {
+                write_new(name, payload, out)?;
             }
-            write_record(out, header, &Payload::Slice(payload))?;
+            if !sidecars.is_paired(name) {
+                write_new(name, payload, out)?;
+            }
         }
         out.write_all(&bytes[self.trailer..])?;
         Ok(())
     }
 }
 
+// New AppleDouble files by the key of the file they describe. macOS only
+// applies one that comes directly before that file.
+struct Sidecars<'a> {
+    pending: BTreeMap<String, &'a (String, Vec<u8>)>,
+    // Those written along with their owner, before or later.
+    paired: BTreeSet<&'a str>,
+}
+
+impl<'a> Sidecars<'a> {
+    fn new(additions: &'a [(String, Vec<u8>)]) -> Self {
+        #[cfg(feature = "macintosh")]
+        let pending: BTreeMap<_, _> = {
+            use crate::formats::macintosh::apple_double::{data_fork_path, is_apple_double_file};
+            additions
+                .iter()
+                .filter(|(_, data)| is_apple_double_file(data))
+                .filter_map(|new| Some((link_key(&data_fork_path(&new.0)?), new)))
+                .collect()
+        };
+        #[cfg(not(feature = "macintosh"))]
+        let pending = BTreeMap::<String, &'a (String, Vec<u8>)>::new();
+        let mut paired = BTreeSet::new();
+        if !pending.is_empty() {
+            for (name, _) in additions {
+                if let Some(new) = pending.get(&link_key(name)) {
+                    let new: &'a (String, Vec<u8>) = new;
+                    paired.insert(new.0.as_str());
+                }
+            }
+        }
+        Self { pending, paired }
+    }
+
+    fn take(&mut self, owner: &str, deleted: bool) -> Option<&'a (String, Vec<u8>)> {
+        if self.pending.is_empty() || deleted {
+            return None;
+        }
+        let found = self.pending.remove(&link_key(owner))?;
+        self.paired.insert(&found.0);
+        Some(found)
+    }
+
+    fn is_paired(&self, name: &str) -> bool {
+        self.paired.contains(name)
+    }
+}
+
+fn write_link(bytes: &[u8], member: &Member, out: &mut dyn Write) -> Result<()> {
+    let header: [u8; BLOCK] = bytes[member.header..member.data.start].try_into().unwrap();
+    if parse_number(field(&header, SIZE)) == Some(0) {
+        out.write_all(&header)?;
+        return Ok(());
+    }
+    write_record(out, header, &Payload::Slice(&[]))
+}
+
+// The mode bits that the ustar field can hold beside new permissions.
+fn stored_mode(header: &[u8]) -> Result<u32> {
+    parse_number(field(header, MODE))
+        .and_then(|mode| u32::try_from(mode).ok())
+        .filter(|&mode| mode <= 0o7_777_777)
+        .ok_or_else(|| unsupported("unreadable mode field"))
+}
+
+// Put a time into the pax headers of a member, which take precedence over the
+// ustar field: into the last such record, or a new one if it is `needed`.
+// Returns whether that took a new header.
+fn write_pax_time(
+    bytes: &[u8],
+    member: &Member,
+    seconds: i64,
+    needed: bool,
+    cursor: &mut usize,
+    out: &mut Vec<u8>,
+) -> Result<bool> {
+    let value = seconds.to_string();
+    let bodies = || {
+        let ranges = member.extensions.iter().rev();
+        ranges.filter_map(|range| Some((range, pax_body(&bytes[range.clone()])?)))
+    };
+    let last_time = |rest| {
+        (PaxRecords { rest })
+            .enumerate()
+            .filter(|(_, (key, _))| *key == b"mtime")
+            .last()
+            .map(|(i, _)| i)
+    };
+    let dated = bodies().find_map(|(range, rest)| Some((range, rest, Some(last_time(rest)?))));
+    let place = dated.or_else(|| {
+        let (range, rest) = bodies().next().filter(|_| needed)?;
+        Some((range, rest, None))
+    });
+    let mut pax = Vec::new();
+    let Some((range, rest, time_at)) = place else {
+        if needed {
+            out.extend_from_slice(&bytes[*cursor..member.header]);
+            *cursor = member.header;
+            let mut header = new_header(b'x');
+            set_path(&mut header, "PaxHeaders/unretro");
+            append_pax(&mut pax, b"mtime", value.as_bytes());
+            write_record(out, header, &Payload::Slice(&pax))?;
+        }
+        return Ok(needed);
+    };
+    for (i, (key, old)) in (PaxRecords { rest }).enumerate() {
+        let changes = time_at == Some(i);
+        append_pax(&mut pax, key, if changes { value.as_bytes() } else { old });
+    }
+    if time_at.is_none() {
+        append_pax(&mut pax, b"mtime", value.as_bytes());
+    }
+    out.extend_from_slice(&bytes[*cursor..range.start]);
+    let header = bytes[range.start..][..BLOCK].try_into().unwrap();
+    write_record(out, header, &Payload::Slice(&pax))?;
+    *cursor = range.end;
+    Ok(false)
+}
+
+// Append a regular file; returns whether its name took a pax header.
+fn write_new(name: &str, payload: &[u8], out: &mut dyn Write) -> Result<bool> {
+    let mut header = new_header(b'0');
+    let long = !set_path(&mut header, name);
+    if long {
+        let mut pax_header = new_header(b'x');
+        set_path(&mut pax_header, "PaxHeaders/unretro");
+        write_record(out, pax_header, &Payload::Slice(&pax_path_record(name)))?;
+        set_path(&mut header, "PaxFile");
+    }
+    write_record(out, header, &Payload::Slice(payload))?;
+    Ok(long)
+}
+
 // A pax hard link can carry its own copy of the data, which extraction writes
-// over the target. Replacing only the target would be undone.
+// over the target, along with its attributes. Changing only the target would be
+// undone.
 fn protect_linked_data(members: &mut [Member]) {
     let mut pending: Vec<usize> = (0..members.len())
         .filter(|&i| members[i].hardlink && !members[i].data.is_empty())
@@ -438,6 +727,7 @@ fn protect_linked_data(members: &mut [Member]) {
             .unwrap_or_default()
         {
             members[i].replaceable = false;
+            members[i].overwritten = true;
             if members[i].hardlink {
                 pending.push(i);
             }
@@ -567,6 +857,13 @@ fn append_pax(out: &mut Vec<u8>, key: &[u8], value: &[u8]) {
     out.push(b'\n');
 }
 
+fn set_checksum(header: &mut [u8; BLOCK]) {
+    let checksum = CHECKSUM.0..CHECKSUM.0 + CHECKSUM.1;
+    header[checksum.clone()].fill(b' ');
+    let sum: u32 = header.iter().map(|&b| u32::from(b)).sum();
+    header[checksum].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+}
+
 fn write_record(out: &mut dyn Write, mut header: [u8; BLOCK], data: &Payload<'_>) -> Result<()> {
     let len = data.len() as u64;
     if len > 0o77_777_777_777 {
@@ -575,10 +872,7 @@ fn write_record(out: &mut dyn Write, mut header: [u8; BLOCK], data: &Payload<'_>
         ));
     }
     header[124..136].copy_from_slice(format!("{len:011o}\0").as_bytes());
-    let checksum = CHECKSUM.0..CHECKSUM.0 + CHECKSUM.1;
-    header[checksum.clone()].fill(b' ');
-    let sum: u32 = header.iter().map(|&b| u32::from(b)).sum();
-    header[checksum].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+    set_checksum(&mut header);
     out.write_all(&header)?;
     data.write_to(out)?;
     out.write_all(&[0; BLOCK][..(BLOCK - data.len() % BLOCK) % BLOCK])?;

@@ -213,9 +213,13 @@ impl Namespace {
     pub fn add(&mut self, key: String, index: usize) {
         self.insert(key, Slot::Added(index));
     }
+    // Take back the most recent `add`.
+    pub fn remove_added(&mut self, backend: &dyn ArchiveEditor, path: &str) {
+        self.entries.remove(&storage_key(backend, &canonical(path)));
+    }
 }
 
-fn safe(path: &str) -> bool {
+pub(super) fn safe(path: &str) -> bool {
     !path.is_empty()
         && !path.starts_with('/')
         && !path.split('/').any(|part| part == "..")
@@ -226,7 +230,7 @@ fn file_spelling(path: &str) -> bool {
     !matches!(path.rsplit('/').next(), None | Some("" | "."))
 }
 
-fn canonical(path: &str) -> String {
+pub(super) fn canonical(path: &str) -> String {
     let mut parts = Vec::new();
     for part in path.split('/') {
         match part {
@@ -252,6 +256,6 @@ fn encode_fork(backend: &dyn ArchiveEditor, mut key: String) -> String {
     key
 }
 
-fn storage_key(backend: &dyn ArchiveEditor, path: &str) -> String {
+pub(super) fn storage_key(backend: &dyn ArchiveEditor, path: &str) -> String {
     encode_fork(backend, backend.key(path))
 }

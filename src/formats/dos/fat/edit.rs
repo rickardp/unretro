@@ -1,8 +1,9 @@
-use super::{Bpb, FatType, FatVolume, is_fat_boot_sector, parse_short_name};
+use super::{Bpb, FatType, FatVolume, creation_time, is_fat_boot_sector, parse_short_name};
 use crate::{
     EditErrorKind, Error, Result,
     edit::{
         ArchiveEditor, MemberData, MemberName, Payload,
+        attributes::{AttributeEdits, FileAttributes, encode},
         budget::{Budget, limit_error},
     },
 };
@@ -17,6 +18,8 @@ struct Record {
     alias: bool,
     directory: bool,
     protected: bool,
+    // Only its own attributes protect the file, not those of a directory.
+    unlockable: bool,
     first: u32,
     size: usize,
     slot: usize,
@@ -75,7 +78,125 @@ fn join(dir: &str, name: &str) -> String {
     }
 }
 
+// Whether `name` can be its own short name.
+fn fits_short(name: &str) -> bool {
+    let (base, ext) = name.split_once('.').unwrap_or((name, ""));
+    (1..=8).contains(&base.len())
+        && ext.len() <= 3
+        && [base, ext].iter().all(|part| {
+            part.bytes()
+                .all(|b| b.is_ascii_graphic() && !b"\"*+,./:;<=>?[\\]|".contains(&b))
+        })
+}
+// The alias Windows gives a name that does not fit: `BASE~n.EXT`.
+fn numbered_alias(name: &str, taken: &BTreeSet<String>) -> Result<[u8; 11]> {
+    let name = name.trim_start_matches(['.', ' ']);
+    let (base, ext) = name.rsplit_once('.').unwrap_or((name, ""));
+    let field = |part: &str, len: usize| -> String {
+        part.chars()
+            .filter(|c| !matches!(c, ' ' | '.'))
+            .map(|c| match c {
+                '+' | ',' | ';' | '=' | '[' | ']' => '_',
+                c => c.to_ascii_uppercase(),
+            })
+            .take(len)
+            .collect()
+    };
+    let ext = field(ext, 3);
+    for n in 1..1_000_000 {
+        let tail = format!("~{n}");
+        let mut raw = [b' '; 11];
+        let base = field(base, 8 - tail.len()) + &tail;
+        raw[..base.len()].copy_from_slice(base.as_bytes());
+        raw[8..8 + ext.len()].copy_from_slice(ext.as_bytes());
+        if !taken.contains(&parse_short_name(&raw).to_ascii_lowercase()) {
+            return Ok(raw);
+        }
+    }
+    Err(Error::unsupported("no free FAT short name"))
+}
+// Offsets of a directory's slots, up to its end marker.
+fn slots(volume: &FatVolume<'_>, first: u32) -> Vec<usize> {
+    let g = &volume.geometry;
+    let root = &volume.data[g.root_dir_offset..][..usize::from(g.root_entry_count) * 32];
+    (first == 0)
+        .then_some(root)
+        .into_iter()
+        .chain(volume.cluster_chain(first, usize::MAX))
+        .flat_map(|part| {
+            let at = part.as_ptr() as usize - volume.data.as_ptr() as usize;
+            (at..at + part.len()).step_by(32)
+        })
+        .take_while(|&at| volume.data[at] != 0)
+        .collect()
+}
+
 impl FatEditor {
+    // `fatfs` gives `.x` a blank base and overlooks long names spelled like an alias.
+    fn repair_aliases(&self, image: &mut [u8], adds: &[(String, Vec<u8>)]) -> Result<()> {
+        let mut added = BTreeMap::<String, BTreeSet<&str>>::new();
+        for (path, _) in adds {
+            let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+            added
+                .entry(parent.to_ascii_lowercase())
+                .or_default()
+                .insert(name);
+        }
+        for (parent, added) in added {
+            let volume = FatVolume::parse(image)?;
+            let first = if parent.is_empty() {
+                match volume.geometry.fat_type {
+                    FatType::Fat32 => volume.geometry.root_cluster,
+                    _ => 0,
+                }
+            } else {
+                self.entries
+                    .iter()
+                    .find(|r| r.directory && !r.alias && r.name.eq_ignore_ascii_case(&parent))
+                    .ok_or_else(|| invalid("missing directory"))?
+                    .first
+            };
+            let mut taken = BTreeSet::new();
+            let mut new = Vec::new();
+            let mut long = Vec::new();
+            for at in slots(&volume, first) {
+                let slot = &volume.data[at..at + 32];
+                if slot[0] == 0xe5 || slot[11] == 0xf {
+                    if slot[0] != 0xe5 {
+                        long.push(at);
+                    }
+                    continue;
+                }
+                let long = std::mem::take(&mut long);
+                if slot[11] & 8 != 0 {
+                    continue;
+                }
+                let short = parse_short_name(slot).to_ascii_lowercase();
+                if !long.is_empty() {
+                    let parts: Vec<_> = long.iter().map(|&at| &volume.data[at..at + 32]).collect();
+                    let name = decode_lfn(&parts, slot)?;
+                    taken.insert(name.to_ascii_lowercase());
+                    if added.contains(name.as_str()) && !fits_short(&name) {
+                        new.push((at, long, name, short));
+                        continue;
+                    }
+                }
+                taken.insert(short);
+            }
+            for (at, long, name, short) in new {
+                if image[at] != b' ' && taken.insert(short) {
+                    continue;
+                }
+                let alias = numbered_alias(&name, &taken)?;
+                taken.insert(parse_short_name(&alias).to_ascii_lowercase());
+                image[at..at + 11].copy_from_slice(&alias);
+                for slot in long {
+                    image[slot + 13] = lfn_checksum(&alias);
+                }
+            }
+        }
+        Ok(())
+    }
     pub(crate) fn open(bytes: &[u8], budget: &mut Budget) -> Result<Self> {
         if !is_fat_boot_sector(bytes) {
             return Err(invalid("invalid boot sector"));
@@ -345,6 +466,7 @@ impl<'a> Scan<'a, '_> {
                     alias: false,
                     directory,
                     protected: locked,
+                    unlockable: !protected && !directory,
                     first: cluster,
                     size,
                     slot,
@@ -355,6 +477,7 @@ impl<'a> Scan<'a, '_> {
                         alias: true,
                         directory,
                         protected: true,
+                        unlockable: false,
                         first: 0,
                         size: 0,
                         slot,
@@ -408,10 +531,13 @@ impl<'a> Scan<'a, '_> {
         Ok(())
     }
 }
-fn decode_lfn(slots: &[&[u8]], short: &[u8]) -> Result<String> {
-    let checksum = short[..11]
+fn lfn_checksum(short: &[u8]) -> u8 {
+    short[..11]
         .iter()
-        .fold(0u8, |c, b| c.rotate_right(1).wrapping_add(*b));
+        .fold(0u8, |c, b| c.rotate_right(1).wrapping_add(*b))
+}
+fn decode_lfn(slots: &[&[u8]], short: &[u8]) -> Result<String> {
+    let checksum = lfn_checksum(short);
     let mut units = Vec::new();
     for (i, s) in slots.iter().rev().enumerate() {
         let seq = (i + 1) as u8 | if i + 1 == slots.len() { 0x40 } else { 0 };
@@ -454,6 +580,60 @@ impl ArchiveEditor for FatEditor {
             ));
         }
         Ok(())
+    }
+    fn check_attributes(
+        &self,
+        _: &[u8],
+        _: Option<usize>,
+        attributes: &FileAttributes,
+    ) -> Result<FileAttributes> {
+        let rest = encode::check_modified(attributes, encode::dos_long)?;
+        attributes.created.map(encode::dos_long).transpose()?;
+        Ok(FileAttributes {
+            created: None,
+            dos_attributes: None,
+            ..rest
+        })
+    }
+    fn set_attributes(
+        &self,
+        mut archive: Vec<u8>,
+        mut edits: AttributeEdits,
+        budget: &mut Budget,
+    ) -> Result<Vec<u8>> {
+        let written = Self::open(&archive, budget)?;
+        for r in written.entries.iter().filter(|r| !r.alias && !r.directory) {
+            let Some(attributes) = edits.take(&written, &r.name) else {
+                continue;
+            };
+            let slot = &mut archive[r.slot..r.slot + 32];
+            if let Some(time) = attributes.modified {
+                slot[22..26].copy_from_slice(&encode::dos_long(time)?);
+            }
+            if let Some(bits) = attributes.dos_attributes {
+                slot[11] = encode::dos_bits(slot[11], bits);
+            }
+            // An equal time can hold more hundredths than `time` tells.
+            if let Some(time) = attributes
+                .created
+                .filter(|time| creation_time(slot) != Some(*time))
+            {
+                // Units of 10 ms on top of the two-second time.
+                slot[13] = (time.seconds & 1) as u8 * 100;
+                slot[14..18].copy_from_slice(&encode::dos_long(time)?);
+            }
+        }
+        edits.finish()?;
+        Ok(archive)
+    }
+    fn can_unlock(&self, i: usize) -> bool {
+        self.entries[i].unlockable
+    }
+    fn can_set_attributes(&self, i: usize) -> Result<()> {
+        if self.can_unlock(i) {
+            return Ok(());
+        }
+        self.can_replace(i)
     }
     fn can_delete(&self, i: usize) -> Result<()> {
         self.can_replace(i)
@@ -529,7 +709,12 @@ impl ArchiveEditor for FatEditor {
                 data.write_to(&mut file)?;
                 file.flush()?;
             }
-            for (name, bytes) in adds {
+            // Names that serve as their own alias go first, before `fatfs` can
+            // give that alias to another file.
+            let (short, long): (Vec<_>, Vec<_>) = adds
+                .iter()
+                .partition(|(path, _)| fits_short(path.rsplit('/').next().unwrap_or_default()));
+            for (name, bytes) in short.into_iter().chain(long) {
                 self.validate_size(0, bytes.len())?;
                 match root.open_file(name) {
                     Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -559,7 +744,20 @@ impl ArchiveEditor for FatEditor {
             return Err(invalid("volume size changed"));
         }
         disk.rewind()?;
-        io::copy(&mut disk, out)?;
+        if adds
+            .iter()
+            .any(|(path, _)| !fits_short(path.rsplit('/').next().unwrap_or_default()))
+        {
+            let mut image = Vec::new();
+            image
+                .try_reserve_exact(bytes.len())
+                .map_err(|_| limit_error("FAT volume"))?;
+            disk.read_to_end(&mut image)?;
+            self.repair_aliases(&mut image, adds)?;
+            out.write_all(&image)?;
+        } else {
+            io::copy(&mut disk, out)?;
+        }
         Ok(())
     }
 }

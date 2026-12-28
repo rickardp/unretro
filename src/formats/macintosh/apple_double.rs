@@ -35,10 +35,7 @@ pub fn data_fork_path(apple_double_path: &str) -> Option<String> {
         return None;
     }
 
-    // Handle macOS ZIP convention: __MACOSX/ prefix
-    let path = apple_double_path
-        .strip_prefix("__MACOSX/")
-        .map_or(apple_double_path, |rest| rest);
+    let path = inside_macosx(apple_double_path).unwrap_or(apple_double_path);
 
     if let Some(last_slash) = path.rfind('/') {
         let dir = &path[..=last_slash];
@@ -53,8 +50,30 @@ pub fn data_fork_path(apple_double_path: &str) -> Option<String> {
     None
 }
 
+/// The path below the `__MACOSX/` tree in which Finder's ZIP files keep the
+/// AppleDouble files of everything else.
+pub(crate) fn inside_macosx(path: &str) -> Option<&str> {
+    let mut path = path;
+    while let Some(rest) = path.strip_prefix("./") {
+        path = rest;
+    }
+    path.strip_prefix("__MACOSX/")
+}
+
+/// The AppleDouble file beside a file. `__MACOSX/._name` describes `name`, so
+/// one for `__MACOSX/name` is a level further down.
+#[cfg(any(test, feature = "edit"))]
 #[must_use]
 pub fn sidecar_path(data_path: &str) -> String {
+    let beside = beside(data_path);
+    if inside_macosx(data_path).is_some() {
+        format!("__MACOSX/{beside}")
+    } else {
+        beside
+    }
+}
+
+fn beside(data_path: &str) -> String {
     data_path.rfind('/').map_or_else(
         || format!("._{data_path}"),
         |last_slash| {
@@ -67,15 +86,21 @@ pub fn sidecar_path(data_path: &str) -> String {
 
 #[must_use]
 pub fn resource_fork_paths(data_path: &str) -> Vec<String> {
-    let standard = sidecar_path(data_path);
-    let macosx = format!("__MACOSX/{standard}");
-    vec![standard, macosx]
+    let macosx = format!("__MACOSX/{}", beside(data_path));
+    if inside_macosx(data_path).is_some() {
+        vec![macosx]
+    } else {
+        vec![beside(data_path), macosx]
+    }
 }
 
 #[derive(Debug)]
 pub struct AppleDoubleFile {
     pub resource_fork: Vec<u8>,
     metadata: Metadata,
+    // Whether there is a dates record, even one holding unknown times.
+    #[cfg(feature = "edit")]
+    pub(crate) has_dates: bool,
 }
 
 impl AppleDoubleFile {
@@ -84,7 +109,14 @@ impl AppleDoubleFile {
         Ok(Self {
             resource_fork: fields.resource_fork.to_vec(),
             metadata: fields.metadata(),
+            #[cfg(feature = "edit")]
+            has_dates: fields.has_dates,
         })
+    }
+
+    #[cfg(feature = "edit")]
+    pub(crate) fn metadata(&self) -> &Metadata {
+        &self.metadata
     }
 
     // The data file's metadata with what the sidecar adds to it, or `None`
@@ -113,6 +145,8 @@ struct AppleDoubleFields<'a> {
     creator: Option<[u8; 4]>,
     finder_flags: u16,
     times: AppleTimes,
+    #[cfg(feature = "edit")]
+    has_dates: bool,
 }
 
 impl<'a> AppleDoubleFields<'a> {
@@ -144,6 +178,8 @@ impl<'a> AppleDoubleFields<'a> {
         let mut creator = None;
         let mut finder_flags = 0;
         let mut times = AppleTimes::default();
+        #[cfg(feature = "edit")]
+        let mut has_dates = false;
 
         for i in 0..num_entries {
             let entry_offset = 26 + i * 12;
@@ -198,7 +234,13 @@ impl<'a> AppleDoubleFields<'a> {
                     ]);
                     finder_flags = finder_info_flags(body);
                 }
-                ENTRY_FILE_DATES => times = AppleTimes::read(body),
+                ENTRY_FILE_DATES => {
+                    times = AppleTimes::read(body);
+                    #[cfg(feature = "edit")]
+                    {
+                        has_dates = true;
+                    }
+                }
                 _ => {}
             }
         }
@@ -209,6 +251,8 @@ impl<'a> AppleDoubleFields<'a> {
             creator,
             finder_flags,
             times,
+            #[cfg(feature = "edit")]
+            has_dates,
         })
     }
 }
@@ -355,6 +399,13 @@ mod tests {
         assert_eq!(sidecar_path("file"), "._file");
         assert_eq!(sidecar_path("dir/file"), "dir/._file");
         assert_eq!(sidecar_path("a/b/test.txt"), "a/b/._test.txt");
+        // Whichever file it is for, it leads back to that one only.
+        for path in ["file", "a/file", "__MACOSX/file", "__MACOSX/a/file"] {
+            assert!(resource_fork_paths(path).contains(&sidecar_path(path)));
+            for sidecar in resource_fork_paths(path) {
+                assert_eq!(data_fork_path(&sidecar).as_deref(), Some(path));
+            }
+        }
     }
 
     #[test]

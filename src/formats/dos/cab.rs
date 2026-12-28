@@ -452,7 +452,8 @@ impl CabContainer {
                 let path = format!("{}/{}", self.prefix, self.path_of(member));
                 let metadata = Metadata::new()
                     .with_compression_method(name.as_str())
-                    .with_modified(Timestamp::from_dos(file.date, file.time));
+                    .with_modified(Timestamp::from_dos(file.date, file.time))
+                    .with_dos_word(Some(u32::from(file.attributes)));
                 let entry = Entry::new(&path, &self.prefix, data).with_metadata(&metadata);
                 if !visitor(&entry)? {
                     return Ok(());

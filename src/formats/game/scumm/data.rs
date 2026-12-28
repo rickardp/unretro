@@ -59,7 +59,7 @@ struct ScummEntry {
 pub struct ScummContainer {
     prefix: String,
     entries: Vec<ScummEntry>,
-    path_index: FastMap<String, usize>,
+    path_index: crate::formats::PathIndex,
 }
 
 impl ScummContainer {
@@ -80,8 +80,7 @@ impl ScummContainer {
         let entries = extract_all_chunks(working_data, &prefix)?;
 
         // Build case-insensitive lookup index
-        let path_index =
-            crate::formats::build_path_index(entries.iter().enumerate().map(|(i, e)| (i, &e.path)));
+        let path_index = crate::formats::PathIndex::new(entries.iter().map(|e| e.path.as_str()));
 
         Ok(Self {
             prefix,
@@ -203,10 +202,14 @@ impl Container for ScummContainer {
     }
 
     fn get_file(&self, path: &str) -> Option<&[u8]> {
-        let lower = path.to_lowercase();
         self.path_index
-            .get(&lower)
-            .map(|&idx| self.entries[idx].data.as_slice())
+            .find(path)
+            .map(|idx| self.entries[idx].data.as_slice())
+    }
+
+    #[cfg(any(feature = "macintosh", feature = "dos"))]
+    fn sibling_key(&self, path: &str) -> String {
+        self.path_index.key(path)
     }
 }
 

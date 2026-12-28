@@ -115,7 +115,12 @@ impl Case {
         let text = self.list("tree", inner);
         text.lines()
             .skip(1)
-            .map(|line| line.trim_end_matches(" [-rwxr-xr-x]").to_string())
+            .map(|line| {
+                // The two archives store different modes.
+                line.trim_end_matches(" [-rwxr-xr-x]")
+                    .trim_end_matches(" [-rw-r--r--]")
+                    .to_string()
+            })
             .collect()
     }
 }

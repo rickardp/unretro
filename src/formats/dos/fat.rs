@@ -503,6 +503,7 @@ impl<'a> FatVolume<'a> {
                             u16::from_le_bytes([entry[22], entry[23]]),
                         ),
                         created: creation_time(entry),
+                        attributes,
                     });
                 }
             }
@@ -519,6 +520,7 @@ struct FatFileEntry {
     data: Vec<u8>,
     modified: Option<Timestamp>,
     created: Option<Timestamp>,
+    attributes: u8,
 }
 
 // Creation time at 14 and date at 16, zero before MS-DOS 7. Byte 13 adds 0 to
@@ -617,7 +619,7 @@ fn assemble_lfn(fragments: &mut [(u8, String)]) -> String {
 pub struct FatContainer {
     prefix: String,
     entries: Vec<FatFileEntry>,
-    name_index: FastMap<String, usize>,
+    name_index: crate::formats::PathIndex,
     skipped: usize,
 }
 
@@ -644,9 +646,8 @@ impl FatContainer {
         all_entries.sort_by(|a, b| a.path.cmp(&b.path));
 
         // Build case-insensitive lookup (with full prefix paths)
-        let name_index = crate::formats::build_path_index(
-            all_entries.iter().enumerate().map(|(i, e)| (i, &e.path)),
-        );
+        let name_index =
+            crate::formats::PathIndex::new(all_entries.iter().map(|e| e.path.as_str()));
 
         Ok(Self {
             prefix,
@@ -667,13 +668,9 @@ impl Container for FatContainer {
             let path = format!("{}/{}", self.prefix, sanitize_archive_path(&entry.path));
             let metadata = Metadata::new()
                 .with_modified(entry.modified)
-                .with_created(entry.created);
-            let e = Entry::new(&path, &self.prefix, &entry.data);
-            let e = if metadata.is_empty() {
-                e
-            } else {
-                e.with_metadata(&metadata)
-            };
+                .with_created(entry.created)
+                .with_dos_word(Some(u32::from(entry.attributes)));
+            let e = Entry::new(&path, &self.prefix, &entry.data).with_metadata(&metadata);
 
             if !visitor(&e)? {
                 break;
@@ -700,10 +697,14 @@ impl Container for FatContainer {
     }
 
     fn get_file(&self, path: &str) -> Option<&[u8]> {
-        let lower = path.to_lowercase();
         self.name_index
-            .get(&lower)
-            .map(|&idx| self.entries[idx].data.as_slice())
+            .find(path)
+            .map(|idx| self.entries[idx].data.as_slice())
+    }
+
+    #[cfg(any(feature = "macintosh", feature = "dos"))]
+    fn sibling_key(&self, path: &str) -> String {
+        self.name_index.key(path)
     }
 }
 

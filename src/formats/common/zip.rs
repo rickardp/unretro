@@ -1,7 +1,7 @@
 #[cfg(feature = "edit")]
 pub(crate) mod edit;
 
-use crate::compat::{FastMap, String, Vec, format};
+use crate::compat::{String, Vec, format};
 use crate::error::{Error, Result};
 use crate::format::ContainerFormat;
 use crate::limits::max_decompressed_size;
@@ -44,10 +44,17 @@ const EXTRA_UNICODE_PATH: u16 = 0x7075;
 // Info-ZIP extended timestamp: a flags byte, then the modification time as
 // signed Unix seconds when bit 0 is set.
 const EXTRA_UNIX_TIME: u16 = 0x5455;
+const EXTRA_NTFS: u16 = 0x000a;
+const EXTRA_OLD_UNIX: u16 = 0x5855;
+// In 100 ns units since 1601.
+const NTFS_SECOND: u64 = 10_000_000;
+const NTFS_EPOCH: i64 = 11_644_473_600;
 
 // "Version made by" hosts (APPNOTE 4.4.2.2) whose file systems reserve the
 // backslash as the path separator.
 const HOST_FAT: u8 = 0;
+const HOST_UNIX: u8 = 3;
+const HOST_DARWIN: u8 = 19;
 const HOST_HPFS: u8 = 6;
 const HOST_NTFS: u8 = 10;
 const HOST_VFAT: u8 = 14;
@@ -92,7 +99,7 @@ struct ZipEntry {
 pub struct ZipContainer {
     prefix: String,
     entries: Vec<ZipEntry>,
-    path_index: FastMap<String, usize>,
+    path_index: crate::formats::PathIndex,
     empty_directories: Vec<String>,
     skipped: Option<String>,
 }
@@ -167,29 +174,63 @@ fn decode_cp437(raw: &[u8]) -> String {
         .collect()
 }
 
-// The UTC time of an extended timestamp field when there is one, else the
-// zone-less MS-DOS time and date of the header (APPNOTE 4.4.6).
-fn modified_time(header: &[u8], extra: &[u8]) -> Option<Timestamp> {
-    let unix = extra_field(extra, EXTRA_UNIX_TIME).and_then(|field| match field {
-        [flags, a, b, c, d, ..] if flags & 1 != 0 => {
-            Some(Timestamp::utc(i64::from(i32::from_le_bytes([
-                *a, *b, *c, *d,
-            ]))))
+// Where an extra field holds the UTC modification time, and its value in
+// seconds. `None` if it holds none, or is cut short.
+fn time_in(id: u16, field: &[u8]) -> Option<(usize, i64)> {
+    let seconds = |at| le32(field, at).map(|time| (at, i64::from(time as i32)));
+    match id {
+        EXTRA_UNIX_TIME => seconds(1).filter(|_| field.first().is_some_and(|flags| flags & 1 != 0)),
+        // The access time comes first.
+        EXTRA_OLD_UNIX => seconds(4),
+        // APPNOTE 4.5.5: attribute 1 starts with the modification time.
+        EXTRA_NTFS => {
+            let mut at = 4;
+            loop {
+                let size = usize::from(le16(field, at + 2)?);
+                let body = field.get(at + 4..at + 4 + size)?;
+                if le16(field, at)? == 1 && size >= 24 {
+                    let ticks = le64(body, 0).filter(|&ticks| ticks != 0)?;
+                    return Some((at + 4, (ticks / NTFS_SECOND) as i64 - NTFS_EPOCH));
+                }
+                at += 4 + size;
+            }
         }
         _ => None,
-    });
-    unix.or_else(|| Timestamp::from_dos(le16(header, 14)?, le16(header, 12)?))
+    }
+}
+
+fn utc_time(extra: &[u8]) -> Option<Timestamp> {
+    [EXTRA_UNIX_TIME, EXTRA_NTFS, EXTRA_OLD_UNIX]
+        .iter()
+        .find_map(|&id| time_in(id, extra_field(extra, id)?))
+        .map(|(_, seconds)| Timestamp::utc(seconds))
+}
+
+// A UTC time in the extra fields when there is one, else the zone-less MS-DOS
+// time and date of the header (APPNOTE 4.4.6).
+fn modified_time(header: &[u8], extra: &[u8]) -> Option<Timestamp> {
+    utc_time(extra).or_else(|| Timestamp::from_dos(le16(header, 14)?, le16(header, 12)?))
+}
+
+// "Version made by" hosts whose external attributes (APPNOTE 4.4.15) are those
+// of MS-DOS in the low byte, or hold an `st_mode` in the upper half.
+fn is_dos_host(host: u8) -> bool {
+    matches!(host, HOST_FAT | HOST_HPFS | HOST_NTFS | HOST_VFAT)
+}
+
+fn is_unix_host(host: u8) -> bool {
+    matches!(host, HOST_UNIX | HOST_DARWIN)
 }
 
 fn entry_metadata(entry: &CentralEntry<'_>) -> Option<Metadata> {
-    let method = compression_name(entry.method);
-    (method.is_some() || entry.modified.is_some()).then(|| {
-        let metadata = Metadata::new().with_modified(entry.modified);
-        match method {
-            Some(name) => metadata.with_compression_method(name),
-            None => metadata,
-        }
-    })
+    let mut metadata = Metadata::new()
+        .with_modified(entry.modified)
+        .with_dos_word(is_dos_host(entry.host).then_some(entry.attributes))
+        .with_unix_mode(is_unix_host(entry.host).then_some(entry.attributes >> 16));
+    if let Some(name) = compression_name(entry.method) {
+        metadata = metadata.with_compression_method(name);
+    }
+    (!metadata.is_empty()).then_some(metadata)
 }
 
 fn extra_field(extra: &[u8], id: u16) -> Option<&[u8]> {
@@ -386,6 +427,7 @@ struct CentralEntry<'a> {
     uncompressed: u64,
     local_offset: u64,
     disk: u32,
+    attributes: u32,
     raw_name: &'a [u8],
     extra: &'a [u8],
     len: usize,
@@ -450,6 +492,7 @@ fn parse_central_entry(directory: &[u8]) -> Result<CentralEntry<'_>> {
         uncompressed,
         local_offset,
         disk,
+        attributes: le32(header, 38).ok_or_else(truncated)?,
         raw_name,
         extra,
         len,
@@ -457,13 +500,13 @@ fn parse_central_entry(directory: &[u8]) -> Result<CentralEntry<'_>> {
 }
 
 // The central directory is authoritative; the local header is read only for
-// the lengths of its own name and extra field, which may differ.
-fn compressed_data<'a>(
+// its extra field and the lengths, which may differ. Returns that and the data.
+fn local_parts<'a>(
     data: &'a [u8],
     base: usize,
     entry: &CentralEntry<'_>,
     name: &str,
-) -> Result<&'a [u8]> {
+) -> Result<(&'a [u8], &'a [u8])> {
     let local = usize::try_from(entry.local_offset)
         .ok()
         .and_then(|offset| base.checked_add(offset))
@@ -486,7 +529,11 @@ fn compressed_data<'a>(
         .ok_or_else(out_of_bounds)?;
     let len = usize::try_from(entry.compressed).map_err(|_| out_of_bounds())?;
     let end = start.checked_add(len).ok_or_else(out_of_bounds)?;
-    data.get(start..end).ok_or_else(out_of_bounds)
+    let extra = data.get(start - extra_len..start);
+    Ok((
+        extra.ok_or_else(out_of_bounds)?,
+        data.get(start..end).ok_or_else(out_of_bounds)?,
+    ))
 }
 
 fn decode_lzma(compressed: &[u8], entry: &CentralEntry<'_>, name: &str) -> Result<Vec<u8>> {
@@ -572,7 +619,7 @@ fn extract(
             "output exceeds the size budget for this archive",
         ));
     }
-    let compressed = compressed_data(data, base, entry, name)?;
+    let (extra, compressed) = local_parts(data, base, entry, name)?;
     if method == METHOD_STORED && compressed.len() as u64 != declared {
         return Err(entry_error(
             name,
@@ -588,7 +635,7 @@ fn extract(
     // central headers that alias one local entry from multiplying its output.
     *input_left = compressed
         .len()
-        .checked_add(LOCAL_HEADER_LEN)
+        .checked_add(LOCAL_HEADER_LEN + extra.len())
         .and_then(|cost| input_left.checked_sub(cost))
         .ok_or_else(|| entry_error(name, "data overlaps other entries"))?;
 
@@ -675,7 +722,7 @@ fn entry_name_with_extra(entry: &CentralEntry<'_>, extra: &[u8]) -> String {
 fn normalize_zip_name(mut name: String, host: u8) -> String {
     // APPNOTE 4.4.17.1 requires forward slashes; where the host cannot
     // have a backslash in a file name it was meant as a separator.
-    if matches!(host, HOST_FAT | HOST_HPFS | HOST_NTFS | HOST_VFAT) && name.contains('\\') {
+    if is_dos_host(host) && name.contains('\\') {
         name = name.replace('\\', "/");
     }
     name
@@ -703,7 +750,7 @@ impl ZipContainer {
         // records inside the directory range (APPNOTE 4.3.13) end the list.
         let mut parsed = 0u64;
         while parsed < directory.entries || le32(remaining, 0) == Some(CENTRAL_HEADER) {
-            let entry = parse_central_entry(remaining)?;
+            let mut entry = parse_central_entry(remaining)?;
             remaining = remaining.get(entry.len..).unwrap_or(&[]);
             parsed += 1;
 
@@ -720,6 +767,11 @@ impl ZipContainer {
                     // across retained files.
                     file_data.shrink_to_fit();
                     output_left -= file_data.len() as u64;
+                    // Some writers record the UTC time only here.
+                    if entry.modified.is_none_or(|time| time.local) {
+                        let (extra, _) = local_parts(data, base, &entry, &name)?;
+                        entry.modified = utc_time(extra).or(entry.modified);
+                    }
                     entries.push(ZipEntry {
                         path: name,
                         data: file_data,
@@ -737,7 +789,7 @@ impl ZipContainer {
         entries.sort_by(|a, b| a.path.cmp(&b.path));
 
         let path_index =
-            crate::formats::build_path_index(entries.iter().enumerate().map(|(i, e)| (i, &e.path)));
+            crate::formats::PathIndex::new(entries.iter().map(|entry| entry.path.as_str()));
 
         let empty_directories = crate::formats::empty_directories(
             &directories,
@@ -796,11 +848,14 @@ impl Container for ZipContainer {
     }
 
     fn get_file(&self, path: &str) -> Option<&[u8]> {
-        let lower = path.to_lowercase();
         self.path_index
-            .get(&lower)
-            .and_then(|&idx| self.entries.get(idx))
-            .map(|entry| entry.data.as_slice())
+            .find(path)
+            .map(|index| self.entries[index].data.as_slice())
+    }
+
+    #[cfg(any(feature = "macintosh", feature = "dos"))]
+    fn sibling_key(&self, path: &str) -> String {
+        self.path_index.key(path)
     }
 }
 

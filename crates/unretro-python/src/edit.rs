@@ -2,10 +2,10 @@
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use pyo3::exceptions::PyRuntimeError;
+use pyo3::exceptions::{PyOverflowError, PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::PyBytes;
-use unretro::{EditContainer, EditLimits, EditTransaction};
+use pyo3::types::{PyBool, PyBytes, PyDict, PyString};
+use unretro::{EditContainer, EditLimits, EditTransaction, FileAttributes, Timestamp};
 
 use crate::error::to_py_err;
 
@@ -63,6 +63,163 @@ fn closed() -> PyErr {
     PyRuntimeError::new_err("archive transaction has been consumed")
 }
 
+fn wrong_type(key: &str, expected: &str, value: &Bound<'_, PyAny>) -> PyErr {
+    match value.get_type().name() {
+        Ok(name) => PyTypeError::new_err(format!("{key} must be {expected}, not {name}")),
+        Err(error) => error,
+    }
+}
+
+/// An integer from 0 to `max`. Python takes `True` as 1; this does not.
+fn unsigned<T: TryFrom<i64>>(key: &str, value: &Bound<'_, PyAny>, max: &str) -> PyResult<T> {
+    T::try_from(integer(key, value)?).map_err(|_| out_of_range(key, max))
+}
+
+fn out_of_range(key: &str, max: &str) -> PyErr {
+    PyValueError::new_err(format!("{key} must be from 0 to {max}"))
+}
+
+fn integer(key: &str, value: &Bound<'_, PyAny>) -> PyResult<i64> {
+    if value.is_instance_of::<PyBool>() {
+        return Err(wrong_type(key, "an integer", value));
+    }
+    value.extract().map_err(|error: PyErr| {
+        let py = value.py();
+        if error.is_instance_of::<PyTypeError>(py) {
+            wrong_type(key, "an integer", value)
+        } else if error.is_instance_of::<PyOverflowError>(py) {
+            PyValueError::new_err(format!("{key} is out of range"))
+        } else {
+            error
+        }
+    })
+}
+
+fn boolean(key: &str, value: &Bound<'_, PyAny>) -> PyResult<bool> {
+    value
+        .extract()
+        .map_err(|_| wrong_type(key, "True or False", value))
+}
+
+/// Four bytes, four ASCII characters or the `0x` form `Metadata` reports.
+fn os_type(key: &str, value: &Bound<'_, PyAny>) -> PyResult<[u8; 4]> {
+    let code = if let Ok(bytes) = value.cast::<PyBytes>() {
+        bytes.as_bytes().try_into().ok()
+    } else if value.is_instance_of::<PyString>() {
+        let text: String = value.extract()?;
+        match text.strip_prefix("0x") {
+            Some(hex) if hex.len() == 8 && hex.bytes().all(|b| b.is_ascii_hexdigit()) => {
+                u32::from_str_radix(hex, 16).ok().map(u32::to_be_bytes)
+            }
+            _ if text.is_ascii() => text.as_bytes().try_into().ok(),
+            _ => None,
+        }
+    } else {
+        return Err(wrong_type(key, "a string or bytes", value));
+    };
+    code.ok_or_else(|| {
+        PyValueError::new_err(format!("{key} must be 4 ASCII characters or 4 bytes"))
+    })
+}
+
+/// Permission bits, or a string as `Metadata` reports it.
+fn mode(key: &str, value: &Bound<'_, PyAny>) -> PyResult<u32> {
+    if !value.is_instance_of::<PyString>() {
+        let bits = match integer(key, value) {
+            Err(error) if error.is_instance_of::<PyTypeError>(value.py()) => {
+                return Err(wrong_type(key, "an integer or a string", value));
+            }
+            bits => bits?,
+        };
+        return u32::try_from(bits)
+            .ok()
+            .filter(|&bits| bits <= 0o777)
+            .ok_or_else(|| out_of_range(key, "0o777"));
+    }
+    let text: String = value.extract()?;
+    mode_bits(&text).ok_or_else(|| {
+        PyValueError::new_err(format!(
+            "invalid mode string {text:?}, expected the form '-rw-r--r--'"
+        ))
+    })
+}
+
+// The type and the setuid, setgid and sticky bits are checked, then dropped.
+fn mode_bits(text: &str) -> Option<u32> {
+    let (kind, permissions) = text.as_bytes().split_first()?;
+    if !b"-bcdlps".contains(kind) || permissions.len() != 9 {
+        return None;
+    }
+    let mut bits = 0;
+    for (i, &letter) in permissions.iter().enumerate() {
+        let set = match (i, letter) {
+            (_, b'-') | (2 | 5, b'S') | (8, b'T') => false,
+            (2 | 5, b's') | (8, b't') => true,
+            _ if letter == b"rwx"[i % 3] => true,
+            _ => return None,
+        };
+        bits = bits << 1 | u32::from(set);
+    }
+    Some(bits)
+}
+
+/// Collect the attribute keywords, which are named like the `Metadata` properties.
+fn attributes(keywords: Option<&Bound<'_, PyDict>>) -> PyResult<FileAttributes> {
+    let mut out = FileAttributes::new();
+    let (mut modified_local, mut created_local) = (false, false);
+    for (key, value) in keywords.into_iter().flatten() {
+        let key: String = key.extract()?;
+        let key = key.as_str();
+        // Checked first, so a misspelled keyword fails even when it is None.
+        if !matches!(
+            key,
+            "modified"
+                | "modified_is_local"
+                | "created"
+                | "created_is_local"
+                | "mode"
+                | "dos_attributes"
+                | "type_code"
+                | "creator_code"
+                | "finder_flags"
+        ) {
+            return Err(PyTypeError::new_err(format!(
+                "unexpected keyword argument '{key}'"
+            )));
+        }
+        if value.is_none() {
+            continue;
+        }
+        match key {
+            "modified" => out.modified = Some(Timestamp::utc(integer(key, &value)?)),
+            "created" => out.created = Some(Timestamp::utc(integer(key, &value)?)),
+            "modified_is_local" => modified_local = boolean(key, &value)?,
+            "created_is_local" => created_local = boolean(key, &value)?,
+            "mode" => out.mode = Some(mode(key, &value)?),
+            "dos_attributes" => out.dos_attributes = Some(unsigned(key, &value, "0xFF")?),
+            "type_code" => out.type_code = Some(os_type(key, &value)?),
+            "creator_code" => out.creator_code = Some(os_type(key, &value)?),
+            _ => out.finder_flags = Some(unsigned(key, &value, "0xFFFF")?),
+        }
+    }
+    for (name, time, local) in [
+        ("modified", &mut out.modified, modified_local),
+        ("created", &mut out.created, created_local),
+    ] {
+        match time {
+            Some(time) => time.local = local,
+            // `Metadata` reports False for an absent time.
+            None if local => {
+                return Err(PyValueError::new_err(format!(
+                    "{name}_is_local needs {name}"
+                )));
+            }
+            None => {}
+        }
+    }
+    Ok(out)
+}
+
 /// A view of a container in a transaction. Paths are relative to this container.
 #[pyclass(name = "EditContainer", subclass)]
 pub struct PyEditContainer {
@@ -110,14 +267,48 @@ impl PyEditContainer {
         Ok(PyBytes::new(py, &bytes))
     }
 
-    /// Stage a new file.
-    fn add(&self, py: Python<'_>, path: &str, data: &[u8]) -> PyResult<()> {
-        py.detach(|| self.with_container(|view| view.add(path, data)))
+    /// Stage a new file, with attributes named like the `Metadata` properties.
+    ///
+    /// Raises `EditError` (kind `unsupported_metadata`) if the archive cannot store
+    /// an attribute, `ValueError` for a malformed or out-of-range value and
+    /// `TypeError` for a wrong type or an unknown keyword. Nothing is staged then.
+    #[pyo3(signature = (path, data, **attributes))]
+    fn add(
+        &self,
+        py: Python<'_>,
+        path: &str,
+        data: &[u8],
+        attributes: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<()> {
+        let attributes = self::attributes(attributes)?;
+        py.detach(|| self.with_container(|view| view.add_with(path, data, &attributes)))
     }
 
-    /// Stage replacement of an existing file.
-    fn replace(&self, py: Python<'_>, path: &str, data: &[u8]) -> PyResult<()> {
-        py.detach(|| self.with_container(|view| view.replace(path, data)))
+    /// Stage replacement of an existing file. Attributes not given or `None` are
+    /// kept. Raises like `add`.
+    #[pyo3(signature = (path, data, **attributes))]
+    fn replace(
+        &self,
+        py: Python<'_>,
+        path: &str,
+        data: &[u8],
+        attributes: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<()> {
+        let attributes = self::attributes(attributes)?;
+        py.detach(|| self.with_container(|view| view.replace_with(path, data, &attributes)))
+    }
+
+    /// Stage new attributes for a file. Attributes not given or `None` are kept;
+    /// `finder_flags=0` and `dos_attributes=0` clear them. Raises like `add`.
+    #[pyo3(signature = (path, **attributes))]
+    fn set_attributes(
+        &self,
+        py: Python<'_>,
+        path: &str,
+        attributes: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<()> {
+        let attributes = self::attributes(attributes)?;
+        py.detach(|| self.with_container(|view| view.set_attributes(path, &attributes)))
     }
 
     /// Stage deletion of an existing file.

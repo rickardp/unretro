@@ -1,7 +1,7 @@
 #[cfg(feature = "edit")]
 pub(crate) mod edit;
 
-use crate::compat::{FastMap, String, ToString, Vec, format};
+use crate::compat::{String, ToString, Vec, format};
 use crate::error::{Error, Result};
 use crate::format::ContainerFormat;
 use crate::formats::common::crc32::crc32;
@@ -35,6 +35,13 @@ const HOST_MSDOS: u8 = 0;
 const HOST_UNIX: u8 = 2;
 const HOST_OS2: u8 = 5;
 const HOST_NEXT: u8 = 8;
+const HOST_WIN95: u8 = 10;
+const HOST_WIN32: u8 = 11;
+
+// Hosts whose file access mode is the MS-DOS attribute byte.
+fn is_dos_host(host: u8) -> bool {
+    matches!(host, HOST_MSDOS | HOST_OS2 | HOST_WIN95 | HOST_WIN32)
+}
 
 // Decoded output allowed per input byte, on top of the budget floor.
 const OUTPUT_BUDGET_RATIO: u64 = 1024;
@@ -588,6 +595,7 @@ struct ArjEntry {
     method: u8,
     // Permission bits, when the host stores Unix ones.
     mode: Option<u16>,
+    dos_attributes: Option<u32>,
     modified: Option<Timestamp>,
 }
 
@@ -755,6 +763,8 @@ impl SetReader {
                     method: header.method(),
                     mode: matches!(header.host_os(), HOST_UNIX | HOST_NEXT)
                         .then(|| header.access_mode()),
+                    dos_attributes: is_dos_host(header.host_os())
+                        .then(|| u32::from(header.access_mode())),
                     modified: header.modified(),
                 },
             };
@@ -870,7 +880,7 @@ pub struct ArjContainer {
     consumed_volumes: Vec<usize>,
     prefix: String,
     entries: Vec<ArjEntry>,
-    name_index: FastMap<String, usize>,
+    name_index: crate::formats::PathIndex,
     // Why some entries are missing, if any are.
     skipped: Option<String>,
 }
@@ -916,8 +926,7 @@ impl ArjContainer {
             ..
         } = read_set(data, &main, number, next_volume);
 
-        let name_index =
-            crate::formats::build_path_index(entries.iter().enumerate().map(|(i, e)| (i, &e.path)));
+        let name_index = crate::formats::PathIndex::new(entries.iter().map(|e| e.path.as_str()));
 
         Ok(Self {
             prefix,
@@ -939,7 +948,8 @@ impl Container for ArjContainer {
             let path = format!("{}/{}", self.prefix, sanitize_archive_path(&entry.path));
             let mut metadata = Metadata::new()
                 .with_compression_method(method_name(entry.method))
-                .with_modified(entry.modified);
+                .with_modified(entry.modified)
+                .with_dos_word(entry.dos_attributes);
             if let Some(mode) = entry.mode {
                 metadata = metadata.with_mode(unix_mode(mode));
             }
@@ -965,10 +975,14 @@ impl Container for ArjContainer {
     }
 
     fn get_file(&self, path: &str) -> Option<&[u8]> {
-        let lower = path.to_lowercase();
         self.name_index
-            .get(&lower)
-            .map(|&idx| self.entries[idx].data.as_slice())
+            .find(path)
+            .map(|idx| self.entries[idx].data.as_slice())
+    }
+
+    #[cfg(any(feature = "macintosh", feature = "dos"))]
+    fn sibling_key(&self, path: &str) -> String {
+        self.name_index.key(path)
     }
 }
 
@@ -1288,6 +1302,7 @@ mod tests {
                 seen.push((
                     metadata.compression_method.clone().unwrap(),
                     metadata.mode.clone(),
+                    metadata.dos_attributes,
                 ));
                 Ok(true)
             })
@@ -1295,8 +1310,8 @@ mod tests {
         assert_eq!(
             seen,
             vec![
-                ("stored".to_string(), None),
-                ("arj4".to_string(), Some("-rwxr-xr--".to_string())),
+                ("stored".to_string(), None, Some(0)),
+                ("arj4".to_string(), Some("-rwxr-xr--".to_string()), None),
             ]
         );
     }

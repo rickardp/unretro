@@ -1062,7 +1062,7 @@ pub fn is_bfs_image(data: &[u8]) -> bool {
 pub struct BfsContainer {
     prefix: String,
     entries: Vec<BfsFileEntry>,
-    name_index: FastMap<String, usize>,
+    name_index: crate::formats::PathIndex,
     // Summary of what was skipped while reading.
     damage: Option<String>,
 }
@@ -1091,8 +1091,7 @@ impl BfsContainer {
         walk.drop_repeated_paths();
         let entries = walk.entries;
 
-        let name_index =
-            crate::formats::build_path_index(entries.iter().enumerate().map(|(i, e)| (i, &e.path)));
+        let name_index = crate::formats::PathIndex::new(entries.iter().map(|e| e.path.as_str()));
 
         Ok(Self {
             prefix,
@@ -1136,10 +1135,14 @@ impl Container for BfsContainer {
     }
 
     fn get_file(&self, path: &str) -> Option<&[u8]> {
-        let lower = path.to_lowercase();
         self.name_index
-            .get(&lower)
-            .map(|&idx| self.entries[idx].data.as_slice())
+            .find(path)
+            .map(|idx| self.entries[idx].data.as_slice())
+    }
+
+    #[cfg(any(feature = "macintosh", feature = "dos"))]
+    fn sibling_key(&self, path: &str) -> String {
+        self.name_index.key(path)
     }
 }
 

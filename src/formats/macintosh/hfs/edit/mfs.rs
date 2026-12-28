@@ -67,6 +67,9 @@ pub(super) fn open(bytes: &[u8], h: &[u8], budget: &mut Budget) -> Result<FixedE
                     members.unsupported.push(path);
                 }
             }
+            if r[0] & 1 == 0 {
+                members.writable(&name, r.as_ptr() as usize - bytes.as_ptr() as usize);
+            }
             tail = &tail[r.len()..];
         }
     }
@@ -87,5 +90,13 @@ pub(super) fn open(bytes: &[u8], h: &[u8], budget: &mut Budget) -> Result<FixedE
     if free != word(h, 34) || ids.len() != word(h, 12) {
         return Err(invalid());
     }
-    members.finish(budget)
+    let fields = MacFields {
+        type_code: 2,
+        creator: 6,
+        flags: 10,
+        created: 42,
+        modified: 46,
+        local: true,
+    };
+    members.finish(fields, &[], budget)
 }

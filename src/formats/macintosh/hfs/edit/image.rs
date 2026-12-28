@@ -1,34 +1,48 @@
 use super::{Budget, FixedEditor, bare, udif::Udif};
 use crate::{
     Result,
+    edit::attributes::{AttributeEdits, FileAttributes},
     edit::{ArchiveEditor, MemberData, MemberName, Payload, budget::limit_error},
 };
 use std::{
     collections::BTreeMap,
-    io::{Seek, Write},
+    io::{Seek, SeekFrom, Write},
 };
 
 pub(super) fn open(bytes: &[u8], budget: &mut Budget) -> Result<Box<dyn ArchiveEditor>> {
-    let (plain, image) = if super::super::is_udif(bytes) {
-        let (data, layout) = Udif::open(bytes, budget)?;
-        (data, Image::Udif(layout))
+    if is_image(bytes) {
+        Ok(Box::new(open_volume(bytes, budget)?))
     } else {
-        #[cfg(feature = "lisa")]
+        Ok(Box::new(bare(bytes, budget, false)?))
+    }
+}
+
+fn is_image(bytes: &[u8]) -> bool {
+    #[cfg(feature = "lisa")]
+    if crate::formats::lisa::image::Dart::recognise(bytes).is_some() {
+        return true;
+    }
+    super::super::is_udif(bytes)
+}
+
+fn open_volume(bytes: &[u8], budget: &mut Budget) -> Result<Volume> {
+    #[cfg(feature = "lisa")]
+    if !super::super::is_udif(bytes) {
         if let Some(dart) = crate::formats::lisa::image::Dart::recognise(bytes) {
             let (plain, layout) = Dart::open(&dart, budget)?;
-            return Ok(Box::new(Volume {
+            return Ok(Volume {
                 forks: bare(&plain, budget, false)?,
                 plain,
                 image: Image::Dart(layout),
-            }));
+            });
         }
-        return Ok(Box::new(bare(bytes, budget, false)?));
-    };
-    Ok(Box::new(Volume {
+    }
+    let (plain, layout) = Udif::open(bytes, budget)?;
+    Ok(Volume {
         forks: bare(&plain, budget, true)?,
         plain,
-        image,
-    }))
+        image: Image::Udif(layout),
+    })
 }
 
 enum Image {
@@ -62,6 +76,40 @@ impl ArchiveEditor for Volume {
     fn validate_size(&self, i: usize, size: usize) -> Result<()> {
         self.forks.validate_size(i, size)
     }
+    fn can_set_attributes(&self, i: usize) -> Result<()> {
+        self.forks.can_set_attributes(i)
+    }
+    fn check_attributes(
+        &self,
+        bytes: &[u8],
+        index: Option<usize>,
+        attributes: &FileAttributes,
+    ) -> Result<FileAttributes> {
+        self.forks.check_attributes(bytes, index, attributes)
+    }
+    // Encoding once keeps a single decoded copy of the volume in memory.
+    fn patches_while_writing(&self) -> bool {
+        true
+    }
+    fn write_patched(
+        &self,
+        bytes: &[u8],
+        changes: &BTreeMap<usize, Payload<'_>>,
+        additions: &[(String, Vec<u8>)],
+        deleted: &std::collections::BTreeSet<usize>,
+        edits: AttributeEdits,
+        out: &mut dyn Write,
+    ) -> Result<()> {
+        let mut updated = tempfile::tempfile()?;
+        self.forks
+            .write(&self.plain, changes, additions, deleted, &mut updated)?;
+        for (at, record) in self.forks.catalog_patches(&self.plain, edits)? {
+            updated.seek(SeekFrom::Start(at as u64))?;
+            updated.write_all(&record)?;
+        }
+        updated.rewind()?;
+        self.encode(bytes, &mut updated, out)
+    }
     fn member(&self, _: &[u8], i: usize, limit: u64) -> Result<MemberData> {
         match self.forks.member(&self.plain, i, limit)? {
             MemberData::Range(r) if r.len() as u64 <= limit => {
@@ -82,10 +130,17 @@ impl ArchiveEditor for Volume {
         self.forks
             .write(&self.plain, changes, additions, _deleted, &mut updated)?;
         updated.rewind()?;
+        self.encode(bytes, &mut updated, out)
+    }
+}
+
+impl Volume {
+    // Keep the stored form of everything `updated` leaves unchanged.
+    fn encode(&self, bytes: &[u8], updated: &mut std::fs::File, out: &mut dyn Write) -> Result<()> {
         match &self.image {
-            Image::Udif(u) => u.write(bytes, &self.plain, &mut updated, out),
+            Image::Udif(u) => u.write(bytes, &self.plain, updated, out),
             #[cfg(feature = "lisa")]
-            Image::Dart(d) => d.write(bytes, &self.plain, &mut updated, out),
+            Image::Dart(d) => d.write(bytes, &self.plain, updated, out),
         }
     }
 }

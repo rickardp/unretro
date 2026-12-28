@@ -795,7 +795,7 @@ fn unix_mode(mode: u16) -> String {
 pub struct UfsContainer {
     prefix: String,
     entries: Vec<UfsFile>,
-    name_index: FastMap<String, usize>,
+    name_index: crate::formats::PathIndex,
     // Why some entries are missing, if any are.
     skipped: Option<String>,
 }
@@ -818,8 +818,7 @@ impl UfsContainer {
         // Sort for consistent ordering; equal paths keep directory order.
         entries.sort_by(|a, b| a.path.cmp(&b.path));
 
-        let name_index =
-            crate::formats::build_path_index(entries.iter().enumerate().map(|(i, e)| (i, &e.path)));
+        let name_index = crate::formats::PathIndex::new(entries.iter().map(|e| e.path.as_str()));
 
         Ok(Self {
             prefix,
@@ -863,10 +862,14 @@ impl Container for UfsContainer {
     }
 
     fn get_file(&self, path: &str) -> Option<&[u8]> {
-        let lower = path.to_lowercase();
         self.name_index
-            .get(&lower)
-            .map(|&idx| self.entries[idx].data.as_slice())
+            .find(path)
+            .map(|idx| self.entries[idx].data.as_slice())
+    }
+
+    #[cfg(any(feature = "macintosh", feature = "dos"))]
+    fn sibling_key(&self, path: &str) -> String {
+        self.name_index.key(path)
     }
 }
 

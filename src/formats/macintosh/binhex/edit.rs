@@ -6,6 +6,7 @@ use crate::{
     EditErrorKind, Error, Result,
     edit::{
         ArchiveEditor, MemberData, MemberName, Payload,
+        attributes::{AttributeEdits, FileAttributes, unsupported},
         budget::{Budget, limit_error},
     },
     sanitize_path_component,
@@ -148,6 +149,54 @@ impl ArchiveEditor for Editor {
     }
     fn can_replace(&self, _: usize) -> Result<()> {
         Ok(())
+    }
+    fn check_attributes(
+        &self,
+        _: &[u8],
+        _: Option<usize>,
+        attributes: &FileAttributes,
+    ) -> Result<FileAttributes> {
+        if attributes.modified.or(attributes.created).is_some() {
+            return Err(unsupported("BinHex stores no dates"));
+        }
+        Ok(FileAttributes {
+            mode: attributes.mode,
+            dos_attributes: attributes.dos_attributes,
+            ..FileAttributes::default()
+        })
+    }
+    fn set_attributes(
+        &self,
+        archive: Vec<u8>,
+        mut edits: AttributeEdits,
+        budget: &mut Budget,
+    ) -> Result<Vec<u8>> {
+        let mut written = open(&archive, budget)?;
+        if let Some(attributes) = edits.take(&written, &written.names[0]) {
+            // Length byte, name and version precede the Finder fields.
+            let at = usize::from(written.header[0]) + 2;
+            for (at, code) in [
+                (at, attributes.type_code),
+                (at + 4, attributes.creator_code),
+            ] {
+                if let Some(code) = code {
+                    written.header[at..at + 4].copy_from_slice(&code);
+                }
+            }
+            if let Some(flags) = attributes.finder_flags {
+                written.header[at + 8..at + 10].copy_from_slice(&flags.to_be_bytes());
+            }
+        }
+        edits.finish()?;
+        let mut out = Vec::new();
+        written.write(
+            &archive,
+            &BTreeMap::new(),
+            &[],
+            &Default::default(),
+            &mut out,
+        )?;
+        Ok(out)
     }
     fn validate_size(&self, index: usize, size: usize) -> Result<()> {
         u32::try_from(size).map(|_| ()).map_err(|_| {

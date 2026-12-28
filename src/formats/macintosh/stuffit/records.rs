@@ -2,6 +2,7 @@
 
 use super::super::sit::{self, SitEntry, SitFormat};
 use super::edit::Record;
+use crate::edit::attributes::{FileAttributes, encode::MacFields};
 use crate::edit::budget::limit_error;
 use crate::{EditErrorKind, Error, Result};
 use std::ops::Range;
@@ -211,6 +212,46 @@ impl SitFormat {
                 (header, vec![0; 36])
             }
         }
+    }
+
+    pub(super) fn set_attributes(
+        self,
+        header: &mut [u8],
+        block: &mut [u8],
+        attributes: &FileAttributes,
+    ) -> Result<()> {
+        let fields = match self {
+            Self::Classic => MacFields {
+                type_code: 66,
+                creator: 70,
+                flags: 74,
+                created: 76,
+                modified: 80,
+                local: true,
+            },
+            // Finder fields are in the second block, dates in the first.
+            Self::Sit5 => MacFields {
+                type_code: 4,
+                creator: 8,
+                flags: 12,
+                created: 10,
+                modified: 14,
+                local: true,
+            },
+        };
+        fields.patch_dates(header, attributes)?;
+        match self {
+            Self::Classic => {
+                fields.patch_finder(header, attributes);
+                seal_classic(header);
+            }
+            Self::Sit5 => {
+                fields.patch_finder(block, attributes);
+                seal(header, 32);
+                seal(block, 2);
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn remove_resource(self, r: &mut Record<'_>) {

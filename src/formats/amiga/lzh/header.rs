@@ -23,7 +23,7 @@ const BASE_COST: u64 = 256;
 // Longest stored path accepted (container.md 10 item 12).
 const MAX_PATH: usize = 65_535;
 // Seconds from 1601-01-01 to 1970-01-01.
-const WINDOWS_EPOCH: u64 = 11_644_473_600;
+pub(crate) const WINDOWS_EPOCH: u64 = 11_644_473_600;
 
 // One valid header, with the pieces that sections 6.6 to 7.3 combine.
 struct RawHeader<'a> {
@@ -40,9 +40,17 @@ struct RawHeader<'a> {
     name: Option<&'a [u8]>,
     dir: Option<&'a [u8]>,
     mode: Option<u16>,
+    // Header offset of `mode`.
+    mode_offset: usize,
+    // The attributes and their header offset.
+    dos_attributes: Option<(usize, u16)>,
     area_time: Option<u32>,
     unix_time: Option<u32>,
     windows_time: Option<u64>,
+    // Header offsets of every Unix time (`54` or area) and every last
+    // modification time in `41`.
+    unix_times: Vec<usize>,
+    windows_times: Vec<usize>,
     sizes64: Option<(u64, u64)>,
     sizes_offset: Option<usize>,
     editable_extensions: bool,
@@ -94,12 +102,30 @@ impl<'a> RawHeader<'a> {
             }
             0x01 => self.name = Some(contents),
             0x02 => self.dir = Some(contents),
-            0x41 if contents.len() >= 24 => self.windows_time = u64_at(contents, 8),
+            0x41 if contents.len() >= 24 => {
+                self.windows_time = u64_at(contents, 8);
+                self.windows_times.push(offset.checked_add(8)?);
+            }
             0x42 if contents.len() >= 16 => {
                 self.sizes64 = u64_at(contents, 0).zip(u64_at(contents, 8));
             }
-            0x50 => self.mode = u16_at(contents, 0).or(self.mode),
-            0x54 => self.unix_time = u32_at(contents, 0).or(self.unix_time),
+            0x40 => {
+                if let Some(attributes) = u16_at(contents, 0) {
+                    self.dos_attributes = Some((offset, attributes));
+                }
+            }
+            0x50 => {
+                if let Some(mode) = u16_at(contents, 0) {
+                    self.mode = Some(mode);
+                    self.mode_offset = offset;
+                }
+            }
+            0x54 => {
+                if let Some(time) = u32_at(contents, 0) {
+                    self.unix_time = Some(time);
+                    self.unix_times.push(offset);
+                }
+            }
             _ => {}
         }
         Some(())
@@ -167,7 +193,9 @@ impl<'a> RawHeader<'a> {
             // the time twice (container.md 4.3).
             if matches!(self.os_id, Some(b'U' | b'K')) && area.len() >= 12 {
                 self.area_time = u32_at(area, 2);
+                self.unix_times.push(name_end + 4);
                 self.mode = u16_at(area, area.len() - 6);
+                self.mode_offset = size - 6;
             }
             return Some(());
         }
@@ -247,9 +275,13 @@ fn parse_header<'a>(header: &'a [u8], cost: &mut u64) -> Option<RawHeader<'a>> {
         name: None,
         dir: None,
         mode: None,
+        mode_offset: 0,
+        dos_attributes: None,
         area_time: None,
         unix_time: None,
         windows_time: None,
+        unix_times: Vec::new(),
+        windows_times: Vec::new(),
         sizes64: None,
         sizes_offset: None,
         editable_extensions: true,
@@ -277,6 +309,14 @@ fn parse_header<'a>(header: &'a [u8], cost: &mut u64) -> Option<RawHeader<'a>> {
             return None;
         }
     }
+    // Byte 19 is the MS-DOS attribute at levels 0 and 1, but other hosts put
+    // a constant or their own bits there.
+    if raw.level < 2
+        && raw.dos_attributes.is_none()
+        && matches!(raw.os_id, None | Some(0 | b'M' | b'2' | b'W' | b'w'))
+    {
+        raw.dos_attributes = Some((FIXED_LEN - 2, u16::from(fixed[19])));
+    }
     // 64-bit sizes count at levels 2 and 3 only (DECISION 9).
     if let (2 | 3, Some((packed, unpacked))) = (raw.level, raw.sizes64) {
         raw.packed_len = packed;
@@ -299,6 +339,10 @@ pub(crate) struct EditHeader {
     pub header_crc: Option<usize>,
     pub sizes_offset: Option<usize>,
     pub safe: bool,
+    pub dos_offset: Option<usize>,
+    pub mode_offset: Option<usize>,
+    pub unix_times: Vec<usize>,
+    pub windows_times: Vec<usize>,
 }
 
 #[cfg(feature = "edit")]
@@ -313,6 +357,10 @@ pub(crate) fn edit_header(bytes: &[u8], offset: usize) -> Option<EditHeader> {
         header_crc: h.header_crc.map(|v| v.0),
         sizes_offset: h.sizes_offset,
         safe,
+        dos_offset: h.dos_attributes.map(|(at, _)| at),
+        mode_offset: h.mode.map(|_| h.mode_offset),
+        unix_times: h.unix_times,
+        windows_times: h.windows_times,
     })
 }
 
@@ -493,6 +541,8 @@ impl RawHeader<'_> {
                 && self.unix_time.is_none()
                 && self.windows_time.is_none()
                 && self.area_time.is_none(),
+            dos_attributes: self.dos_attributes.map(|(_, attributes)| attributes),
+            mode: self.mode,
         })
     }
 }

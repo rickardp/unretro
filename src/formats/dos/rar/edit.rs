@@ -1,6 +1,7 @@
 use super::{
     Layout, OLD_MAGIC, RAR4_MAGIC, RAR5_MAGIC, RarContainer, container4, container5, encode,
 };
+use crate::edit::attributes::{AttributeEdits, FileAttributes, encode as attribute, unsupported};
 use crate::edit::{
     ArchiveEditor, MemberData, MemberName, Payload,
     budget::{Budget, limit_error},
@@ -25,6 +26,8 @@ pub(crate) struct Record {
     pub start: usize,
     pub payload: Range<usize>,
     pub crc: Option<u32>,
+    // As the reader reports it.
+    pub modified: Option<crate::Timestamp>,
     pub five: Option<Five>,
 }
 pub(crate) struct Five {
@@ -44,7 +47,14 @@ pub(crate) struct RarEditor {
     pub decoded: BTreeMap<usize, Box<[u8]>>,
 }
 pub(crate) fn open(bytes: &[u8], budget: &mut Budget) -> Result<RarEditor> {
-    let mut editor = if bytes.starts_with(&RAR4_MAGIC) {
+    let mut editor = read_headers(bytes, budget)?;
+    editor.index_groups(bytes, budget)?;
+    Ok(editor)
+}
+
+// An editor that knows where the members are but not their data.
+fn read_headers(bytes: &[u8], budget: &mut Budget) -> Result<RarEditor> {
+    let editor = if bytes.starts_with(&RAR4_MAGIC) {
         container4::edit::open(bytes, budget)?
     } else if bytes.starts_with(&RAR5_MAGIC) {
         container5::edit::open(bytes, budget)?
@@ -53,7 +63,6 @@ pub(crate) fn open(bytes: &[u8], budget: &mut Budget) -> Result<RarEditor> {
     } else {
         return Err(Error::unsupported("self-extracting RAR archive"));
     };
-    editor.index_groups(bytes, budget)?;
     Ok(editor)
 }
 
@@ -93,6 +102,7 @@ fn open_old(bytes: &[u8], budget: &mut Budget) -> Result<RarEditor> {
             start: at,
             payload: start..end,
             crc: Some(u32::from(f.checksum)),
+            modified: None,
             five: None,
         });
         at = end;
@@ -106,7 +116,35 @@ fn open_old(bytes: &[u8], budget: &mut Budget) -> Result<RarEditor> {
     })
 }
 
+// The system that defines a member's attribute field.
+#[derive(PartialEq, Eq)]
+enum Host {
+    Dos,
+    Unix,
+    Other,
+}
+
+fn host(classic: &[u8]) -> Host {
+    match classic[15] {
+        0..=super::RAR4_HOST_WINDOWS => Host::Dos,
+        super::RAR4_HOST_UNIX => Host::Unix,
+        _ => Host::Other,
+    }
+}
+
 impl RarEditor {
+    fn host(&self, bytes: &[u8], record: &Record) -> Host {
+        match (self.layout, &record.five) {
+            (Layout::Old, _) => Host::Dos,
+            (_, Some(five)) => match five.host {
+                0 => Host::Dos,
+                1 => Host::Unix,
+                _ => Host::Other,
+            },
+            _ => host(&bytes[record.start..]),
+        }
+    }
+
     // Preserve the original decoder state for every compressed sibling in a solid group.
     fn index_groups(&mut self, bytes: &[u8], budget: &mut Budget) -> Result<()> {
         let mut group = None;
@@ -163,10 +201,7 @@ impl RarEditor {
             .iter()
             .map(|&i| {
                 let rec = &self.records[i];
-                let index = *native
-                    .path_index
-                    .get(&rec.name.to_lowercase())
-                    .ok_or_else(bad)?;
+                let index = native.path_index.find(&rec.name).ok_or_else(bad)?;
                 let entry = entries[index].take().ok_or_else(bad)?;
                 if entry.path != rec.name || entry.data.len() as u64 != rec.unpacked {
                     return Err(bad());
@@ -180,7 +215,7 @@ pub(crate) fn bad() -> Error {
     Error::invalid_format("invalid RAR record lengths or checksum")
 }
 
-fn put_vint(dst: &mut Vec<u8>, mut v: u64) {
+pub(crate) fn put_vint(dst: &mut Vec<u8>, mut v: u64) {
     while v >= 128 {
         dst.push((v as u8 & 0x7f) | 0x80);
         v >>= 7;
@@ -259,6 +294,22 @@ fn write_classic(
     header[..2].copy_from_slice(&crc.to_le_bytes());
     out.write_all(&header)?;
     packed.write_to(out)?;
+    Ok(())
+}
+// `container4::edit::open` has checked the lengths.
+fn set_classic_time(header: &mut [u8], time: crate::Timestamp) -> Result<()> {
+    header[20..24].copy_from_slice(&attribute::dos_long(time)?);
+    let extended = 32 + usize::from(u16::from_le_bytes([header[26], header[27]]));
+    if header[4] & 0x10 != 0 {
+        // The first group refines the time: bit 2 adds a second, the low bits
+        // count the bytes of a fraction.
+        let mut group = header[extended + 1] >> 4;
+        if group & 8 != 0 {
+            group = (group & !4) | ((time.seconds & 1) as u8 * 4);
+            header[extended + 1] = (header[extended + 1] & 0x0f) | (group << 4);
+            header[extended + 2..][..usize::from(group & 3)].fill(0);
+        }
+    }
     Ok(())
 }
 fn write_five(
@@ -434,6 +485,119 @@ impl ArchiveEditor for RarEditor {
     }
     fn can_delete(&self, index: usize) -> Result<()> {
         self.can_replace(index)
+    }
+
+    fn check_attributes(
+        &self,
+        bytes: &[u8],
+        index: Option<usize>,
+        attributes: &FileAttributes,
+    ) -> Result<FileAttributes> {
+        if let Some(i) = index {
+            let host = self.host(bytes, &self.records[i]);
+            if attributes.mode.is_some() && host != Host::Unix {
+                return Err(unsupported("RAR entry was not made on a Unix host"));
+            }
+            if attributes.dos_attributes.is_some() && host != Host::Dos {
+                return Err(unsupported(
+                    "RAR entry was not made on a DOS or Windows host",
+                ));
+            }
+        }
+        let mut attributes = attributes.clone();
+        if let Some(i) = index {
+            // Writing back an unchanged time keeps its fraction.
+            attributes.modified = attributes
+                .modified
+                .filter(|_| self.records[i].modified != attributes.modified);
+        }
+        let attributes = &attributes;
+        let rest = match self.layout {
+            // The reader does not report the time these have.
+            Layout::Old => FileAttributes {
+                dos_attributes: None,
+                ..*attributes
+            },
+            Layout::Rar4 => attribute::check_modified(attributes, attribute::dos_long)?,
+            Layout::Rar5 => attribute::check_modified(attributes, attribute::unix)?,
+        };
+        Ok(match self.layout {
+            Layout::Old => rest,
+            _ => FileAttributes {
+                mode: None,
+                dos_attributes: None,
+                ..rest
+            },
+        })
+    }
+    fn set_attributes(
+        &self,
+        archive: Vec<u8>,
+        mut edits: AttributeEdits,
+        budget: &mut Budget,
+    ) -> Result<Vec<u8>> {
+        let written = read_headers(&archive, budget)?;
+        let mut out = Vec::with_capacity(archive.len());
+        out.extend_from_slice(&archive[..written.prefix]);
+        for r in &written.records {
+            let header = &archive[r.start..r.payload.start];
+            let edit = edits.take(&written, &r.name).map(|a| FileAttributes {
+                modified: a.modified.filter(|_| a.modified != r.modified),
+                ..a
+            });
+            match (edit, self.layout) {
+                (None, _) => out.extend_from_slice(header),
+                (Some(a), Layout::Rar5) => out.extend(container5::edit::with_attributes(
+                    header,
+                    a.modified.map(attribute::unix).transpose()?,
+                    |host, old| match (a.mode, a.dos_attributes) {
+                        // A new entry is so far marked as made on Windows.
+                        (Some(mode), _) if host == 0 => (1, u64::from(0o100_000 | mode)),
+                        (Some(mode), _) => {
+                            let mode = attribute::typed_permissions(old as u32, mode);
+                            (host, (old & !0xffff_ffff) | u64::from(mode))
+                        }
+                        (None, Some(bits)) => {
+                            let low = attribute::dos_bits(old as u8, bits);
+                            (host, (old & !0xff) | u64::from(low))
+                        }
+                        (None, None) => (host, old),
+                    },
+                )?),
+                (Some(a), Layout::Old) => {
+                    let at = out.len() + 16;
+                    out.extend_from_slice(header);
+                    if let Some(bits) = a.dos_attributes {
+                        out[at] = attribute::dos_bits(out[at], bits);
+                    }
+                }
+                (Some(a), Layout::Rar4) => {
+                    let mut header = header.to_vec();
+                    if let Some(bits) = a.dos_attributes {
+                        header[28] = attribute::dos_bits(header[28], bits);
+                    }
+                    if let Some(mode) = a.mode {
+                        if self::host(&header) == Host::Dos {
+                            header[15] = super::RAR4_HOST_UNIX;
+                            header[28..32].copy_from_slice(&0o100_000u32.to_le_bytes());
+                        }
+                        let old = u32::from_le_bytes(header[28..32].try_into().unwrap());
+                        let mode = attribute::typed_permissions(old, mode);
+                        header[28..32].copy_from_slice(&mode.to_le_bytes());
+                    }
+                    if let Some(time) = a.modified {
+                        set_classic_time(&mut header, time)?;
+                    }
+                    let crc = crc32(&header[2..]) as u16;
+                    header[..2].copy_from_slice(&crc.to_le_bytes());
+                    out.extend(header);
+                }
+            }
+            out.extend_from_slice(&archive[r.payload.clone()]);
+        }
+        edits.finish()?;
+        out.extend_from_slice(&archive[written.end..]);
+        Ok(out)
     }
 
     fn can_replace(&self, index: usize) -> Result<()> {

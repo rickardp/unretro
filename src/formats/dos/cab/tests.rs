@@ -405,6 +405,23 @@ fn members_of_every_method_are_listed() {
 }
 
 #[test]
+fn dos_attributes_leave_out_the_cabinet_bits() {
+    let mut builder = Builder::default().folder(0, &[]);
+    for (name, attributes) in [("plain", 0), ("all", 0xe7)] {
+        builder.files.push((name.into(), 0, 0, 0, attributes));
+    }
+    let mut seen = Vec::new();
+    open(&builder.build())
+        .unwrap()
+        .visit(&mut |entry| {
+            seen.push(entry.metadata.unwrap().dos_attributes);
+            Ok(true)
+        })
+        .unwrap();
+    assert_eq!(seen, [Some(0), Some(0x27)]);
+}
+
+#[test]
 fn names_are_decoded_and_made_harmless() {
     let names: [(&[u8], u16, &str); 10] = [
         (b"a\\b/c", 0, "a/b/c"),

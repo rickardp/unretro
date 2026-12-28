@@ -23,7 +23,8 @@ pub enum EditErrorKind {
     UnsupportedPublication,
     /// The directory exchange is visible, but syncing it to persistent storage failed.
     PublishedDurabilityUnknown,
-    /// Publication cannot preserve the source's access controls.
+    /// An archive cannot store requested file attributes, or publication cannot
+    /// preserve the source's access controls.
     UnsupportedMetadata,
     /// The source changed after the transaction opened.
     SourceChanged,

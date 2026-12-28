@@ -1,6 +1,6 @@
 //! Command-line interface for `unretro`.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::env;
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
@@ -390,11 +390,12 @@ fn extract_files(
     // Track written paths for uniqueness (not filesystem, just what we've written)
     let mut written_paths: HashSet<String> = HashSet::new();
     let mut nonfatal_warnings: Vec<String> = Vec::new();
+    let mut read_only = ReadOnlyFiles::default();
 
     // Use from_virtual_path which handles prefix filtering automatically.
     // `All` rather than `Leaves`: raw resource forks and fork-only files are
     // containers, and must be written or skipped whole instead of descended.
-    let mut report =
+    let extraction_result =
         Loader::from_virtual_path(path).visit_with_report(EntryType::All, |entry| {
             // A fork-only file named as the archive has no owner to attach its
             // fork to, so the fork becomes the target and its resources are
@@ -541,7 +542,8 @@ fn extract_files(
                     let base_file = output_directory
                         .as_ref()
                         .unwrap()
-                        .create(Path::new(&sanitized_base), false)?;
+                        .create(Path::new(&sanitized_base), false)
+                        .map_err(|e| at_path(&out_base_path, &e))?;
                     match attributes::write_resource_fork_file(&base_file, entry.data) {
                         Ok(()) => {
                             if options.verbose {
@@ -602,19 +604,9 @@ fn extract_files(
             let mut output_file = output_directory
                 .as_ref()
                 .unwrap()
-                .create(Path::new(&unique_path), true)?;
+                .create(Path::new(&unique_path), true)
+                .map_err(|e| at_path(&out_path, &e))?;
             output_file.write_all(entry.data)?;
-
-            // Preserve Unix permissions
-            if options.preserve_permissions {
-                if let Some(metadata) = &entry.metadata {
-                    if let Some(mode) = &metadata.mode {
-                        if let Err(e) = attributes::set_unix_permissions_file(&output_file, mode) {
-                            eprintln!("Warning: {}: {}", out_path.display(), e);
-                        }
-                    }
-                }
-            }
 
             // Preserve Finder attributes (type/creator codes)
             #[cfg(feature = "macintosh")]
@@ -634,6 +626,15 @@ fn extract_files(
                 }
             }
 
+            // Preserve Unix permissions
+            if options.preserve_permissions {
+                if let Some(mode) = entry.metadata.as_ref().and_then(|m| m.mode.as_deref()) {
+                    if let Err(e) = read_only.set_mode(&output_file, &unique_path, mode) {
+                        eprintln!("Warning: {}: {}", out_path.display(), e);
+                    }
+                }
+            }
+
             // Record this path as written
             written_paths.insert(unique_path);
 
@@ -646,7 +647,13 @@ fn extract_files(
             } else {
                 VisitAction::Continue
             })
-        })?;
+        });
+
+    // Also when a later entry failed.
+    if let Some(output_directory) = &output_directory {
+        read_only.finish(output_directory, &output_root_path);
+    }
+    let mut report = extraction_result?;
 
     // The empty data fork is not a container, but the fork was the archive.
     if root_fork_is_target && root_has_empty_data_fork {
@@ -703,6 +710,83 @@ fn extract_files(
     }
 
     Ok(report)
+}
+
+fn at_path(path: &Path, error: &std::io::Error) -> std::io::Error {
+    std::io::Error::new(error.kind(), format!("{}: {error}", path.display()))
+}
+
+/// Files whose mode denies writing to the owner. A resource fork can follow at
+/// any later point, so they stay writable until all entries are written.
+#[derive(Default)]
+struct ReadOnlyFiles(BTreeMap<(u64, u64), (String, String)>);
+
+impl ReadOnlyFiles {
+    fn set_mode(
+        &mut self,
+        file: &std::fs::File,
+        path: &str,
+        mode: &str,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use unretro::attributes::set_unix_permissions_file;
+
+        let id = file_id(&file.metadata()?);
+        // The third character is the write permission of the owner.
+        let writable: String = mode
+            .chars()
+            .enumerate()
+            .map(|(i, c)| if i == 2 { 'w' } else { c })
+            .collect();
+        set_unix_permissions_file(file, &writable)?;
+        // Names that differ in case can be the same file; the last mode counts.
+        if writable == mode {
+            self.0.remove(&id);
+        } else {
+            self.0.insert(id, (path.to_owned(), mode.to_owned()));
+        }
+        Ok(())
+    }
+
+    // Reopened by path, as holding every file open could exhaust descriptors.
+    fn finish(self, directory: &fs_access::ConfinedDir, root: &Path) {
+        for (id, (path, mode)) in self.0 {
+            let out_path = root.join(&path);
+            if let Err(e) = Self::finish_file(directory, &out_path, &path, id, &mode) {
+                eprintln!("Warning: {}: {}", out_path.display(), e);
+            }
+        }
+    }
+
+    fn finish_file(
+        directory: &fs_access::ConfinedDir,
+        out_path: &Path,
+        path: &str,
+        id: (u64, u64),
+        mode: &str,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // The first check keeps `create` from making a file that was removed;
+        // the check of the open file decides.
+        if file_id(&std::fs::metadata(out_path)?) == id {
+            let file = directory.create(Path::new(path), false)?;
+            if file_id(&file.metadata()?) == id {
+                unretro::attributes::set_unix_permissions_file(&file, mode)?;
+                return Ok(());
+            }
+        }
+        Err("replaced during extraction, mode not set".into())
+    }
+}
+
+#[cfg(unix)]
+fn file_id(metadata: &std::fs::Metadata) -> (u64, u64) {
+    use std::os::unix::fs::MetadataExt;
+    (metadata.dev(), metadata.ino())
+}
+
+// Modes are not applied here.
+#[cfg(not(unix))]
+fn file_id(_metadata: &std::fs::Metadata) -> (u64, u64) {
+    (0, 0)
 }
 
 // A file that is nothing but a resource fork (bare fork or standalone

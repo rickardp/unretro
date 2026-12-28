@@ -4,7 +4,7 @@
 //! the `_INST*.EX_` files that hold the setup engine. Written from the format
 //! description in `docs/installshield/z-archive.md`.
 
-use crate::compat::{Cow, FastMap, String, Vec, format};
+use crate::compat::{Cow, String, Vec, format};
 use crate::error::{Error, Result};
 use crate::limits::OutputBudget;
 use crate::{Container, ContainerFormat, ContainerInfo, Entry, Metadata, Timestamp};
@@ -134,12 +134,8 @@ impl Listing {
     }
 
     pub(super) fn finish(self) -> Members {
-        let index = crate::formats::build_path_index(
-            self.members
-                .iter()
-                .enumerate()
-                .map(|(index, member)| (index, &member.path)),
-        );
+        let index =
+            crate::formats::PathIndex::new(self.members.iter().map(|member| member.path.as_str()));
         let skipped = match self.problems {
             0 => None,
             1 => Some(self.first_problem),
@@ -155,7 +151,7 @@ impl Listing {
 
 pub(super) struct Members {
     members: Vec<Member>,
-    index: FastMap<String, usize>,
+    index: crate::formats::PathIndex,
     pub skipped: Option<String>,
 }
 
@@ -183,7 +179,7 @@ impl Members {
     }
 
     pub(super) fn get(&self, path: &str) -> Option<&[u8]> {
-        let index = *self.index.get(&path.to_lowercase())?;
+        let index = self.index.find(path)?;
         Some(&self.members.get(index)?.data)
     }
 }
@@ -721,6 +717,10 @@ impl Container for InstallShieldZContainer {
 
     fn get_file(&self, path: &str) -> Option<&[u8]> {
         self.members.get(path)
+    }
+
+    fn sibling_key(&self, path: &str) -> String {
+        self.members.index.key(path)
     }
 }
 

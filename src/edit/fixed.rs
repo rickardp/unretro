@@ -21,6 +21,18 @@ pub(crate) struct FixedEditor {
     forks: bool,
     case_sensitive: bool,
     leaf_validator: Option<LeafValidator>,
+    #[cfg(feature = "macintosh")]
+    catalog: Option<Catalog>,
+}
+
+/// Catalog records of a Macintosh volume that attributes can be written to.
+#[cfg(feature = "macintosh")]
+pub(crate) struct Catalog {
+    pub fields: super::attributes::encode::MacFields,
+    // Offset of each writable file's record, by lookup key.
+    pub records: BTreeMap<String, usize>,
+    // File types that turn a file into a link, which cannot be edited.
+    pub link_types: &'static [[u8; 4]],
 }
 
 impl FixedEditor {
@@ -33,6 +45,8 @@ impl FixedEditor {
             forks: false,
             case_sensitive: false,
             leaf_validator: None,
+            #[cfg(feature = "macintosh")]
+            catalog: None,
         }
     }
 
@@ -79,6 +93,33 @@ impl FixedEditor {
         Ok(())
     }
 
+    #[cfg(feature = "macintosh")]
+    pub(crate) fn set_catalog(&mut self, catalog: Catalog) {
+        self.catalog = Some(catalog);
+    }
+
+    /// New contents for parts of the volume. Records keep their place in every
+    /// edit, so no second scan is needed.
+    #[cfg(feature = "macintosh")]
+    pub(crate) fn catalog_patches(
+        &self,
+        volume: &[u8],
+        mut edits: super::attributes::AttributeEdits,
+    ) -> Result<Vec<(usize, Vec<u8>)>> {
+        let mut patches = Vec::new();
+        if let Some(catalog) = &self.catalog {
+            for (path, &at) in &catalog.records {
+                if let Some(attributes) = edits.take(self, path) {
+                    let mut record = volume[at..at + catalog.fields.span()].to_vec();
+                    catalog.fields.patch(&mut record, &attributes)?;
+                    patches.push((at, record));
+                }
+            }
+        }
+        edits.finish()?;
+        Ok(patches)
+    }
+
     fn record(&self, index: usize) -> Result<&(String, Range<usize>)> {
         self.records
             .get(index)
@@ -97,6 +138,53 @@ impl ArchiveEditor for FixedEditor {
             directory: false,
             lossless: true,
         }))
+    }
+    #[cfg(feature = "macintosh")]
+    fn can_set_attributes(&self, index: usize) -> Result<()> {
+        // Files without data have no editable data record.
+        let name = self
+            .records
+            .get(index)
+            .map(|(name, _)| name)
+            .or_else(|| self.unsupported.get(index - self.records.len()));
+        match (&self.catalog, name) {
+            (Some(catalog), Some(name)) if catalog.records.contains_key(&self.key(name)) => Ok(()),
+            _ => self.can_replace(index),
+        }
+    }
+    #[cfg(feature = "macintosh")]
+    fn check_attributes(
+        &self,
+        _: &[u8],
+        _: Option<usize>,
+        attributes: &super::attributes::FileAttributes,
+    ) -> Result<super::attributes::FileAttributes> {
+        self.catalog
+            .as_ref()
+            .map_or(Ok(attributes.clone()), |catalog| {
+                if let Some(code) = attributes
+                    .type_code
+                    .filter(|code| catalog.link_types.contains(code))
+                {
+                    return Err(super::attributes::unsupported(format!(
+                        "file type '{}' marks a link on HFS Plus",
+                        String::from_utf8_lossy(&code)
+                    )));
+                }
+                super::attributes::encode::check_mac(attributes, catalog.fields.local)
+            })
+    }
+    #[cfg(feature = "macintosh")]
+    fn set_attributes(
+        &self,
+        mut archive: Vec<u8>,
+        edits: super::attributes::AttributeEdits,
+        _: &mut Budget,
+    ) -> Result<Vec<u8>> {
+        for (at, record) in self.catalog_patches(&archive, edits)? {
+            archive[at..at + record.len()].copy_from_slice(&record);
+        }
+        Ok(archive)
     }
     fn has_resource_forks(&self) -> bool {
         self.forks

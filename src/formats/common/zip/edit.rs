@@ -1,13 +1,15 @@
 use super::{
-    CENTRAL_HEADER, CENTRAL_HEADER_LEN, CentralEntry, END_RECORD, END_RECORD_LEN,
-    EXTRA_UNICODE_PATH, EXTRA_UNIX_TIME, EXTRA_ZIP64, FLAG_LZMA_EOS, FLAG_UTF8, LOCAL_HEADER,
-    LOCAL_HEADER_LEN, METHOD_BZIP2, METHOD_DEFLATE, METHOD_LZMA, METHOD_STORED, METHOD_XZ, crc32,
-    entry_name, entry_name_with_extra, extract, le16, le32, malformed, parse_central_entry,
-    read_directory, unicode_path,
+    CENTRAL_HEADER, CENTRAL_HEADER_LEN, CentralEntry, END_RECORD, END_RECORD_LEN, EXTRA_NTFS,
+    EXTRA_OLD_UNIX, EXTRA_UNICODE_PATH, EXTRA_UNIX_TIME, EXTRA_ZIP64, FLAG_LZMA_EOS, FLAG_UTF8,
+    HOST_FAT, LOCAL_HEADER, LOCAL_HEADER_LEN, METHOD_BZIP2, METHOD_DEFLATE, METHOD_LZMA,
+    METHOD_STORED, METHOD_XZ, NTFS_EPOCH, NTFS_SECOND, crc32, entry_name, entry_name_with_extra,
+    extract, is_dos_host, is_unix_host, le16, le32, malformed, parse_central_entry, read_directory,
+    time_in, unicode_path, utc_time,
 };
+use crate::edit::attributes::{AttributeEdits, FileAttributes, encode, unsupported};
 use crate::edit::{ArchiveEditor, MemberData, MemberName};
 use crate::edit::{Payload, budget::Budget};
-use crate::{EditErrorKind, Error, Result};
+use crate::{EditErrorKind, Error, Result, Timestamp};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::ops::Range;
@@ -166,6 +168,111 @@ impl ArchiveEditor for ZipEditor {
             ));
         }
         Ok(())
+    }
+
+    #[cfg(feature = "macintosh")]
+    fn sidecar_path(&self, path: &str) -> String {
+        // The last place readers look.
+        crate::formats::macintosh::apple_double::resource_fork_paths(path)
+            .pop()
+            .unwrap_or_default()
+    }
+
+    fn check_attributes(
+        &self,
+        bytes: &[u8],
+        index: Option<usize>,
+        attributes: &FileAttributes,
+    ) -> Result<FileAttributes> {
+        if let Some(i) = index {
+            let host = bytes[self.records[i].central.start + 5];
+            if attributes.mode.is_some() && !is_unix_host(host) {
+                return Err(unsupported("ZIP entry was not made on a Unix host"));
+            }
+            if attributes.dos_attributes.is_some() && !is_dos_host(host) {
+                return Err(unsupported("ZIP entry was not made on a DOS host"));
+            }
+        }
+        let rest = encode::check_modified(attributes, |time| {
+            let Some(i) = index else {
+                return patch_times(
+                    [&mut HeaderTime::default(), &mut HeaderTime::default()],
+                    time,
+                );
+            };
+            let record = &self.records[i];
+            let central = &bytes[record.central.clone()];
+            let headers = [&bytes[record.local.start..record.data_start], central];
+            let patched = patch_headers(headers, time)?;
+            let before = headers[0].len() + headers[1].len();
+            zip32(bytes.len() - before + patched[0].len() + patched[1].len()).map(drop)
+        })?;
+        Ok(FileAttributes {
+            mode: None,
+            dos_attributes: None,
+            ..rest
+        })
+    }
+
+    fn set_attributes(
+        &self,
+        archive: Vec<u8>,
+        mut edits: AttributeEdits,
+        budget: &mut Budget,
+    ) -> Result<Vec<u8>> {
+        let written = Self::open_limited(&archive, budget)?;
+        let attributes: Vec<_> = written
+            .records
+            .iter()
+            .map(|r| edits.take(&written, &r.name))
+            .collect();
+        edits.finish()?;
+        let mut out = Vec::with_capacity(archive.len());
+        let mut offsets = vec![0; written.records.len()];
+        let mut patched = BTreeMap::new();
+        for &i in &written.local_order {
+            let record = &written.records[i];
+            offsets[i] = zip32(out.len())?;
+            let header = &archive[record.local.start..record.data_start];
+            if let Some(time) = attributes[i].as_ref().and_then(|a| a.modified) {
+                let central = &archive[record.central.clone()];
+                let [local, central] = patch_headers([header, central], time)?;
+                out.extend(local);
+                patched.insert(i, central);
+            } else {
+                out.extend_from_slice(header);
+            }
+            out.extend_from_slice(&archive[record.data_start..record.local.end]);
+        }
+        let directory = out.len();
+        for (i, record) in written.records.iter().enumerate() {
+            let mut header = patched
+                .remove(&i)
+                .unwrap_or_else(|| archive[record.central.clone()].to_vec());
+            if let Some(mode) = attributes[i].as_ref().and_then(|a| a.mode) {
+                let old = le32(&header, 38).unwrap();
+                let kind = if old >> 28 == 0 { 0o100000 } else { 0 };
+                let unix = encode::permissions(old >> 16, mode) | kind;
+                header[38..42].copy_from_slice(&((unix << 16) | old & 0xffff).to_le_bytes());
+            }
+            if let Some(bits) = attributes[i].as_ref().and_then(|a| a.dos_attributes) {
+                if !is_dos_host(header[5]) {
+                    // A new entry, so far marked as made on Unix. The names
+                    // `add` accepts read the same for both hosts.
+                    header[5] = HOST_FAT;
+                    header[38..42].fill(0);
+                }
+                header[38] = encode::dos_bits(header[38], bits);
+            }
+            header[42..46].copy_from_slice(&offsets[i].to_le_bytes());
+            out.extend(header);
+        }
+        let size = zip32(out.len() - directory)?;
+        let mut end = archive[written.end_record..].to_vec();
+        end[12..16].copy_from_slice(&size.to_le_bytes());
+        end[16..20].copy_from_slice(&zip32(directory)?.to_le_bytes());
+        out.extend(end);
+        Ok(out)
     }
 
     fn validate_add(&self, name: &str) -> Result<()> {
@@ -453,11 +560,171 @@ fn editable_extras(mut extra: &[u8]) -> Result<bool> {
                 }
                 seen_unicode_path = true;
             }
-            EXTRA_UNIX_TIME | 0x000a | 0x5855 | 0x7855 | 0x7875 | 0x6375 => {}
+            EXTRA_UNIX_TIME | EXTRA_NTFS | EXTRA_OLD_UNIX | 0x7855 | 0x7875 | 0x6375 => {}
             _ => editable = false,
         }
     }
     Ok(editable)
+}
+
+// The time fields of one of the two headers of an entry.
+#[derive(Default)]
+struct HeaderTime {
+    // Time and date words.
+    dos: [u8; 4],
+    extra: Vec<u8>,
+}
+
+impl HeaderTime {
+    fn set_dos(&mut self, (date, time): (u16, u16)) {
+        self.dos[..2].copy_from_slice(&time.to_le_bytes());
+        self.dos[2..].copy_from_slice(&date.to_le_bytes());
+    }
+
+    fn field(&self, id: u16) -> Result<Option<Range<usize>>> {
+        let mut found = None;
+        let mut at = 0;
+        while let (Some(tag), Some(size)) = (le16(&self.extra, at), le16(&self.extra, at + 2)) {
+            let body = at + 4..at + 4 + usize::from(size);
+            at = body.end;
+            if tag == id && found.replace(body).is_some() {
+                return Err(unsupported("repeated ZIP timestamp field"));
+            }
+        }
+        Ok(found)
+    }
+
+    // Change the UTC times this header has.
+    fn update_utc(&mut self, time: Timestamp) -> Result<()> {
+        for id in [EXTRA_UNIX_TIME, EXTRA_NTFS, EXTRA_OLD_UNIX] {
+            let Some(body) = self.field(id)? else {
+                continue;
+            };
+            let Some((at, old)) = time_in(id, &self.extra[body.clone()]) else {
+                continue;
+            };
+            if old == time.seconds {
+                continue;
+            }
+            let at = body.start + at;
+            if id == EXTRA_NTFS {
+                let ticks = encode::utc(time)?
+                    .checked_add(NTFS_EPOCH)
+                    .and_then(|seconds| u64::try_from(seconds).ok()?.checked_mul(NTFS_SECOND))
+                    // Windows takes the time as signed, and zero as unset.
+                    .filter(|ticks| (1..=i64::MAX as u64).contains(ticks))
+                    .ok_or_else(|| unsupported("time is outside the NTFS range"))?;
+                self.extra[at..at + 8].copy_from_slice(&ticks.to_le_bytes());
+            } else {
+                let unix = encode::unix_signed(time)?.to_le_bytes();
+                self.extra[at..at + 4].copy_from_slice(&unix);
+            }
+        }
+        Ok(())
+    }
+
+    fn add_unix_time(&mut self, time: Timestamp) -> Result<()> {
+        let unix = encode::unix_signed(time)?.to_le_bytes();
+        let Some(body) = self.field(EXTRA_UNIX_TIME)? else {
+            self.extra.extend(EXTRA_UNIX_TIME.to_le_bytes());
+            self.extra.extend([5, 0, 1]);
+            self.extra.extend(unix);
+            return Ok(());
+        };
+        // Its flags have to say that there is no modification time, which
+        // comes before any other.
+        let size = u16::try_from(body.len() + 4).ok();
+        let (Some(size), Some(0)) = (size, self.extra[body.clone()].first().map(|b| b & 1)) else {
+            return Err(unsupported("malformed ZIP timestamp field"));
+        };
+        self.extra[body.start] |= 1;
+        self.extra.splice(body.start + 1..body.start + 1, unix);
+        self.extra[body.start - 2..body.start].copy_from_slice(&size.to_le_bytes());
+        Ok(())
+    }
+}
+
+// Set the times of the local and the central header. Readers prefer a UTC time
+// in either to the DOS one, so a zone-less time cannot be set beside it.
+fn patch_times(headers: [&mut HeaderTime; 2], time: Timestamp) -> Result<()> {
+    for header in &headers {
+        for id in [EXTRA_UNIX_TIME, EXTRA_NTFS, EXTRA_OLD_UNIX] {
+            header.field(id)?;
+        }
+    }
+    let old = utc_time(&headers[1].extra).or_else(|| utc_time(&headers[0].extra));
+    if time.local && old.is_some() {
+        return Err(unsupported(
+            "ZIP entry records a UTC time, got a zone-less local one",
+        ));
+    }
+    // The fields may be more precise than the equal time.
+    if old == Some(time) {
+        return Ok(());
+    }
+    for header in headers {
+        if time.local {
+            header.set_dos(encode::dos(time)?);
+            continue;
+        }
+        // For readers without the extension; 1980-01-01 is the earliest.
+        let wall = time.to_local(zone_offset(old, header.dos));
+        header.set_dos(wall.to_dos().unwrap_or((0x21, 0)));
+        header.update_utc(time)?;
+        if old.is_none() {
+            header.add_unix_time(time)?;
+        }
+    }
+    Ok(())
+}
+
+// How far the zone that a DOS time was written in lies east of UTC, or zero
+// where the two times do not tell.
+fn zone_offset(utc: Option<Timestamp>, dos: [u8; 4]) -> i32 {
+    const QUARTER: i64 = 15 * 60;
+    let word = |at| u16::from_le_bytes([dos[at], dos[at + 1]]);
+    let (Some(utc), Some(wall)) = (utc, Timestamp::from_dos(word(2), word(0))) else {
+        return 0;
+    };
+    let east = wall.seconds.saturating_sub(utc.seconds);
+    let zone = east.saturating_add(QUARTER / 2).div_euclid(QUARTER) * QUARTER;
+    // Writers round to two seconds, up or down.
+    if (east - zone).abs() <= 2 && zone.abs() <= 14 * 3600 {
+        zone as i32
+    } else {
+        0
+    }
+}
+
+// The local and the central header with a new time. They may grow.
+fn patch_headers(headers: [&[u8]; 2], time: Timestamp) -> Result<[Vec<u8>; 2]> {
+    // Size of the fixed part, name length and DOS time.
+    const LAYOUT: [(usize, usize, usize); 2] =
+        [(LOCAL_HEADER_LEN, 26, 10), (CENTRAL_HEADER_LEN, 28, 12)];
+    let extra_range = |i: usize| {
+        let (fixed, lengths, _) = LAYOUT[i];
+        let start = fixed + usize::from(le16(headers[i], lengths).unwrap());
+        start..start + usize::from(le16(headers[i], lengths + 2).unwrap())
+    };
+    let [mut local, mut central] = [0, 1].map(|i| {
+        let at = LAYOUT[i].2;
+        HeaderTime {
+            dos: headers[i][at..at + 4].try_into().unwrap(),
+            extra: headers[i][extra_range(i)].to_vec(),
+        }
+    });
+    patch_times([&mut local, &mut central], time)?;
+    let build = |i: usize, new: HeaderTime| {
+        let (_, lengths, at) = LAYOUT[i];
+        let len = u16::try_from(new.extra.len())
+            .map_err(|_| unsupported("no space for a time in the ZIP extra field"))?;
+        let mut header = headers[i].to_vec();
+        header[at..at + 4].copy_from_slice(&new.dos);
+        header[lengths + 2..lengths + 4].copy_from_slice(&len.to_le_bytes());
+        header.splice(extra_range(i), new.extra);
+        Ok::<_, Error>(header)
+    };
+    Ok([build(0, local)?, build(1, central)?])
 }
 
 // These fields have the same layout relative to the flags in both headers.

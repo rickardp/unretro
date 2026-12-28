@@ -40,7 +40,7 @@ pub(crate) mod cd_sector;
 #[cfg(all(feature = "macintosh", feature = "dos"))]
 pub(crate) mod hybrid;
 
-use crate::compat::FastMap;
+use crate::compat::{FastMap, String, Vec};
 
 // The components of a path in the public namespace that name something.
 #[cfg(feature = "common")]
@@ -122,16 +122,112 @@ pub(crate) fn empty_directories<'a>(
         .collect()
 }
 
-/// Build a case-insensitive path index from entries.
-///
-/// Maps lowercased path keys to entry indices, enabling O(1) sibling lookups
-/// in [`Container::get_file`](crate::Container::get_file).
-// Used by the `common`, `amiga`, `game`, and `dos` backends. With no backend
-// features enabled this function is unreachable; silence the lint rather than
-// duplicate four cfg gates.
+// Equal for paths that differ only in case and in empty or `.` segments.
 #[allow(dead_code)]
-pub(crate) fn build_path_index<S: AsRef<str>>(
-    paths: impl Iterator<Item = (usize, S)>,
-) -> FastMap<crate::compat::String, usize> {
-    paths.map(|(i, p)| (p.as_ref().to_lowercase(), i)).collect()
+pub(crate) fn fold_path(path: &str) -> String {
+    let skipped = |part: &&str| matches!(*part, "" | ".");
+    if !path.split('/').any(|part| skipped(&part)) {
+        return path.to_lowercase();
+    }
+    let parts: Vec<_> = path.split('/').filter(|part| !skipped(part)).collect();
+    parts.join("/").to_lowercase()
+}
+
+// Finds entries by exact path, or in another case or with other `.` segments
+// where only one spelling exists. Of repeated paths the last counts.
+#[allow(dead_code)] // Without a backend feature nothing uses it.
+pub(crate) struct PathIndex {
+    // By folded path; `None` where `exact` holds several spellings.
+    folded: FastMap<String, Option<usize>>,
+    exact: FastMap<String, usize>,
+}
+
+#[allow(dead_code)]
+impl PathIndex {
+    pub(crate) fn new<'a>(paths: impl Iterator<Item = &'a str>) -> Self {
+        let paths: Vec<_> = paths.collect();
+        let mut folded = FastMap::<String, Option<usize>>::default();
+        let mut exact = FastMap::<String, usize>::default();
+        for (i, &path) in paths.iter().enumerate() {
+            let slot = folded.entry(fold_path(path)).or_insert(Some(i));
+            match *slot {
+                Some(old) if paths[old] == path => *slot = Some(i),
+                old => {
+                    if let Some(old) = old {
+                        exact.insert(paths[old].into(), old);
+                    }
+                    exact.insert(path.into(), i);
+                    *slot = None;
+                }
+            }
+        }
+        // Which of `README` and `readme` does `._Readme` describe?
+        #[cfg(feature = "macintosh")]
+        if !exact.is_empty() {
+            for (i, &path) in paths.iter().enumerate() {
+                let owner = macintosh::apple_double::data_fork_path(path);
+                if owner.is_some_and(|owner| folded.get(&fold_path(&owner)) == Some(&None)) {
+                    exact.insert(path.into(), i);
+                    folded.insert(fold_path(path), None);
+                }
+            }
+        }
+        Self { folded, exact }
+    }
+
+    pub(crate) fn find(&self, path: &str) -> Option<usize> {
+        self.folded
+            .get(&fold_path(path))?
+            .or_else(|| self.exact.get(path).copied())
+    }
+
+    // Equal for the paths that find the same entry.
+    #[cfg(any(feature = "macintosh", feature = "dos"))]
+    pub(crate) fn key(&self, path: &str) -> String {
+        let folded = fold_path(path);
+        match self.folded.get(&folded) {
+            Some(None) => path.into(),
+            _ => folded,
+        }
+    }
+}
+
+#[cfg(test)]
+mod path_index_tests {
+    use super::PathIndex;
+
+    #[test]
+    fn exact_names_win_and_unclear_ones_find_nothing() {
+        let index = PathIndex::new(["b/Mixed", "README", "x", "readme", "x"].into_iter());
+        assert_eq!(index.find("README"), Some(1));
+        assert_eq!(index.find("readme"), Some(3));
+        assert_eq!(index.find("ReadMe"), None);
+        assert_eq!(index.find("B/MIXED"), Some(0));
+        assert_eq!(index.find("X"), Some(4));
+        assert_eq!(index.find("y"), None);
+        let three = PathIndex::new(["a", "A", "a", "A"].into_iter());
+        assert_eq!((three.find("a"), three.find("A")), (Some(2), Some(3)));
+        let dotted = PathIndex::new(["./App", "dir//x", "./y", "y"].into_iter());
+        assert_eq!(dotted.find("app"), Some(0));
+        assert_eq!(dotted.find("dir/./x"), Some(1));
+        assert_eq!((dotted.find("./y"), dotted.find("y")), (Some(2), Some(3)));
+        assert_eq!(dotted.find("././y"), None);
+    }
+
+    #[cfg(any(feature = "macintosh", feature = "dos"))]
+    #[test]
+    fn files_that_differ_in_case_have_different_keys() {
+        let index = PathIndex::new(["SET.R00", "set.r00", "Other"].into_iter());
+        assert_ne!(index.key("SET.R00"), index.key("set.r00"));
+        assert_eq!(index.key("OTHER"), index.key("Other"));
+    }
+
+    #[cfg(feature = "macintosh")]
+    #[test]
+    fn a_companion_needs_the_case_of_its_owner_if_there_are_several() {
+        let index = PathIndex::new(["README", "readme", "._readme", "App", "._app"].into_iter());
+        assert_eq!(index.find("._readme"), Some(2));
+        assert_eq!(index.find("._README"), None);
+        assert_eq!(index.find("._App"), Some(4));
+    }
 }

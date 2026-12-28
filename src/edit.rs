@@ -1,6 +1,9 @@
 use std::path::PathBuf;
 
+pub(crate) mod attributes;
 pub(crate) mod budget;
+#[cfg(feature = "macintosh")]
+mod companions;
 mod container;
 mod error;
 #[cfg(any(
@@ -19,6 +22,7 @@ mod payload;
 #[cfg(any(feature = "common", feature = "xz"))]
 mod wrapper;
 use crate::{Error, Result};
+pub use attributes::FileAttributes;
 pub use budget::EditLimits;
 use container::ArchiveNode;
 #[cfg(feature = "macintosh")]
@@ -105,6 +109,43 @@ impl EditTransaction {
     /// Replace an existing root member.
     pub fn replace(&mut self, path: &str, data: impl Into<Vec<u8>>) -> Result<()> {
         self.root.replace(path, data)
+    }
+
+    /// Add a file and store its attributes as the archive format does.
+    ///
+    /// Where the format has no field for Mac type, creator and Finder flags,
+    /// they go to an AppleDouble file (`._name`, under `__MACOSX/` in ZIP), as
+    /// macOS writes it. Fails without staging anything when an attribute
+    /// cannot be stored.
+    ///
+    /// Add a resource fork as `<path>/..namedfork/rsrc` afterwards. Attributes
+    /// belong to the file: a fork path takes none.
+    pub fn add_with(
+        &mut self,
+        path: &str,
+        data: impl Into<Vec<u8>>,
+        attributes: &FileAttributes,
+    ) -> Result<()> {
+        self.root.add_with(path, data, attributes)
+    }
+
+    /// Replace an existing member's payload and change the given attributes.
+    ///
+    /// Clearing the read-only and system bits this way also lifts the
+    /// protection they give a FAT file.
+    pub fn replace_with(
+        &mut self,
+        path: &str,
+        data: impl Into<Vec<u8>>,
+        attributes: &FileAttributes,
+    ) -> Result<()> {
+        self.root.replace_with(path, data, attributes)
+    }
+
+    /// Change attributes of an existing or staged file and keep its data.
+    /// Later calls for the same file add to or override earlier ones.
+    pub fn set_attributes(&mut self, path: &str, attributes: &FileAttributes) -> Result<()> {
+        self.root.set_attributes(path, attributes)
     }
 
     /// Enter a nested archive to stage edits in this transaction.
@@ -202,6 +243,43 @@ impl EditContainer<'_> {
     /// Replace the whole payload of an existing member.
     pub fn replace(&mut self, path: &str, data: impl Into<Vec<u8>>) -> Result<()> {
         self.node.replace(path, data)
+    }
+
+    /// Add a file and store its attributes as the archive format does.
+    ///
+    /// Where the format has no field for Mac type, creator and Finder flags,
+    /// they go to an AppleDouble file (`._name`, under `__MACOSX/` in ZIP), as
+    /// macOS writes it. Fails without staging anything when an attribute
+    /// cannot be stored.
+    ///
+    /// Add a resource fork as `<path>/..namedfork/rsrc` afterwards. Attributes
+    /// belong to the file: a fork path takes none.
+    pub fn add_with(
+        &mut self,
+        path: &str,
+        data: impl Into<Vec<u8>>,
+        attributes: &FileAttributes,
+    ) -> Result<()> {
+        self.node.add_with(path, data, attributes)
+    }
+
+    /// Replace an existing member's payload and change the given attributes.
+    ///
+    /// Clearing the read-only and system bits this way also lifts the
+    /// protection they give a FAT file.
+    pub fn replace_with(
+        &mut self,
+        path: &str,
+        data: impl Into<Vec<u8>>,
+        attributes: &FileAttributes,
+    ) -> Result<()> {
+        self.node.replace_with(path, data, attributes)
+    }
+
+    /// Change attributes of an existing or staged file and keep its data.
+    /// Later calls for the same file add to or override earlier ones.
+    pub fn set_attributes(&mut self, path: &str, attributes: &FileAttributes) -> Result<()> {
+        self.node.set_attributes(path, attributes)
     }
 
     /// Enter a child archive using its path within this archive.

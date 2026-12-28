@@ -1,10 +1,11 @@
 use super::lzh::{self, EntryKind, LzhEntry, Method};
+use crate::edit::attributes::{AttributeEdits, FileAttributes, encode, unsupported};
 use crate::edit::{
     ArchiveEditor, MemberData, MemberName, Payload,
     budget::{Budget, limit_error},
     lzh_budget::{MemberSize, ReadBudget},
 };
-use crate::{EditErrorKind, Error, Result};
+use crate::{EditErrorKind, Error, Result, Timestamp};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 
@@ -14,6 +15,10 @@ struct Record {
     replaceable: bool,
     header_crc: Option<usize>,
     sizes_offset: Option<usize>,
+    dos_offset: Option<usize>,
+    mode_offset: Option<usize>,
+    unix_times: Vec<usize>,
+    windows_times: Vec<usize>,
 }
 
 impl Record {
@@ -107,6 +112,10 @@ impl LhaEditor {
             records.push(Record {
                 header_crc: meta.header_crc,
                 sizes_offset: meta.sizes_offset,
+                dos_offset: meta.dos_offset,
+                mode_offset: meta.mode_offset,
+                unix_times: meta.unix_times,
+                windows_times: meta.windows_times,
                 entry,
                 end,
                 replaceable,
@@ -132,6 +141,157 @@ impl Write for Checksum {
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
+}
+
+fn seal(header: &mut [u8], header_crc: Option<usize>) {
+    if header[20] < 2 {
+        let base = usize::from(header[0]) + 2;
+        header[1] = header[2..base].iter().fold(0u8, |n, b| n.wrapping_add(*b));
+    }
+    if let Some(at) = header_crc {
+        header[at..at + 2].fill(0);
+        let crc = lzh::crc_update(0, header);
+        header[at..at + 2].copy_from_slice(&crc.to_le_bytes());
+    }
+}
+
+// Set the time in every place that holds one; the caller seals the header.
+fn patch_time(header: &mut [u8], record: &Record, time: Timestamp) -> Result<()> {
+    let reported = record.entry.modified.map(|seconds| Timestamp {
+        seconds,
+        local: record.entry.modified_local,
+    });
+    if reported == Some(time) {
+        return Ok(());
+    }
+    if record.entry.modified_local {
+        header[15..19].copy_from_slice(&encode::dos_long(time)?);
+        return Ok(());
+    }
+    let unix = unix_time(time)?.to_le_bytes();
+    if header[20] < 2 {
+        let word = |at| u16::from_le_bytes([header[at], header[at + 1]]);
+        let offset = Timestamp::from_dos(word(17), word(15))
+            .zip(reported)
+            .and_then(|(dos, utc)| zone_offset(dos.seconds - utc.seconds));
+        let local = dos_or_unset(time.seconds + offset.unwrap_or(0));
+        header[15..19].copy_from_slice(&local);
+    } else {
+        header[15..19].copy_from_slice(&unix);
+    }
+    for &at in &record.unix_times {
+        header[at..at + 4].copy_from_slice(&unix);
+    }
+    let seconds = time.seconds as u64 + lzh::WINDOWS_EPOCH;
+    for &at in &record.windows_times {
+        let ticks = u64::from_le_bytes(header[at..at + 8].try_into().unwrap());
+        if ticks / 10_000_000 != seconds {
+            header[at..at + 8].copy_from_slice(&(seconds * 10_000_000).to_le_bytes());
+        }
+    }
+    Ok(())
+}
+
+// The zone that explains a DOS time `difference` seconds ahead of UTC. DOS
+// times are even, rounded either way.
+fn zone_offset(difference: i64) -> Option<i64> {
+    let offset = (difference + 450).div_euclid(900) * 900;
+    ((difference - offset).abs() <= 2 && offset.abs() <= 14 * 3600).then_some(offset)
+}
+
+// Unlike elsewhere, zero is a time here and not an unset field.
+fn unix_time(time: Timestamp) -> Result<u32> {
+    if time == Timestamp::utc(0) {
+        Ok(0)
+    } else {
+        encode::unix(time)
+    }
+}
+
+// For a header that also holds the Unix time, which reaches back to 1970.
+fn dos_or_unset(seconds: i64) -> [u8; 4] {
+    encode::dos_long(Timestamp::local(seconds)).unwrap_or_default()
+}
+
+fn patch(header: &mut [u8], record: &Record, attributes: &FileAttributes) -> Result<()> {
+    if let (Some(bits), Some(at)) = (attributes.dos_attributes, record.dos_offset) {
+        header[at] = encode::dos_bits(header[at], bits);
+    }
+    if let (Some(mode), Some(at)) = (attributes.mode, record.mode_offset) {
+        let old = u16::from_le_bytes([header[at], header[at + 1]]);
+        let mode = encode::typed_permissions(u32::from(old), mode) as u16;
+        header[at..at + 2].copy_from_slice(&mode.to_le_bytes());
+    }
+    if let Some(time) = attributes.modified {
+        patch_time(header, record, time)?;
+    }
+    seal(header, record.header_crc);
+    Ok(())
+}
+
+/// The level 1 header of a new entry. Most readers know that level, and its
+/// extended headers `50` and `54` hold a Unix mode and a UTC time.
+fn extended_header(old: &[u8], entry: &LzhEntry, attributes: &FileAttributes) -> Result<Vec<u8>> {
+    let (dir, name) = entry
+        .path
+        .rfind('/')
+        .map_or(("", entry.path.as_str()), |at| entry.path.split_at(at + 1));
+    let mut extensions: Vec<(u8, Vec<u8>)> = Vec::new();
+    // The size byte of the base header leaves room for 230 bytes.
+    let base_name = if name.len() > 230 {
+        extensions.push((0x01, name.into()));
+        ""
+    } else {
+        name
+    };
+    if !dir.is_empty() {
+        let dir = dir.bytes().map(|b| if b == b'/' { 0xff } else { b });
+        extensions.push((0x02, dir.collect()));
+    }
+    if let Some(mode) = attributes.mode {
+        let mode = 0o100_000 | mode as u16;
+        extensions.push((0x50, mode.to_le_bytes().into()));
+    }
+    let mut dos_time = [0; 4];
+    if let Some(time) = attributes.modified {
+        if time.local {
+            dos_time = encode::dos_long(time)?;
+        } else {
+            dos_time = dos_or_unset(time.seconds);
+            extensions.push((0x54, unix_time(time)?.to_le_bytes().into()));
+        }
+    }
+    let size = |extension: Option<&(u8, Vec<u8>)>| {
+        let size = extension.map_or(0, |(_, contents)| contents.len() + 3);
+        (size as u16).to_le_bytes()
+    };
+    let mut chain = Vec::new();
+    for (i, (kind, contents)) in extensions.iter().enumerate() {
+        chain.push(*kind);
+        chain.extend_from_slice(contents);
+        chain.extend_from_slice(&size(extensions.get(i + 1)));
+    }
+    let skip = u32::try_from(entry.packed_len + chain.len() as u64)
+        .map_err(|_| limit_error("LHA packed size"))?;
+    let mut header = old[..22].to_vec();
+    header[0] = (25 + base_name.len()) as u8;
+    header[7..11].copy_from_slice(&skip.to_le_bytes());
+    header[15..19].copy_from_slice(&dos_time);
+    header[19] = attributes.dos_attributes.unwrap_or(0x20);
+    header[20] = 1;
+    header[21] = base_name.len() as u8;
+    header.extend_from_slice(base_name.as_bytes());
+    header.extend_from_slice(&entry.crc16.unwrap_or(0).to_le_bytes());
+    // Only a DOS host's attribute byte is read as such.
+    header.push(if attributes.dos_attributes.is_some() {
+        b'M'
+    } else {
+        b'U'
+    });
+    header.extend_from_slice(&size(extensions.first()));
+    header.extend(chain);
+    seal(&mut header, None);
+    Ok(header)
 }
 
 fn write_record(
@@ -177,14 +337,7 @@ fn write_record(
         };
         header[offset..offset + 2].copy_from_slice(&crc.0.to_le_bytes());
     }
-    if level < 2 {
-        header[1] = header[2..base].iter().fold(0u8, |n, b| n.wrapping_add(*b));
-    }
-    if let Some(at) = header_crc {
-        header[at..at + 2].fill(0);
-        let crc = lzh::crc_update(0, &header);
-        header[at..at + 2].copy_from_slice(&crc.to_le_bytes());
-    }
+    seal(&mut header, header_crc);
     out.write_all(&header)?;
     packed.write_to(out)?;
     Ok(packed.len())
@@ -221,6 +374,69 @@ impl ArchiveEditor for LhaEditor {
             ));
         }
         Ok(())
+    }
+
+    fn check_attributes(
+        &self,
+        bytes: &[u8],
+        index: Option<usize>,
+        attributes: &FileAttributes,
+    ) -> Result<FileAttributes> {
+        let rest = FileAttributes {
+            modified: None,
+            mode: None,
+            dos_attributes: None,
+            ..*attributes
+        };
+        let Some(record) = index.map(|i| &self.records[i]) else {
+            if let Some(time) = attributes.modified {
+                if time.local {
+                    encode::dos_long(time)?;
+                } else {
+                    unix_time(time)?;
+                }
+            }
+            return Ok(rest);
+        };
+        if attributes.mode.is_some() && record.mode_offset.is_none() {
+            return Err(unsupported("LHA entry has no Unix permissions to change"));
+        }
+        if attributes.dos_attributes.is_some() && record.dos_offset.is_none() {
+            return Err(unsupported("LHA entry has no DOS attributes to change"));
+        }
+        if let Some(time) = attributes.modified {
+            let mut header = bytes[record.entry.header_offset..record.entry.data_offset].to_vec();
+            patch_time(&mut header, record, time)?;
+        }
+        Ok(rest)
+    }
+    fn set_attributes(
+        &self,
+        archive: Vec<u8>,
+        mut edits: AttributeEdits,
+        budget: &mut Budget,
+    ) -> Result<Vec<u8>> {
+        let written = Self::open_limited(&archive, budget)?;
+        let mut out = Vec::with_capacity(archive.len());
+        for r in &written.records {
+            let mut header = archive[r.entry.header_offset..r.entry.data_offset].to_vec();
+            if let Some(attributes) = edits.take(&written, &r.entry.path) {
+                // Existing entries without a place for these were refused.
+                let new = (attributes.mode.is_some() && r.mode_offset.is_none())
+                    || (r.entry.modified_local && attributes.modified.is_some_and(|t| !t.local));
+                if new {
+                    header = extended_header(&header, &r.entry, &attributes)?;
+                } else {
+                    patch(&mut header, r, &attributes)?;
+                }
+            }
+            out.extend(header);
+            out.extend_from_slice(&archive[r.entry.data_offset..r.end]);
+        }
+        edits.finish()?;
+        let end = written.records.last().map_or(0, |r| r.end);
+        out.extend_from_slice(&archive[end..]);
+        Ok(out)
     }
 
     fn can_replace(&self, index: usize) -> Result<()> {

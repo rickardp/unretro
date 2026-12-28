@@ -300,6 +300,24 @@ updated_zip = tx.commit_bytes()
 
 `Loader.edit()` raises `ValueError` for a filtered loader, including a virtual path into an archive such as `release.zip/assets.tar`. Open the root file and use `container()` instead. The `data` argument of `add` and `replace` must be `bytes`.
 
+`add` and `replace` also take the keywords `modified`, `modified_is_local`, `created`, `created_is_local`, `mode`, `dos_attributes`, `type_code`, `creator_code` and `finder_flags`. `set_attributes(path, ...)` changes them without touching the data. They accept what the `entry.metadata` properties of the same name return; `mode` can also be an integer up to `0o777`, and the codes 4 bytes. The setuid, setgid and sticky bits of a mode string are ignored. `None` or an omitted keyword keeps the stored value. `entry.metadata.finder_flags` is `None` when no flag is set, so pass 0 to clear the flags. Add a resource fork as `<file>/..namedfork/rsrc`, after the file itself. An empty fork is refused in formats that keep forks in AppleDouble files; use `delete`.
+
+```python
+tx.add("App", data, type_code="APPL", creator_code="ttxt",
+       modified=1_000_000_000, modified_is_local=True)
+tx.add("App/..namedfork/rsrc", fork)
+```
+
+Each format stores the fields it has. Mac fields go to an AppleDouble file elsewhere. Other attributes raise `EditError` with kind `unsupported_metadata`, as does a time of the wrong kind (local or UTC). A malformed or out-of-range value raises `ValueError`, and a wrong type or an unknown keyword `TypeError`. Nothing is staged when an error is raised. [What each format stores](../../docs/USAGE.md#dates-permissions-dos-attributes-and-mac-metadata)
+
+To convert a time to the kind a format needs, add or subtract the zone's offset from UTC and set the flag to match:
+
+```python
+offset = 2 * 3600  # UTC+2
+tx.set_attributes("App", modified=utc + offset, modified_is_local=True)
+tx.set_attributes("App", modified=local - offset, modified_is_local=False)
+```
+
 `commit_bytes()` consumes the transaction and returns the entire updated archive. A failure while encoding, such as an exceeded output limit, consumes it too. A directory source raises `ValueError` before the transaction is consumed, so `commit()` can still publish it. For a filesystem source on Linux, `commit()` publishes all staged edits atomically. A failure before publication leaves the transaction and its nested views available for retry. If the directory exchange succeeds but the subsequent sync fails, `commit()` raises `EditError` with kind `published_durability_unknown`. The new directory is visible and the transaction is consumed. Using a consumed transaction or one of its views raises `RuntimeError`. The available operations depend on the archive or filesystem format. [Writable profiles and limits](../../docs/USAGE.md#editing-archives)
 
 Supply `EditLimits` to set transaction-wide limits. Omitted fields use the Rust defaults. Each limit accepts a nonnegative integer, including zero. Failures reported by the Rust core as `Error::Edit` raise Python `EditError` with a stable snake-case `kind`, the `path` of the affected member or source, and a `containers` list ordered from the root to the innermost archive. `EditError` inherits from `RuntimeError`. The `kind` values are `already_exists`, `not_found`, `conflict`, `ambiguous`, `invalid_path`, `unsupported_member`, `unsupported_publication`, `unsupported_metadata`, `source_changed`, `resource_limit`, `invalid_archive`, `io` and `published_durability_unknown`. The `EditLimits` fields are `max_input_bytes`, `max_retained_bytes`, `max_members`, `max_name_bytes` and `max_output_bytes`. Other Rust errors keep their existing Python exception types. For example, a missing root path raises `OSError`, and opening an unsupported root format raises `ValueError`.

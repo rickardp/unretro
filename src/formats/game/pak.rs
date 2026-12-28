@@ -1,4 +1,4 @@
-use crate::compat::{FastMap, String, ToString, Vec, format};
+use crate::compat::{String, ToString, Vec, format};
 use crate::error::{Error, Result};
 use crate::format::ContainerFormat;
 use crate::sanitize_archive_path;
@@ -31,7 +31,7 @@ pub struct PakContainer {
     prefix: String,
     data: Vec<u8>,
     entries: Vec<PakEntry>,
-    path_index: FastMap<String, usize>,
+    path_index: crate::formats::PathIndex,
 }
 
 impl PakContainer {
@@ -47,8 +47,7 @@ impl PakContainer {
         let (_, entries) = parse_directory(data)?;
 
         // Build case-insensitive lookup index
-        let path_index =
-            crate::formats::build_path_index(entries.iter().enumerate().map(|(i, e)| (i, &e.path)));
+        let path_index = crate::formats::PathIndex::new(entries.iter().map(|e| e.path.as_str()));
 
         Ok(Self {
             prefix,
@@ -170,11 +169,15 @@ impl Container for PakContainer {
     }
 
     fn get_file(&self, path: &str) -> Option<&[u8]> {
-        let lower = path.to_lowercase();
-        self.path_index.get(&lower).map(|&idx| {
+        self.path_index.find(path).map(|idx| {
             let entry = &self.entries[idx];
             &self.data[entry.offset..entry.offset + entry.size]
         })
+    }
+
+    #[cfg(any(feature = "macintosh", feature = "dos"))]
+    fn sibling_key(&self, path: &str) -> String {
+        self.path_index.key(path)
     }
 }
 

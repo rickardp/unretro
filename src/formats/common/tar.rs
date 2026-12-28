@@ -1,4 +1,4 @@
-use crate::compat::{FastMap, String, Vec, format};
+use crate::compat::{String, Vec, format};
 use crate::error::{Error, Result};
 use crate::format::ContainerFormat;
 use crate::limits::{checked_output_size, zeroed_buffer};
@@ -116,7 +116,7 @@ struct TarEntry {
 pub struct TarContainer {
     prefix: String,
     entries: Vec<TarEntry>,
-    path_index: FastMap<String, usize>,
+    path_index: crate::formats::PathIndex,
     empty_directories: Vec<String>,
     skipped: Option<String>,
 }
@@ -819,7 +819,7 @@ impl TarContainer {
         entries.sort_by(|a, b| a.path.cmp(&b.path));
 
         let path_index =
-            crate::formats::build_path_index(entries.iter().enumerate().map(|(i, e)| (i, &e.path)));
+            crate::formats::PathIndex::new(entries.iter().map(|entry| entry.path.as_str()));
 
         let mut skipped = skipped.into_message();
         let empty_directories = if folder_budget.is_some() {
@@ -937,11 +937,14 @@ impl Container for TarContainer {
     }
 
     fn get_file(&self, path: &str) -> Option<&[u8]> {
-        let lower = path.to_lowercase();
         self.path_index
-            .get(&lower)
-            .and_then(|&idx| self.entries.get(idx))
-            .map(|entry| entry.data.as_slice())
+            .find(path)
+            .map(|index| self.entries[index].data.as_slice())
+    }
+
+    #[cfg(any(feature = "macintosh", feature = "dos"))]
+    fn sibling_key(&self, path: &str) -> String {
+        self.path_index.key(path)
     }
 }
 

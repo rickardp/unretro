@@ -233,7 +233,7 @@ const ENTRY_RESOURCE_FORK: u32 = 2;
 const ENTRY_REAL_NAME: u32 = 3;
 pub(super) const ENTRY_FILE_DATES: u32 = 8;
 const ENTRY_FINDER_INFO: u32 = 9;
-const APPLE_SINGLE_EPOCH: i64 = 946_684_800;
+pub(crate) const APPLE_SINGLE_EPOCH: i64 = 946_684_800;
 
 // File Dates Info: creation, modification, backup and access times as
 // signed seconds from 2000-01-01 00:00:00 GMT; 0x80000000 means unknown.

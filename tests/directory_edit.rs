@@ -173,3 +173,25 @@ fn limit_errors_identify_the_directory_and_member() {
     tx.replace("a", b"updated").unwrap();
     located(tx.commit().unwrap_err().error(), true);
 }
+
+#[test]
+#[cfg(feature = "macintosh")]
+fn mac_attributes_publish_as_a_sidecar_file() {
+    let (_base, dir) = root();
+    let mut tx = Loader::from_path(&dir).edit().unwrap();
+    let attributes = unretro::FileAttributes::new().with_type_creator(*b"TEXT", *b"ttxt");
+    tx.set_attributes("a", &attributes).unwrap();
+    tx.add_with("new", b"added", &attributes).unwrap();
+    let time = attributes.with_modified(unretro::Timestamp::utc(1_000_000_000));
+    match tx.set_attributes("side", &time) {
+        Err(Error::Edit(error)) => assert_eq!(error.kind, EditErrorKind::UnsupportedMetadata),
+        other => panic!("{other:?}"),
+    }
+    tx.commit().unwrap();
+    assert!(!dir.join("._side").exists());
+    assert_eq!(fs::read(dir.join("a")).unwrap(), b"original");
+    for name in ["._a", "._new"] {
+        let sidecar = fs::read(dir.join(name)).unwrap();
+        assert!(sidecar.windows(8).any(|w| w == b"TEXTttxt"), "{name}");
+    }
+}

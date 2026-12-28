@@ -1,5 +1,6 @@
 use super::super::sit::{self, ForkInfo, SitEntry, SitFormat};
 use super::records::{count, length, validate_component};
+use crate::edit::attributes::{AttributeEdits, FileAttributes, encode};
 use crate::edit::{
     ArchiveEditor, MemberData, MemberName, Payload,
     budget::{Budget, limit_error},
@@ -177,8 +178,42 @@ impl ArchiveEditor for Editor {
         }))
     }
     fn validate_add(&self, path: &str) -> Result<()> {
-        let (_, name) = self.parent_for_add(path)?;
+        let file = path.strip_suffix(RESOURCE_SUFFIX).unwrap_or(path);
+        let (_, name) = self.parent_for_add(file)?;
         self.format.validate_new_name(name)
+    }
+    fn allows_fork_add(&self) -> bool {
+        true
+    }
+    fn can_set_attributes(&self, i: usize) -> Result<()> {
+        self.fork(i).map(|_| ())
+    }
+    fn check_attributes(
+        &self,
+        _: &[u8],
+        _: Option<usize>,
+        attributes: &FileAttributes,
+    ) -> Result<FileAttributes> {
+        encode::check_mac(attributes, true)
+    }
+    fn set_attributes(
+        &self,
+        mut archive: Vec<u8>,
+        mut edits: AttributeEdits,
+        budget: &mut Budget,
+    ) -> Result<Vec<u8>> {
+        let written = Self::open(&archive, budget)?;
+        for node in written.nodes.iter().filter(|n| !n.entry.is_folder) {
+            let Some(attributes) = edits.take(&written, &written.members[node.member].path) else {
+                continue;
+            };
+            // The block follows the header, empty in classic archives.
+            let record = &mut archive[node.header.start..node.block.end];
+            let (header, block) = record.split_at_mut(node.header.len());
+            written.format.set_attributes(header, block, &attributes)?;
+        }
+        edits.finish()?;
+        Ok(archive)
     }
     fn can_delete(&self, i: usize) -> Result<()> {
         self.fork(i).map(|_| ())
@@ -295,23 +330,38 @@ impl ArchiveEditor for Editor {
             }
             records.push(rec);
         }
+        let forks: BTreeMap<_, _> = additions
+            .iter()
+            .filter_map(|(path, data)| Some((path.strip_suffix(RESOURCE_SUFFIX)?, data)))
+            .map(|(owner, data)| (self.key(owner), data))
+            .collect();
         for (path, data) in additions {
+            if path.ends_with(RESOURCE_SUFFIX) {
+                continue;
+            }
             let (parent, name) = self.parent_for_add(path)?;
             let (header, block) = self.format.new_file(name);
             let plain = length(data.len())?;
+            let resource = forks.get(&self.key(path)).map_or(&[][..], |fork| fork);
+            let resource_len = length(resource.len())?;
             let mut rec = Record {
                 header,
                 folder: false,
                 block,
-                packed: [Payload::Slice(data), Payload::Slice(&[])],
+                packed: [Payload::Slice(data), Payload::Slice(resource)],
                 children: Vec::new(),
                 parent: parent.map(|i| new_indices[i]),
                 size: 0,
-                plain: u64::from(plain),
+                plain: u64::from(plain) + u64::from(resource_len),
                 padding: [0; 2],
             };
             self.format
                 .set_fork(&mut rec, 0, plain, plain, sit::crc16(data));
+            if !resource.is_empty() {
+                let crc = sit::crc16(resource);
+                self.format
+                    .set_fork(&mut rec, 1, resource_len, resource_len, crc);
+            }
             records.push(rec);
         }
         let mut roots = Vec::new();

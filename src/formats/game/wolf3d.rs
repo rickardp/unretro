@@ -1,7 +1,7 @@
 #[cfg(feature = "edit")]
 pub(crate) mod edit;
 
-use crate::compat::{FastMap, String, Vec, format};
+use crate::compat::{String, Vec, format};
 use crate::error::{Error, Result};
 use crate::format::ContainerFormat;
 use crate::sanitize_path_component;
@@ -155,7 +155,7 @@ pub struct Wolf3dContainer {
     prefix: String,
     data: Vec<u8>,
     entries: Vec<Wolf3dEntry>,
-    name_index: FastMap<String, usize>,
+    name_index: crate::formats::PathIndex,
 }
 
 impl Wolf3dContainer {
@@ -216,8 +216,7 @@ impl Wolf3dContainer {
         }
 
         // Build case-insensitive lookup index
-        let name_index =
-            crate::formats::build_path_index(entries.iter().enumerate().map(|(i, e)| (i, &e.name)));
+        let name_index = crate::formats::PathIndex::new(entries.iter().map(|e| e.name.as_str()));
 
         Ok(Self {
             prefix,
@@ -255,11 +254,15 @@ impl Container for Wolf3dContainer {
     }
 
     fn get_file(&self, path: &str) -> Option<&[u8]> {
-        let lower = path.to_lowercase();
-        self.name_index.get(&lower).map(|&idx| {
+        self.name_index.find(path).map(|idx| {
             let entry = &self.entries[idx];
             &self.data[entry.offset..entry.offset + entry.size]
         })
+    }
+
+    #[cfg(any(feature = "macintosh", feature = "dos"))]
+    fn sibling_key(&self, path: &str) -> String {
+        self.name_index.key(path)
     }
 }
 

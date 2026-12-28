@@ -7,6 +7,7 @@ Traverse and edit retro containers, disk images and game data files.
 Rust and Python transactions also edit existing archives:
 
 - Add, replace and delete files across nested archives in one commit, where the format allows it.
+- Set dates, permissions, DOS attributes, Mac type, creator and Finder flags, and add resource forks, stored as each format does. Formats without Mac fields get an AppleDouble file.
 - Replacements retain the original compression method on supported entries.
 - Linux publishes a changed file or flat directory atomically; elsewhere, `commit_bytes()` returns the edited file.
 

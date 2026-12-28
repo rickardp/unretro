@@ -75,7 +75,16 @@ class Metadata:
 
     @property
     def mode(self) -> Optional[str]:
-        """Unix file mode string (e.g., '-rwxr-xr-x')."""
+        """
+        Unix file mode string (e.g., '-rwxr-xr-x').
+
+        Edits ignore its setuid, setgid and sticky bits.
+        """
+        ...
+
+    @property
+    def dos_attributes(self) -> Optional[int]:
+        """MS-DOS attributes (1 read-only, 2 hidden, 4 system, 32 archive), or None when not stored."""
         ...
 
     @property
@@ -110,7 +119,11 @@ class Metadata:
 
     @property
     def finder_flags(self) -> Optional[int]:
-        """Mac Finder flags, or None when none is set or stored."""
+        """
+        Mac Finder flags, or None when none is set or stored.
+
+        Edits take None as "keep", so pass 0 to clear them.
+        """
         ...
 
     def is_empty(self) -> bool:
@@ -262,12 +275,81 @@ class EditContainer:
         """Read a whole member, including staged edits."""
         ...
 
-    def add(self, path: str, data: bytes) -> None:
-        """Stage a new file."""
+    def add(
+        self,
+        path: str,
+        data: bytes,
+        *,
+        modified: Optional[int] = None,
+        modified_is_local: bool = False,
+        created: Optional[int] = None,
+        created_is_local: bool = False,
+        mode: Union[int, str, None] = None,
+        dos_attributes: Optional[int] = None,
+        type_code: Union[str, bytes, None] = None,
+        creator_code: Union[str, bytes, None] = None,
+        finder_flags: Optional[int] = None,
+    ) -> None:
+        """
+        Stage a new file.
+
+        The keywords take what the Metadata properties of the same name return.
+        Mac fields go to an AppleDouble file where the format has no place for
+        them. Add a resource fork as '<path>/..namedfork/rsrc'.
+
+        Raises:
+            EditError: Kind 'unsupported_metadata' if the archive cannot store
+                an attribute.
+            ValueError: If a value is malformed or out of range, or a time is
+                marked local but not given.
+            TypeError: If a value has the wrong type or a keyword is unknown.
+
+        Nothing is staged when an error is raised.
+        """
         ...
 
-    def replace(self, path: str, data: bytes) -> None:
-        """Stage replacement of an existing file."""
+    def replace(
+        self,
+        path: str,
+        data: bytes,
+        *,
+        modified: Optional[int] = None,
+        modified_is_local: bool = False,
+        created: Optional[int] = None,
+        created_is_local: bool = False,
+        mode: Union[int, str, None] = None,
+        dos_attributes: Optional[int] = None,
+        type_code: Union[str, bytes, None] = None,
+        creator_code: Union[str, bytes, None] = None,
+        finder_flags: Optional[int] = None,
+    ) -> None:
+        """
+        Stage replacement of an existing file.
+
+        Attributes not given or None are kept. Raises like add().
+        """
+        ...
+
+    def set_attributes(
+        self,
+        path: str,
+        *,
+        modified: Optional[int] = None,
+        modified_is_local: bool = False,
+        created: Optional[int] = None,
+        created_is_local: bool = False,
+        mode: Union[int, str, None] = None,
+        dos_attributes: Optional[int] = None,
+        type_code: Union[str, bytes, None] = None,
+        creator_code: Union[str, bytes, None] = None,
+        finder_flags: Optional[int] = None,
+    ) -> None:
+        """
+        Stage new attributes for a file.
+
+        Attributes not given or None are kept; finder_flags=0 and
+        dos_attributes=0 clear them. Raises like add().
+        """
         ...
 
     def delete(self, path: str) -> None:

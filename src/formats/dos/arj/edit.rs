@@ -1,8 +1,9 @@
 use super::{
     FLAG_EXTFILE, FLAG_PATHSYM, FLAG_VOLUME, HEADER_ID, HOST_MSDOS, HOST_NEXT, HOST_OS2, HOST_UNIX,
     Header, MAX_BASIC_HEADER, MIN_FIRST_HEADER, Next, TYPE_BINARY, TYPE_DIRECTORY, TYPE_TEXT,
-    crc32, entry_path, le16, main_header, read_header, unpack,
+    crc32, entry_path, is_dos_host, le16, main_header, read_header, unpack,
 };
+use crate::edit::attributes::{AttributeEdits, FileAttributes, encode, unsupported};
 use crate::edit::{
     ArchiveEditor, MemberData, MemberName, Payload,
     budget::{Budget, limit_error},
@@ -121,6 +122,21 @@ impl ArjEditor {
     }
 }
 
+fn is_unix_host(host: u8) -> bool {
+    matches!(host, HOST_UNIX | HOST_NEXT)
+}
+// Whether only the header of a Unix host can hold these.
+fn needs_unix(attributes: &FileAttributes) -> bool {
+    attributes.mode.is_some() || attributes.modified.is_some_and(|time| !time.local)
+}
+fn encode_time(time: crate::Timestamp, unix: bool) -> Result<[u8; 4]> {
+    if unix {
+        encode::unix(time).map(u32::to_le_bytes)
+    } else {
+        encode::dos_long(time)
+    }
+}
+
 fn write_record(mut body: Vec<u8>, payload: &Payload<'_>, out: &mut dyn Write) -> Result<usize> {
     let size = u32::try_from(payload.len())
         .map_err(|_| limit_error("ARJ member size"))?
@@ -183,6 +199,70 @@ impl ArchiveEditor for ArjEditor {
             ));
         }
         Ok(())
+    }
+
+    fn check_attributes(
+        &self,
+        bytes: &[u8],
+        index: Option<usize>,
+        attributes: &FileAttributes,
+    ) -> Result<FileAttributes> {
+        let host = match index {
+            Some(i) => bytes[self.records[i].start + 7],
+            None if needs_unix(attributes) => HOST_UNIX,
+            None => HOST_MSDOS,
+        };
+        let unix = is_unix_host(host);
+        if attributes.mode.is_some() && !unix {
+            return Err(unsupported("ARJ entry was not made on a Unix host"));
+        }
+        if attributes.dos_attributes.is_some() && !is_dos_host(host) {
+            return Err(unsupported(
+                "an ARJ entry with Unix permissions or a UTC time has no DOS attributes",
+            ));
+        }
+        let rest = encode::check_modified(attributes, |time| encode_time(time, unix))?;
+        Ok(FileAttributes {
+            mode: None,
+            dos_attributes: None,
+            ..rest
+        })
+    }
+    fn set_attributes(
+        &self,
+        mut archive: Vec<u8>,
+        mut edits: AttributeEdits,
+        budget: &mut Budget,
+    ) -> Result<Vec<u8>> {
+        let written = Self::open_limited(&archive, budget)?;
+        for r in &written.records {
+            let Some(attributes) = edits.take(&written, &r.name) else {
+                continue;
+            };
+            let start = r.start + 4;
+            let body = &mut archive[start..start + r.body_len];
+            // A new entry is so far marked as made on DOS.
+            if needs_unix(&attributes) && !is_unix_host(body[3]) {
+                body[3] = HOST_UNIX;
+                // ARJ marks a regular file with 0x1000.
+                body[26..28].copy_from_slice(&0o010_644u16.to_le_bytes());
+            }
+            if let Some(time) = attributes.modified {
+                let time = encode_time(time, is_unix_host(body[3]))?;
+                body[8..12].copy_from_slice(&time);
+            }
+            if let Some(mode) = attributes.mode {
+                let mode = encode::permissions(u32::from(le16(body, 26)), mode) as u16;
+                body[26..28].copy_from_slice(&mode.to_le_bytes());
+            }
+            if let Some(bits) = attributes.dos_attributes {
+                body[26] = encode::dos_bits(body[26], bits);
+            }
+            let crc = crc32(body).to_le_bytes();
+            archive[start + r.body_len..][..4].copy_from_slice(&crc);
+        }
+        edits.finish()?;
+        Ok(archive)
     }
 
     fn can_replace(&self, index: usize) -> Result<()> {

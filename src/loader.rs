@@ -1284,7 +1284,7 @@ where
                     return Ok(true);
                 }
                 if !apple_double::is_standalone_apple_double(entry.data)
-                    && (rel.starts_with("__MACOSX/")
+                    && (apple_double::inside_macosx(rel).is_some()
                         || companion.as_deref().is_some_and(|c| container.has_dir(c)))
                 {
                     return Ok(true);

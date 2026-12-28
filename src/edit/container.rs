@@ -1,4 +1,10 @@
-use super::{MemberName, namespace::Namespace};
+use super::attributes::{self, AttributeEdits, FileAttributes, unsupported};
+#[cfg(feature = "macintosh")]
+use super::companions::{Companions, Member};
+use super::{
+    MemberName,
+    namespace::{Namespace, canonical, safe},
+};
 use super::{
     Payload,
     budget::{Budget, EditLimits, limit_error},
@@ -10,6 +16,8 @@ use std::io::{self, Seek, Write};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
+#[cfg(feature = "macintosh")]
+use std::sync::OnceLock;
 
 pub(crate) enum MemberData {
     #[cfg(any(
@@ -49,6 +57,49 @@ pub(crate) trait ArchiveEditor: Send + Sync {
     fn allows_fork_add(&self) -> bool {
         false
     }
+    // Whether a resource fork can only be added along with its data fork.
+    fn fork_needs_owner(&self) -> bool {
+        true
+    }
+    fn can_set_attributes(&self, index: usize) -> Result<()> {
+        self.can_replace(index)
+    }
+    /// Whether clearing read-only and system lifts the refusal of `can_replace`.
+    fn can_unlock(&self, _index: usize) -> bool {
+        false
+    }
+    /// Validate the attributes this format stores itself, for an existing
+    /// member or a new one, and return the others. For a new member these are
+    /// all that it is staged with so far.
+    fn check_attributes(
+        &self,
+        _bytes: &[u8],
+        _index: Option<usize>,
+        attributes: &FileAttributes,
+    ) -> Result<FileAttributes> {
+        Ok(attributes.clone())
+    }
+    /// Patch attributes accepted by `check_attributes` into an archive that
+    /// this editor wrote.
+    fn set_attributes(
+        &self,
+        archive: Vec<u8>,
+        edits: AttributeEdits,
+        _budget: &mut Budget,
+    ) -> Result<Vec<u8>> {
+        edits.finish()?;
+        Ok(archive)
+    }
+    /// Where macOS keeps the AppleDouble file of a member.
+    #[cfg(feature = "macintosh")]
+    fn sidecar_path(&self, path: &str) -> String {
+        crate::formats::macintosh::apple_double::sidecar_path(path)
+    }
+    /// Whether readers tell names apart that differ only in case.
+    #[cfg(feature = "macintosh")]
+    fn exact_names(&self) -> bool {
+        false
+    }
     fn validate_add_data(&self, _path: &str, _data: &[u8]) -> Result<()> {
         Ok(())
     }
@@ -79,6 +130,23 @@ pub(crate) trait ArchiveEditor: Send + Sync {
         deleted: &std::collections::BTreeSet<usize>,
         out: &mut dyn Write,
     ) -> Result<()>;
+
+    /// Whether `write_patched` replaces `write` and `set_attributes`.
+    fn patches_while_writing(&self) -> bool {
+        false
+    }
+    /// Write all changes along with attributes accepted by `check_attributes`.
+    fn write_patched(
+        &self,
+        _bytes: &[u8],
+        _changes: &BTreeMap<usize, Payload<'_>>,
+        _additions: &[(String, Vec<u8>)],
+        _deleted: &std::collections::BTreeSet<usize>,
+        edits: AttributeEdits,
+        _out: &mut dyn Write,
+    ) -> Result<()> {
+        edits.finish()
+    }
 
     fn write_limited(
         &self,
@@ -111,6 +179,13 @@ pub(super) struct ArchiveNode {
     deleted: std::collections::BTreeSet<usize>,
     covered: std::collections::BTreeSet<usize>,
     additions: Vec<(String, Vec<u8>)>,
+    // By storage key. Empty when an AppleDouble file holds them all.
+    attributes: BTreeMap<String, FileAttributes>,
+    // By stored name; built when first needed.
+    #[cfg(feature = "macintosh")]
+    companions: OnceLock<Companions>,
+    // Whether `source` already differs from what the parent stores.
+    staged: bool,
     depth: u32,
     budget: Budget,
 }
@@ -389,6 +464,10 @@ impl ArchiveNode {
             deleted: Default::default(),
             covered: Default::default(),
             additions: Vec::new(),
+            attributes: BTreeMap::new(),
+            #[cfg(feature = "macintosh")]
+            companions: OnceLock::new(),
+            staged: false,
         }
     }
 
@@ -399,8 +478,45 @@ impl ArchiveNode {
     }
 
     fn add_inner(&mut self, path: &str, data: impl Into<Vec<u8>>) -> Result<()> {
+        // Forks are stored under one spelling. `check_add` rejects the rest.
+        let fork = self.fork_owner(path).filter(|_| self.has_forks());
+        let fork = fork
+            .map(|owner| owner + FORK_SUFFIX)
+            .filter(|fork| fork.len() == path.len());
+        let path = fork.as_deref().unwrap_or(path);
+        #[cfg(feature = "macintosh")]
+        if let Some(owner) = self.sidecar_owner(path) {
+            if self.sidecar_fork(&owner)?.is_some() {
+                return Err(Error::edit(
+                    EditErrorKind::AlreadyExists,
+                    path,
+                    "file already has a resource fork",
+                ));
+            }
+            let data = present_fork(path, data.into())?;
+            return self.edit_sidecar(&owner, &FileAttributes::new(), Some(data));
+        }
+        if self.is_empty_fork(path) {
+            return self.replace_inner(path, data, None);
+        }
+        self.check_fork_owner(path)?;
+        self.add_member(path, path.to_owned(), data.into())
+    }
+
+    // `stored` may spell `path` in another way.
+    fn add_member(&mut self, path: &str, stored: String, data: Vec<u8>) -> Result<()> {
         let key = self.namespace.check_add(&*self.backend, path)?;
-        if let Some(owner) = path.strip_suffix("/..namedfork/rsrc") {
+        if let Some(owner) = path.strip_suffix(FORK_SUFFIX) {
+            if self.backend.allows_fork_add()
+                && self.backend.fork_needs_owner()
+                && self.namespace.added(&*self.backend, owner).is_none()
+            {
+                return Err(Error::edit(
+                    EditErrorKind::NotFound,
+                    path,
+                    "add the file before its resource fork",
+                ));
+            }
             if self.backend.allows_fork_add()
                 && self.namespace.added(&*self.backend, owner).is_none()
             {
@@ -412,12 +528,111 @@ impl ArchiveNode {
             }
         }
         self.budget.check_members(1)?;
-        let data = data.into();
         self.backend.validate_add_data(path, &data)?;
-        self.budget.charge(1, path.len(), data.capacity() as u64)?;
+        let (name_len, retained) = (stored.len(), data.capacity() as u64);
+        self.budget.charge(1, name_len, retained)?;
+        #[cfg(feature = "macintosh")]
+        if let Err(err) = self.index_companion(&stored) {
+            self.budget.release(1, name_len, retained);
+            return Err(err);
+        }
         self.namespace.add(key, self.additions.len());
-        self.additions.push((path.to_owned(), data));
+        self.additions.push((stored, data));
         Ok(())
+    }
+
+    fn has_forks(&self) -> bool {
+        self.backend.has_resource_forks()
+    }
+
+    // The file whose resource fork `path` spells, whether or not it exists.
+    fn fork_owner(&self, path: &str) -> Option<String> {
+        if !safe(path) {
+            return None;
+        }
+        let mut owner = canonical(path);
+        let (at, _) = owner.rmatch_indices('/').nth(1)?;
+        if self.backend.key(&owner[at + 1..]) != ROOT_FORK {
+            return None;
+        }
+        owner.truncate(at);
+        Some(owner)
+    }
+
+    #[cfg(feature = "macintosh")]
+    fn companions(&self) -> &Companions {
+        self.companions
+            .get_or_init(|| Companions::new(&*self.backend))
+    }
+
+    #[cfg(feature = "macintosh")]
+    fn is_live(&self, member: Member) -> bool {
+        match member {
+            Member::Stored(i) => !self.deleted.contains(&i) && !self.covered.contains(&i),
+            Member::Added(_) => true,
+        }
+    }
+
+    // Index a new member, unless it would take the AppleDouble file of another
+    // one or hide that file from readers.
+    #[cfg(feature = "macintosh")]
+    fn index_companion(&mut self, name: &str) -> Result<()> {
+        use crate::formats::macintosh::apple_double::data_fork_path;
+        if self.has_forks() {
+            return Ok(());
+        }
+        let live = |member| self.is_live(member);
+        let index = self.companions();
+        let described = data_fork_path(name);
+        let before: Vec<_> = std::iter::once(name)
+            .chain(described.as_deref())
+            .flat_map(|path| index.owners(path, &live))
+            .filter_map(|owner| Some((owner.to_owned(), index.of(owner, &live)?.to_owned())))
+            .collect();
+        let member = Member::Added(self.additions.len());
+        if let Some(index) = self.companions.get_mut() {
+            index.push(member, name.to_owned());
+        }
+        let live = |member| self.is_live(member);
+        let index = self.companions();
+        let lost = before
+            .into_iter()
+            .find(|(owner, file)| index.of(owner, &live) != Some(file));
+        let Some((owner, file)) = lost else {
+            return Ok(());
+        };
+        if let Some(index) = self.companions.get_mut() {
+            index.pop(name);
+        }
+        Err(Error::edit(
+            EditErrorKind::Conflict,
+            name,
+            format!("readers would no longer apply {file} to {owner}"),
+        ))
+    }
+
+    // Without fork records, the path would only name a plain member.
+    fn check_fork_owner(&self, path: &str) -> Result<()> {
+        if self.backend.has_resource_forks() || !(path == ROOT_FORK || path.ends_with(FORK_SUFFIX))
+        {
+            return Ok(());
+        }
+        match self.namespace.existing(&*self.backend, path) {
+            Ok(_) => Ok(()), // An archive may hold such a member already.
+            Err(Error::Edit(err))
+                if !matches!(err.kind, EditErrorKind::NotFound | EditErrorKind::Conflict) =>
+            {
+                Err(Error::Edit(err))
+            }
+            Err(_) if cfg!(feature = "macintosh") => Err(Error::edit(
+                EditErrorKind::NotFound,
+                path,
+                "add the file before its resource fork",
+            )),
+            Err(_) => Err(Error::unsupported(
+                "resource forks require the `macintosh` feature",
+            )),
+        }
     }
 
     fn check_present(&self, index: usize, path: &str) -> Result<()> {
@@ -431,6 +646,27 @@ impl ArchiveNode {
         Ok(())
     }
 
+    // `allowed`, except that DOS attributes staged earlier or by the current
+    // call may have unlocked the file.
+    fn check_unlocked(
+        &self,
+        index: usize,
+        path: &str,
+        requested: Option<u8>,
+        allowed: Result<()>,
+    ) -> Result<()> {
+        let staged = self.attributes.get(&attributes::key(&*self.backend, path));
+        let cleared = staged
+            .and_then(|staged| staged.dos_attributes)
+            .into_iter()
+            .chain(requested)
+            .any(|bits| bits & 5 == 0);
+        if cleared && self.backend.can_unlock(index) {
+            return Ok(());
+        }
+        allowed
+    }
+
     pub fn delete(&mut self, path: &str) -> Result<()> {
         self.delete_inner(path).map_err(|err| {
             self.location
@@ -438,9 +674,20 @@ impl ArchiveNode {
         })
     }
     fn delete_inner(&mut self, path: &str) -> Result<()> {
+        #[cfg(feature = "macintosh")]
+        if let Some(owner) = self.sidecar_owner(path) {
+            self.sidecar_fork(&owner)?.ok_or_else(|| no_fork(path))?;
+            return self.edit_sidecar(&owner, &FileAttributes::new(), Some(Vec::new()));
+        }
         let (index, _) = self.namespace.existing(&*self.backend, path)?;
         self.check_present(index, path)?;
         self.backend.can_delete(index)?;
+        if self
+            .attributes
+            .contains_key(&attributes::key(&*self.backend, path))
+        {
+            return Err(conflict(path));
+        }
         if self.backend.allows_fork_add()
             && self
                 .namespace
@@ -475,6 +722,10 @@ impl ArchiveNode {
         if let Some(i) = self.namespace.added(&*self.backend, path) {
             return Ok(self.additions[i].1.clone());
         }
+        #[cfg(feature = "macintosh")]
+        if let Some(owner) = self.sidecar_owner(path) {
+            return self.sidecar_fork(&owner)?.ok_or_else(|| no_fork(path));
+        }
         let (index, _) = self.namespace.existing(&*self.backend, path)?;
         self.check_present(index, path)?;
         let owner = self.cue_owners.get(&index).copied().unwrap_or(index);
@@ -500,16 +751,27 @@ impl ArchiveNode {
 
     /// Replace the complete payload of an existing regular member.
     pub fn replace(&mut self, path: &str, data: impl Into<Vec<u8>>) -> Result<()> {
-        self.replace_inner(path, data).map_err(|err| {
+        self.replace_inner(path, data, None).map_err(|err| {
             self.location
                 .error(err, path, EditErrorKind::UnsupportedMember)
         })
     }
 
-    fn replace_inner(&mut self, path: &str, data: impl Into<Vec<u8>>) -> Result<()> {
+    fn replace_inner(
+        &mut self,
+        path: &str,
+        data: impl Into<Vec<u8>>,
+        dos_attributes: Option<u8>,
+    ) -> Result<()> {
+        #[cfg(feature = "macintosh")]
+        if let Some(owner) = self.sidecar_owner(path) {
+            self.sidecar_fork(&owner)?.ok_or_else(|| no_fork(path))?;
+            let data = present_fork(path, data.into())?;
+            return self.edit_sidecar(&owner, &FileAttributes::new(), Some(data));
+        }
         let (index, _) = self.namespace.existing(&*self.backend, path)?;
         self.check_present(index, path)?;
-        self.backend.can_replace(index)?;
+        self.check_unlocked(index, path, dos_attributes, self.backend.can_replace(index))?;
         let owner = self.cue_owners.get(&index).copied().unwrap_or(index);
         if self.changes.get(&owner).is_some_and(Edit::changed) {
             return Err(conflict(path));
@@ -529,6 +791,347 @@ impl ArchiveNode {
         Ok(())
     }
 
+    pub fn add_with(
+        &mut self,
+        path: &str,
+        data: impl Into<Vec<u8>>,
+        attributes: &FileAttributes,
+    ) -> Result<()> {
+        self.stage_with(path, attributes, |node| node.add_inner(path, data))
+            .map_err(|err| self.location.error(err, path, EditErrorKind::InvalidPath))
+    }
+
+    pub fn replace_with(
+        &mut self,
+        path: &str,
+        data: impl Into<Vec<u8>>,
+        attributes: &FileAttributes,
+    ) -> Result<()> {
+        self.stage_with(path, attributes, |node| {
+            node.replace_inner(path, data, attributes.dos_attributes)
+        })
+        .map_err(|err| {
+            self.location
+                .error(err, path, EditErrorKind::UnsupportedMember)
+        })
+    }
+
+    fn stage_with(
+        &mut self,
+        path: &str,
+        attributes: &FileAttributes,
+        stage_data: impl FnOnce(&mut Self) -> Result<()>,
+    ) -> Result<()> {
+        if attributes.is_empty() {
+            return stage_data(self);
+        }
+        // Forks go through paths that `unstage` does not cover.
+        self.reject_fork_attributes(path)?;
+        stage_data(self)?;
+        self.set_attributes_inner(path, attributes)
+            .inspect_err(|_| self.unstage(path))
+    }
+
+    // Take back the payload staged last. Neither adding nor replacing accepts
+    // a path with staged data, so there is no earlier payload to restore.
+    fn unstage(&mut self, path: &str) {
+        if let Some(i) = self.namespace.added(&*self.backend, path) {
+            debug_assert_eq!(i + 1, self.additions.len());
+            self.namespace.remove_added(&*self.backend, path);
+            let (name, data) = self.additions.remove(i);
+            self.budget.release(1, name.len(), data.capacity() as u64);
+            #[cfg(feature = "macintosh")]
+            if let Some(index) = self.companions.get_mut() {
+                index.pop(&name);
+            }
+        } else if let Ok((index, _)) = self.namespace.existing(&*self.backend, path) {
+            if let Some(Edit::File(data)) = self.changes.remove(&index) {
+                self.budget.release(0, 0, data.capacity() as u64);
+            }
+        }
+    }
+
+    pub fn set_attributes(&mut self, path: &str, attributes: &FileAttributes) -> Result<()> {
+        self.set_attributes_inner(path, attributes).map_err(|err| {
+            self.location
+                .error(err, path, EditErrorKind::UnsupportedMember)
+        })
+    }
+
+    fn set_attributes_inner(&mut self, path: &str, wanted: &FileAttributes) -> Result<()> {
+        self.reject_fork_attributes(path)?;
+        let index = if self.namespace.added(&*self.backend, path).is_some() {
+            None
+        } else {
+            let existing = self.namespace.existing(&*self.backend, path);
+            let (index, _) = existing.map_err(|err| match err {
+                Error::Edit(err)
+                    if err.kind == EditErrorKind::NotFound
+                        && !self.backend.fork_needs_owner()
+                        && self.backend.validate_add(path).is_ok() =>
+                {
+                    Error::edit(
+                        EditErrorKind::NotFound,
+                        path,
+                        "this fork is not stored; add it, empty if need be, to set attributes",
+                    )
+                }
+                err => err,
+            })?;
+            self.check_present(index, path)?;
+            self.backend.can_set_attributes(index)?;
+            Some(index)
+        };
+        if wanted.is_empty() {
+            return Ok(());
+        }
+        if wanted.mode.is_some_and(|mode| mode & !0o777 != 0) {
+            return Err(unsupported("only permission bits (0o777) can be stored"));
+        }
+        if wanted
+            .dos_attributes
+            .is_some_and(|bits| bits & !crate::metadata::DOS_ATTRIBUTES != 0)
+        {
+            return Err(unsupported(
+                "only the read-only, hidden, system and archive bits (0x27) can be stored",
+            ));
+        }
+        let key = attributes::key(&*self.backend, path);
+        let mut all = self.attributes.get(&key).cloned().unwrap_or_default();
+        all.merge(wanted);
+        if index.is_none() {
+            // A new member is either marked as made on Unix or on DOS.
+            if all.mode.is_some() && all.dos_attributes.is_some() {
+                return Err(unsupported(
+                    "a new entry stores Unix permissions or DOS attributes, not both",
+                ));
+            }
+        }
+        let bytes = &self.source[self.range.clone()];
+        // A new member has nothing but what was staged, so check all of it.
+        let checked = if index.is_none() { &all } else { wanted };
+        let rest = self.backend.check_attributes(bytes, index, checked)?;
+        if rest.mode.is_some() {
+            return Err(unsupported("this entry cannot store Unix permissions"));
+        }
+        if rest.dos_attributes.is_some() {
+            return Err(unsupported("this entry cannot store DOS attributes"));
+        }
+        if rest.modified.is_some() {
+            return Err(unsupported("cannot change this entry's modification time"));
+        }
+        #[cfg(not(feature = "macintosh"))]
+        let dated = false;
+        // macOS rejects dates in AppleDouble files, so none are introduced.
+        #[cfg(feature = "macintosh")]
+        let dated = rest.created.is_some()
+            && self
+                .readable_sidecar(path)?
+                .is_some_and(|file| file.has_dates);
+        if rest.created.is_some() && !dated {
+            return Err(unsupported("the format cannot store a creation time"));
+        }
+        #[cfg(feature = "macintosh")]
+        {
+            // The reader prefers the creation time of an AppleDouble file.
+            if wanted.created.is_some()
+                && rest.created.is_none()
+                && !self.backend.has_resource_forks()
+                && self
+                    .readable_sidecar(path)?
+                    .is_some_and(|file| file.metadata().created.is_some())
+            {
+                return Err(unsupported(
+                    "an AppleDouble file holds this entry's creation time",
+                ));
+            }
+            if !rest.is_empty() {
+                self.edit_sidecar(path, &rest, None)?;
+            }
+        }
+        #[cfg(not(feature = "macintosh"))]
+        if !rest.is_empty() {
+            return Err(unsupported("the format cannot store these attributes"));
+        }
+        self.attributes.insert(key, all.without(&rest));
+        Ok(())
+    }
+
+    fn reject_fork_attributes(&self, path: &str) -> Result<()> {
+        if self.fork_owner(path).is_none() {
+            return Ok(());
+        }
+        // An archive without forks may hold a member of such a name.
+        let backend = &*self.backend;
+        if !self.has_forks()
+            && (self.namespace.added(backend, path).is_some()
+                || self.namespace.existing(backend, path).is_ok())
+        {
+            return Ok(());
+        }
+        Err(Error::edit(
+            EditErrorKind::UnsupportedMember,
+            path,
+            "set attributes on the file, not on its resource fork",
+        ))
+    }
+
+    // An existing resource fork that is present but has no bytes.
+    fn is_empty_fork(&self, path: &str) -> bool {
+        self.backend.has_resource_forks()
+            && path.ends_with(ROOT_FORK)
+            && self
+                .namespace
+                .existing(&*self.backend, path)
+                .is_ok_and(|(i, _)| !self.deleted.contains(&i) && !self.changes.contains_key(&i))
+            && self.read_inner(path).is_ok_and(|fork| fork.is_empty())
+    }
+
+    // The file whose resource fork `path` names, in an archive without forks.
+    #[cfg(feature = "macintosh")]
+    fn sidecar_owner(&self, path: &str) -> Option<String> {
+        if self.has_forks() {
+            return None;
+        }
+        let owner = self.fork_owner(path)?;
+        let backend = &*self.backend;
+        let is_file = self.namespace.added(backend, &owner).is_some()
+            || self
+                .namespace
+                .existing(backend, &owner)
+                .is_ok_and(|(i, _)| self.check_present(i, &owner).is_ok());
+        is_file.then_some(owner)
+    }
+
+    // The AppleDouble file the reader pairs with `owner`.
+    #[cfg(feature = "macintosh")]
+    fn sidecar(
+        &self,
+        owner: &str,
+    ) -> Result<
+        Option<(
+            String,
+            crate::formats::macintosh::apple_double::AppleDoubleFile,
+        )>,
+    > {
+        use crate::formats::macintosh::apple_double;
+        let stored = self.stored_name(owner)?;
+        let live = |member| self.is_live(member);
+        let Some(path) = self.companions().of(&stored, &live) else {
+            return Ok(None);
+        };
+        let bytes = self.read_inner(path)?;
+        if !apple_double::is_apple_double_file(&bytes) {
+            return Err(Error::edit(
+                EditErrorKind::Conflict,
+                path,
+                format!("{path} is not an AppleDouble file"),
+            ));
+        }
+        let file = apple_double::AppleDoubleFile::parse(&bytes)?;
+        Ok(Some((path.to_owned(), file)))
+    }
+
+    // The reader ignores a `._name` file of another kind.
+    #[cfg(feature = "macintosh")]
+    fn readable_sidecar(
+        &self,
+        owner: &str,
+    ) -> Result<Option<crate::formats::macintosh::apple_double::AppleDoubleFile>> {
+        match self.sidecar(owner) {
+            Err(Error::Edit(err)) if err.kind == EditErrorKind::Conflict => Ok(None),
+            found => Ok(found?.map(|(_, file)| file)),
+        }
+    }
+
+    // The stored spelling, which a case-insensitive lookup does not give.
+    #[cfg(feature = "macintosh")]
+    fn stored_name(&self, path: &str) -> Result<String> {
+        if let Some(i) = self.namespace.added(&*self.backend, path) {
+            return Ok(self.additions[i].0.clone());
+        }
+        let (index, name) = self.namespace.existing(&*self.backend, path)?;
+        let stored = self.companions().name_of(Member::Stored(index), path);
+        Ok(stored.map_or(name, str::to_owned))
+    }
+
+    #[cfg(feature = "macintosh")]
+    fn sidecar_fork(&self, owner: &str) -> Result<Option<Vec<u8>>> {
+        Ok(self
+            .sidecar(owner)?
+            .map(|(_, file)| file.resource_fork)
+            .filter(|fork| !fork.is_empty()))
+    }
+
+    // Create or update the AppleDouble file of `owner`. It is one staged
+    // member however many attributes and forks are set through it.
+    #[cfg(feature = "macintosh")]
+    fn edit_sidecar(
+        &mut self,
+        owner: &str,
+        attributes: &FileAttributes,
+        fork: Option<Vec<u8>>,
+    ) -> Result<()> {
+        use crate::formats::macintosh::macbinary::edit::update_apple_double;
+        let owner_key = attributes::key(&*self.backend, owner);
+        if let Some((path, _)) = self.sidecar(owner)? {
+            let index = self.namespace.existing(&*self.backend, &path);
+            let index = index.ok().map(|(index, _)| index);
+            if let Some(Edit::Container(child)) = index.and_then(|i| self.changes.get_mut(&i)) {
+                if child.edited() {
+                    if fork.is_some() {
+                        return Err(conflict(&path));
+                    }
+                    child.set_attributes_inner(ROOT_FORK, attributes)?;
+                    self.attributes.entry(owner_key).or_default();
+                    return Ok(());
+                }
+            }
+            let old = self.read_inner(&path)?;
+            let data = update_apple_double(Some(&old), attributes, fork.as_deref())?;
+            if data == old {
+                return Ok(());
+            }
+            drop(old);
+            let capacity = data.capacity() as u64;
+            if let Some(i) = self.namespace.added(&*self.backend, &path) {
+                self.backend.validate_add_data(&path, &data)?;
+                self.budget.charge(0, 0, capacity)?;
+                let old = std::mem::replace(&mut self.additions[i].1, data);
+                self.budget.release(0, 0, old.capacity() as u64);
+            } else {
+                let (index, _) = self.namespace.existing(&*self.backend, &path)?;
+                if let Some(Edit::File(staged)) = self.changes.get_mut(&index) {
+                    self.backend.validate_data(index, &data)?;
+                    self.budget.charge(0, 0, capacity)?;
+                    let old = std::mem::replace(staged, data);
+                    self.budget.release(0, 0, old.capacity() as u64);
+                } else {
+                    self.backend.validate_data(index, &data)?;
+                    self.end_staged_child(index, capacity)?;
+                    self.replace_inner(&path, data, None)?;
+                }
+            }
+        } else {
+            let stored = self.stored_name(owner)?;
+            let path = self.backend.sidecar_path(&canonical(&stored));
+            // Readers look beside the stored name, such as `./name`.
+            let spelling = self.backend.sidecar_path(&stored);
+            if spelling != path {
+                self.backend.validate_add(&spelling)?;
+            }
+            let data = update_apple_double(None, attributes, fork.as_deref())?;
+            self.add_member(&path, spelling, data).map_err(|err| match err {
+                Error::Edit(err) if err.kind == EditErrorKind::ResourceLimit => Error::Edit(err),
+                err => unsupported(format!(
+                    "the format cannot store these attributes or a fork, and {path} cannot be added: {err}"
+                )),
+            })?;
+        }
+        self.attributes.entry(owner_key).or_default();
+        Ok(())
+    }
+
     /// Enter an existing nested archive and stage changes in the same transaction.
     pub fn container(&mut self, path: &str) -> Result<&mut Self> {
         let location = self.location.clone();
@@ -536,7 +1139,73 @@ impl ArchiveNode {
             .map_err(|err| location.error(err, path, EditErrorKind::InvalidArchive))
     }
 
+    // Drop a child that only holds what was staged before it was entered.
+    #[cfg(feature = "macintosh")]
+    fn end_staged_child(&mut self, index: usize, requested: u64) -> Result<()> {
+        if let Some(Edit::Container(child)) = self.changes.get(&index) {
+            if child.staged && !child.edited() {
+                if requested > self.budget.remaining_retained() + child.subtree_retained() {
+                    return Err(limit_error("retained payloads"));
+                }
+                self.discard_clean(index);
+            }
+        }
+        Ok(())
+    }
+
+    // Enter a resource fork through the AppleDouble file that holds it. That
+    // file is no level of its own to readers.
+    #[cfg(feature = "macintosh")]
+    fn enter_sidecar(&mut self, owner: &str, path: &str) -> Result<&mut Self> {
+        let sidecar = self.sidecar(owner)?;
+        let (sidecar, _) = sidecar
+            .filter(|(_, file)| !file.resource_fork.is_empty())
+            .ok_or_else(|| no_fork(path))?;
+        if self.depth <= 1 {
+            return Err(Error::MaxDepthExceeded);
+        }
+        let (index, name) = self.namespace.existing(&*self.backend, &sidecar)?;
+        if matches!(self.changes.get(&index), Some(Edit::File(_))) {
+            if let Some(Edit::File(data)) = self.changes.remove(&index) {
+                self.reopen_staged(index, &name, data)?;
+            }
+        }
+        let depth = self.depth;
+        let child = self.container_inner(&sidecar)?;
+        child.depth = depth;
+        child.container_inner(ROOT_FORK)
+    }
+
+    // Turn a staged file into a child, which takes over its budget.
+    #[cfg(feature = "macintosh")]
+    fn reopen_staged(&mut self, index: usize, name: &str, data: Vec<u8>) -> Result<()> {
+        let (len, retained) = (data.len(), data.capacity() as u64);
+        let data = Arc::new(data);
+        self.budget.release(0, 0, retained);
+        let mut budget = self.budget.child();
+        let child = budget.charge(0, name.len(), retained).and_then(|()| {
+            let location = self.location.child(name);
+            Self::open(data.clone(), 0..len, location, self.depth, budget)
+        });
+        let (edit, result) = match child {
+            Ok(mut child) => {
+                child.staged = true;
+                (Edit::Container(Box::new(child)), Ok(()))
+            }
+            Err(err) => {
+                self.budget.charge(0, 0, retained)?;
+                (Edit::File(Arc::unwrap_or_clone(data)), Err(err))
+            }
+        };
+        self.changes.insert(index, edit);
+        result
+    }
+
     fn container_inner(&mut self, path: &str) -> Result<&mut Self> {
+        #[cfg(feature = "macintosh")]
+        if let Some(owner) = self.sidecar_owner(path) {
+            return self.enter_sidecar(&owner, path);
+        }
         let (index, stored_name) = self.namespace.existing(&*self.backend, path)?;
         self.check_present(index, path)?;
         if self.depth <= 1 {
@@ -547,7 +1216,7 @@ impl ArchiveNode {
         }
         #[allow(clippy::map_entry)] // Building the child borrows all of `self`.
         if !self.changes.contains_key(&index) {
-            self.backend.can_enter(index)?;
+            self.check_unlocked(index, path, None, self.backend.can_enter(index))?;
             let mut budget = self.budget.child();
             budget.charge(0, stored_name.len(), 0)?;
             let location = self.location.child(&stored_name);
@@ -656,7 +1325,7 @@ impl ArchiveNode {
         }
         let owner = self.cue_owners.get(&target).copied().unwrap_or(target);
         self.release_if_clean(owner, &bin)?;
-        self.backend.can_replace(target)?;
+        self.check_unlocked(target, &bin, None, self.backend.can_replace(target))?;
         let mut budget = self.budget.child();
         budget.charge(0, name.len(), 0)?;
         let (source, range) = self.member_snapshot(target, &mut budget)?;
@@ -687,9 +1356,22 @@ impl ArchiveNode {
     }
 
     pub(super) fn changed(&self) -> bool {
+        self.staged || self.edited()
+    }
+
+    fn edited(&self) -> bool {
         !self.deleted.is_empty()
             || !self.additions.is_empty()
             || self.changes.values().any(Edit::changed)
+            || self.attributes.values().any(|a| !a.is_empty())
+    }
+
+    fn native_attributes(&self) -> BTreeMap<String, FileAttributes> {
+        self.attributes
+            .iter()
+            .filter(|(_, attributes)| !attributes.is_empty())
+            .map(|(key, attributes)| (key.clone(), attributes.clone()))
+            .collect()
     }
 
     pub(super) fn into_bytes(self) -> Result<Vec<u8>> {
@@ -716,7 +1398,7 @@ impl ArchiveNode {
         let bytes = &self.source[self.range.clone()];
         self.with_replacements(remaining, |replacements, remaining| {
             let output_left = *remaining;
-            with_output_limit(out, remaining, |writer| {
+            let write = |writer: &mut dyn Write| {
                 if replacements.is_empty() && self.additions.is_empty() && self.deleted.is_empty() {
                     writer.write_all(bytes).map_err(Error::from)
                 } else {
@@ -729,6 +1411,34 @@ impl ArchiveNode {
                         writer,
                     )
                 }
+            };
+            let attributes = self.native_attributes();
+            if attributes.is_empty() {
+                return with_output_limit(out, remaining, write);
+            }
+            if self.backend.patches_while_writing() {
+                return with_output_limit(out, remaining, |writer| {
+                    self.backend.write_patched(
+                        bytes,
+                        replacements,
+                        &self.additions,
+                        &self.deleted,
+                        AttributeEdits::new(attributes),
+                        writer,
+                    )
+                });
+            }
+            // Patch the finished archive, so that added, replaced and
+            // untouched members take the same path.
+            let mut archive = Vec::new();
+            with_output_limit(&mut archive, &mut output_left.clone(), write)?;
+            let archive = self.backend.set_attributes(
+                archive,
+                AttributeEdits::new(attributes),
+                &mut Budget::new(self.budget.limits),
+            )?;
+            with_output_limit(out, remaining, |writer| {
+                writer.write_all(&archive).map_err(Error::from)
             })
         })
     }
@@ -816,6 +1526,32 @@ impl Edit {
             Self::Container(child) => child.changed(),
         }
     }
+}
+
+const FORK_SUFFIX: &str = "/..namedfork/rsrc";
+// The only member of a standalone AppleDouble file, which has attributes.
+const ROOT_FORK: &str = "..namedfork/rsrc";
+
+// An AppleDouble file without a fork has an empty one, so readers cannot tell.
+#[cfg(feature = "macintosh")]
+fn present_fork(path: &str, data: Vec<u8>) -> Result<Vec<u8>> {
+    if data.is_empty() {
+        return Err(Error::edit(
+            EditErrorKind::UnsupportedMember,
+            path,
+            "an AppleDouble file cannot hold an empty resource fork; leave it out or delete it",
+        ));
+    }
+    Ok(data)
+}
+
+#[cfg(feature = "macintosh")]
+fn no_fork(path: &str) -> Error {
+    Error::edit(
+        EditErrorKind::NotFound,
+        path,
+        "file has no resource fork; add one",
+    )
 }
 
 fn conflict(path: &str) -> Error {

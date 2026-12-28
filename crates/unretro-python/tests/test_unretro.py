@@ -11,6 +11,7 @@ Tests cover:
 
 import io
 import os
+import struct
 import sys
 import bz2
 import gzip
@@ -1371,3 +1372,272 @@ def test_edit_unwrapped_root_errors_keep_their_exception_types(tmp_path):
         unretro.Loader(path=str(tmp_path / "missing.zip")).edit()
     with pytest.raises(ValueError):
         unretro.Loader(data=b"plain text", name="notes.txt").edit()
+
+
+def test_edit_attributes_round_trip(simple_zip_bytes):
+    def entries(data):
+        return {e.relative_path: e.metadata for e in unretro.Loader(data=data, name="a.zip")}
+
+    tx = unretro.Loader(data=simple_zip_bytes, name="a.zip").edit()
+    tx.add("App", b"data", type_code="APPL", creator_code=b"ttxt", finder_flags=0x2000,
+           modified=1_000_000_000, modified_is_local=True)
+    tx.replace("data.bin", b"new", type_code="0x54455854")
+    tx.set_attributes("hello.txt", modified=1_100_000_000, modified_is_local=True, mode=None)
+    edited = tx.commit_bytes()
+    found = entries(edited)
+    app = found["App"]
+    assert (app.type_code, app.creator_code, app.finder_flags) == ("APPL", "ttxt", 0x2000)
+    assert (app.modified, app.modified_is_local) == (1_000_000_000, True)
+    assert found["data.bin"].type_code == "TEXT"
+    assert found["hello.txt"].modified == 1_100_000_000
+    assert found["hello.txt"].mode.startswith("-rw") and found["hello.txt"].dos_attributes is None
+
+    tx = unretro.Loader(data=simple_zip_bytes, name="a.zip").edit()
+    tx.add("SYS", b"", dos_attributes=0x07)
+    assert entries(tx.commit_bytes())["SYS"].dos_attributes == 0x07
+    with zipfile.ZipFile(io.BytesIO(edited)) as zf:
+        assert "__MACOSX/._App" in zf.namelist()
+
+    # What a reader reports can be passed back.
+    tx = unretro.Loader(data=simple_zip_bytes, name="a.zip").edit()
+    names = ("modified", "modified_is_local", "mode", "type_code", "creator_code", "finder_flags")
+    tx.add("Copy", b"data", **{name: getattr(app, name) for name in names})
+    copy = entries(tx.commit_bytes())["Copy"]
+    assert all(getattr(copy, name) == getattr(app, name) for name in names)
+
+
+def test_edit_attributes_reject_bad_values(simple_zip_bytes):
+    tx = unretro.Loader(data=simple_zip_bytes, name="a.zip").edit()
+    with pytest.raises(TypeError, match="colour"):
+        tx.add("x", b"", colour=None)
+    for bad in ({"type_code": "TOOLONG"}, {"creator_code": b"abc"}, {"mode": "rwx"}):
+        with pytest.raises(ValueError):
+            tx.add("x", b"", **bad)
+    with pytest.raises(unretro.EditError) as error:
+        tx.add("x", b"", created=1_000_000_000)
+    assert error.value.kind == "unsupported_metadata"
+    tx.add("x", b"")
+
+
+ATTRIBUTES = (
+    "modified", "modified_is_local", "created", "created_is_local", "mode",
+    "dos_attributes", "type_code", "creator_code", "finder_flags",
+)
+FORK = "..namedfork/rsrc"
+
+
+def attributes_of(metadata):
+    return {name: getattr(metadata, name) for name in ATTRIBUTES}
+
+
+def metadata_by_path(data, name):
+    loader = unretro.Loader(data=data, name=name)
+    return {entry.relative_path: entry.metadata for entry in loader}
+
+
+def empty_zip():
+    buf = io.BytesIO()
+    zipfile.ZipFile(buf, "w").close()
+    return buf.getvalue()
+
+
+def resource_fork(payload):
+    """A fork with one CODE resource."""
+    data = struct.pack(">I", len(payload)) + payload
+    header = struct.pack(">4I", 256, 256 + len(data), len(data), 50)
+    fork_map = bytes(24) + struct.pack(">HHH4sHHhHII", 28, 50, 0, b"CODE", 0, 10, 1, 0xFFFF, 0, 0)
+    return header.ljust(256, b"\0") + data + fork_map
+
+
+@pytest.mark.parametrize("fixture", [None, "stuffit/classic-m0-text.sit", "stuffit/sit5-m0-text.sit"])
+def test_edit_resource_forks(fixture):
+    archive = (UNRETRO_TESTDATA / fixture).read_bytes() if fixture else empty_zip()
+    name = "a.sit" if fixture else "a.zip"
+    first, second = resource_fork(b"first"), resource_fork(b"second")
+
+    def edit(archive):
+        return unretro.Loader(data=archive, name=name).edit()
+
+    tx = edit(archive)
+    tx.add("App", b"data", type_code="APPL", creator_code="ttxt")
+    tx.add(f"App/{FORK}", first)
+    assert tx.read(f"App/{FORK}") == first
+    archive = tx.commit_bytes()
+    assert metadata_by_path(archive, name)["App"].type_code == "APPL"
+
+    tx = edit(archive)
+    assert tx.read(f"App/{FORK}") == first
+    with pytest.raises(unretro.EditError) as error:
+        tx.add(f"App/{FORK}", second)
+    assert error.value.kind == "already_exists"
+    tx.replace(f"App/{FORK}", second)
+    assert tx.read(f"App/{FORK}") == second
+    archive = tx.commit_bytes()
+
+    tx = edit(archive)
+    assert tx.read(f"App/{FORK}") == second
+    tx.delete(f"App/{FORK}")
+    archive = tx.commit_bytes()
+
+    tx = edit(archive)
+    assert tx.read("App") == b"data"
+    found = metadata_by_path(archive, name)
+    assert found["App"].type_code == "APPL"
+    assert not [path for path in found if path.startswith(f"App/{FORK}")]
+
+
+def test_edit_readme_attribute_example():
+    readme = (Path(__file__).parent.parent / "README.md").read_text(encoding="utf-8")
+    blocks = [block.split("```")[0] for block in readme.split("```python\n")[1:]]
+    example, = [block for block in blocks if FORK in block]
+    conversion, = [block for block in blocks if "offset" in block]
+    fork = resource_fork(b"code")
+    for name, archive in [
+        ("a.zip", empty_zip()),
+        ("a.sit", (UNRETRO_TESTDATA / "stuffit/classic-m0-text.sit").read_bytes()),
+    ]:
+        tx = unretro.Loader(data=archive, name=name).edit()
+        exec(example, {"tx": tx, "data": b"data", "fork": fork})
+        assert tx.read("App") == b"data"
+        assert tx.read(f"App/{FORK}") == fork
+        app = metadata_by_path(tx.commit_bytes(), name)["App"]
+        assert (app.type_code, app.creator_code) == ("APPL", "ttxt")
+        assert (app.modified, app.modified_is_local) == (1_000_000_000, True)
+
+    calls = []
+
+    class Recorder:
+        def set_attributes(self, path, **attributes):
+            calls.append((attributes["modified"], attributes["modified_is_local"]))
+
+    exec(conversion, {"tx": Recorder(), "utc": 10_000, "local": 17_200})
+    assert calls == [(17_200, True), (10_000, False)]
+
+
+@pytest.mark.parametrize("bad", [
+    "helloworld", "", "-rw-r--r-", "-rw-r--r--x", "xrw-r--r--", "?rw-r--r--", "-wr-r--r--",
+    "-rwtr--r--", "-rwxr-tr--", "-rwxr-xr-s", "-rwxr-xr-S", "-Rw-r--r--", "-rw-r--r-é", "0644",
+])
+def test_edit_mode_strings_are_strict(bad, simple_tar_bytes):
+    tx = unretro.Loader(data=simple_tar_bytes, name="a.tar").edit()
+    with pytest.raises(ValueError, match="mode"):
+        tx.add("x", b"", mode=bad)
+    tx.add("x", b"")
+
+
+@pytest.mark.parametrize("given, stored", [
+    ("-rwxr-xr-x", "-rwxr-xr-x"),
+    ("----------", "----------"),
+    ("drwx------", "-rwx------"),
+    ("-rwsr-sr-t", "-rwxr-xr-x"),
+    ("-rwSr-Sr-T", "-rw-r--r--"),
+    (0o640, "-rw-r-----"),
+    (0, "----------"),
+    (0o777, "-rwxrwxrwx"),
+])
+def test_edit_modes(given, stored, simple_tar_bytes):
+    tx = unretro.Loader(data=simple_tar_bytes, name="a.tar").edit()
+    tx.add("x", b"", mode=given)
+    assert metadata_by_path(tx.commit_bytes(), "a.tar")["x"].mode == stored
+
+
+@pytest.mark.parametrize("error, attributes", [
+    (ValueError, {"mode": -1}),
+    (ValueError, {"mode": 0o1000}),
+    (ValueError, {"mode": 2**70}),
+    (ValueError, {"dos_attributes": -1}),
+    (ValueError, {"dos_attributes": 256}),
+    (ValueError, {"finder_flags": -1}),
+    (ValueError, {"finder_flags": 0x10000}),
+    (ValueError, {"modified": 2**63}),
+    (ValueError, {"created": -2**63 - 1}),
+    (ValueError, {"modified_is_local": True}),
+    (ValueError, {"created_is_local": True}),
+    (ValueError, {"created_is_local": True, "modified": 1_000_000_000}),
+    (ValueError, {"type_code": "é123"}),
+    (ValueError, {"creator_code": b"12345"}),
+    (TypeError, {"mode": True}),
+    (TypeError, {"mode": 1.0}),
+    (TypeError, {"mode": b"-rw-r--r--"}),
+    (TypeError, {"dos_attributes": True}),
+    (TypeError, {"dos_attributes": "1"}),
+    (TypeError, {"finder_flags": False}),
+    (TypeError, {"modified": 1.5}),
+    (TypeError, {"modified": True}),
+    (TypeError, {"modified": 1, "modified_is_local": 1}),
+    (TypeError, {"type_code": 1}),
+    (TypeError, {"creator_code": [1, 2, 3, 4]}),
+])
+def test_edit_attribute_errors_name_the_keyword(error, attributes, simple_zip_bytes):
+    tx = unretro.Loader(data=simple_zip_bytes, name="a.zip").edit()
+    keyword = next(iter(attributes))
+    for call in (
+        lambda: tx.add("x", b"", **attributes),
+        lambda: tx.replace("hello.txt", b"", **attributes),
+        lambda: tx.set_attributes("hello.txt", **attributes),
+    ):
+        with pytest.raises(error, match=keyword) as raised:
+            call()
+        assert type(raised.value) is error
+    assert tx.commit_bytes() == simple_zip_bytes
+
+
+def test_edit_finder_flags_are_kept_by_none_and_cleared_by_zero(simple_zip_bytes):
+    def edit(data, **attributes):
+        tx = unretro.Loader(data=data, name="a.zip").edit()
+        tx.set_attributes("hello.txt", **attributes)
+        return tx.commit_bytes()
+
+    def flags(data):
+        return metadata_by_path(data, "a.zip")["hello.txt"].finder_flags
+
+    data = edit(simple_zip_bytes, type_code="TEXT", creator_code="ttxt", finder_flags=0x4000)
+    assert flags(edit(data, finder_flags=None)) == 0x4000
+    assert flags(edit(data, finder_flags=0)) is None
+
+
+def permissions_tar():
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w", format=tarfile.USTAR_FORMAT) as tf:
+        for name, mode in [("tool", 0o755), ("none", 0), ("plain", 0o640)]:
+            info = tarfile.TarInfo(name)
+            info.mode, info.mtime = mode, 1_000_000_000
+            tf.addfile(info)
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize("fixture", [
+    "zip",
+    "tar",
+    "lha/hdr-l0-dos.lha",
+    "lha/m-lh5-l1.lha",
+    "lha/m-lh5-l2.lha",
+    "arj/m1.arj",
+    "stuffit/classic-m0-both-forks.sit",
+    "stuffit/sit5-m0-both-forks.sit",
+    "fat/notes-12.img.gz",
+    "mac-edit/classic.img.gz",
+])
+def test_edit_metadata_can_be_passed_back(fixture, simple_zip_bytes):
+    if fixture == "zip":
+        tx = unretro.Loader(data=simple_zip_bytes, name="a.zip").edit()
+        tx.set_attributes("hello.txt", type_code="TEXT", creator_code=b"\0\1\2\3")
+        data, name = tx.commit_bytes(), "a.zip"
+    elif fixture == "tar":
+        data, name = permissions_tar(), "a.tar"
+    else:
+        data, name = (UNRETRO_TESTDATA / fixture).read_bytes(), Path(fixture).name
+        if name.endswith(".gz"):
+            data, name = gzip.decompress(data), name[:-3]
+
+    before = {
+        path: attributes_of(metadata)
+        for path, metadata in metadata_by_path(data, name).items()
+        if metadata is not None and FORK not in path
+    }
+    assert before
+    tx = unretro.Loader(data=data, name=name).edit()
+    for path, attributes in before.items():
+        tx.set_attributes(path, **attributes)
+    edited = metadata_by_path(tx.commit_bytes(), name)
+    assert {path: attributes_of(edited[path]) for path in before} == before

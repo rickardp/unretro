@@ -25,7 +25,7 @@ pub struct Timestamp {
 }
 
 // Seconds between 1904-01-01 (the Macintosh epoch) and 1970-01-01.
-const MAC_EPOCH_OFFSET: i64 = 2_082_844_800;
+pub(crate) const MAC_EPOCH_OFFSET: i64 = 2_082_844_800;
 
 impl Timestamp {
     /// A time in UTC, as seconds since the Unix epoch.
@@ -121,7 +121,77 @@ impl Timestamp {
             local,
         })
     }
+
+    /// This instant in UTC, taking a zone-less time as written in a zone
+    /// `offset_seconds` east of UTC. A UTC time is returned as it is.
+    #[must_use]
+    pub const fn to_utc(self, offset_seconds: i32) -> Self {
+        if self.local {
+            Self::utc(self.seconds.saturating_sub(offset_seconds as i64))
+        } else {
+            self
+        }
+    }
+
+    /// The wall-clock time in a zone `offset_seconds` east of UTC. A
+    /// zone-less time is returned as it is.
+    #[must_use]
+    pub const fn to_local(self, offset_seconds: i32) -> Self {
+        if self.local {
+            self
+        } else {
+            Self::local(self.seconds.saturating_add(offset_seconds as i64))
+        }
+    }
+
+    // MS-DOS date and time of the calendar fields, rounded down to two
+    // seconds; `None` outside 1980 to 2107.
+    #[cfg(all(
+        feature = "edit",
+        any(feature = "common", feature = "amiga", feature = "dos")
+    ))]
+    pub(crate) fn to_dos(self) -> Option<(u16, u16)> {
+        let days = self.seconds.div_euclid(86_400) + 719_468;
+        let second = (self.seconds.rem_euclid(86_400) / 2) as u16;
+        let era = days.div_euclid(146_097);
+        let day_of_era = days.rem_euclid(146_097);
+        let year_of_era =
+            (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+        let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+        let from_march = (5 * day_of_year + 2) / 153;
+        let day = (day_of_year - (153 * from_march + 2) / 5 + 1) as u16;
+        let month = (if from_march < 10 {
+            from_march + 3
+        } else {
+            from_march - 9
+        }) as u16;
+        let year = era * 400 + year_of_era + i64::from(month <= 2);
+        let year = u16::try_from(year - 1980).ok().filter(|&y| y < 128)?;
+        Some((
+            (year << 9) | (month << 5) | day,
+            ((second / 1800) << 11) | ((second / 30 % 60) << 5) | (second % 30),
+        ))
+    }
 }
+
+/// The attribute bits a file can have: read-only, hidden, system and archive.
+#[cfg(any(
+    feature = "common",
+    feature = "amiga",
+    feature = "dos",
+    all(
+        feature = "edit",
+        any(
+            feature = "game",
+            feature = "xz",
+            feature = "macintosh",
+            feature = "next",
+            feature = "beos",
+            feature = "lisa"
+        )
+    )
+))]
+pub(crate) const DOS_ATTRIBUTES: u8 = 0x27;
 
 /// Metadata about a container entry.
 ///
@@ -138,6 +208,11 @@ pub struct Metadata {
 
     /// Unix file mode string (e.g., "-rwxr-xr-x", "drwxr-xr-x").
     pub mode: Option<String>,
+
+    /// MS-DOS attributes: read-only `0x01`, hidden `0x02`, system `0x04` and
+    /// archive `0x20`. `Some(0)` means that none is set. Not part of the
+    /// `Display` output.
+    pub dos_attributes: Option<u8>,
 
     /// When the entry's content was last modified, if the container says.
     /// Not part of the `Display` output.
@@ -170,6 +245,7 @@ impl Metadata {
             compression_method: None,
             compression_level: None,
             mode: None,
+            dos_attributes: None,
             modified: None,
             created: None,
             #[cfg(feature = "macintosh")]
@@ -187,6 +263,7 @@ impl Metadata {
         if self.compression_method.is_some()
             || self.compression_level.is_some()
             || self.mode.is_some()
+            || self.dos_attributes.is_some()
             || self.modified.is_some()
             || self.created.is_some()
         {
@@ -223,6 +300,48 @@ impl Metadata {
     #[must_use]
     pub fn with_mode(mut self, mode: impl Into<String>) -> Self {
         self.mode = Some(mode.into());
+        self
+    }
+
+    /// Set the MS-DOS attributes.
+    #[must_use]
+    pub const fn with_dos_attributes(mut self, attributes: u8) -> Self {
+        self.dos_attributes = Some(attributes);
+        self
+    }
+
+    // The attribute word of a DOS-like host, without directory, label and
+    // host-specific bits; `None` leaves it unset.
+    #[cfg(any(feature = "common", feature = "amiga", feature = "dos"))]
+    pub(crate) fn with_dos_word(mut self, word: Option<u32>) -> Self {
+        self.dos_attributes = word.map(|word| word as u8 & DOS_ATTRIBUTES);
+        self
+    }
+
+    // The `st_mode` of a Unix host; zero is taken as not stored. The entry is
+    // extracted as a regular file, which the mode of a link or device does not
+    // describe.
+    #[cfg(any(feature = "common", feature = "amiga", feature = "dos"))]
+    pub(crate) fn with_unix_mode(mut self, mode: Option<u32>) -> Self {
+        let regular = |&mode: &u32| mode != 0 && matches!(mode & 0o170_000, 0 | 0o100_000);
+        self.mode = mode.filter(regular).map(|mode| {
+            let mut text = String::from("-");
+            for (bit, symbol) in "rwxrwxrwx".chars().enumerate() {
+                let set = mode & (0o400 >> bit) != 0;
+                let special = match bit {
+                    2 if mode & 0o4000 != 0 => Some(['S', 's']),
+                    5 if mode & 0o2000 != 0 => Some(['S', 's']),
+                    8 if mode & 0o1000 != 0 => Some(['T', 't']),
+                    _ => None,
+                };
+                text.push(match special {
+                    Some(letters) => letters[usize::from(set)],
+                    None if set => symbol,
+                    None => '-',
+                });
+            }
+            text
+        });
         self
     }
 
@@ -350,6 +469,40 @@ mod tests {
         let meta = Metadata::new();
         assert!(meta.is_empty());
         assert_eq!(format!("{meta}"), "");
+    }
+
+    #[test]
+    #[cfg(all(feature = "edit", any(feature = "common", feature = "dos")))]
+    fn dos_dates_round_down_and_stay_in_range() {
+        let dos = |seconds| Timestamp::local(seconds).to_dos();
+        assert_eq!(dos(315_532_800), Some((0x0021, 0)));
+        assert_eq!(dos(315_532_801), Some((0x0021, 0)));
+        assert_eq!(dos(315_532_799), None);
+        // 2000-02-29 12:34:56 and 2107-12-31 23:59:59
+        assert_eq!(dos(951_827_696), Some((0x285d, 0x645c)));
+        assert_eq!(dos(4_354_819_199), Some((0xff9f, 0xbf7d)));
+        assert_eq!(dos(4_354_819_200), None);
+        let same = |seconds| {
+            let (date, time) = dos(seconds).unwrap();
+            assert_eq!(
+                Timestamp::from_dos(date, time),
+                Some(Timestamp::local(seconds))
+            );
+        };
+        (315_532_800..4_354_819_200).step_by(86_400).for_each(same);
+        (951_782_400..951_868_800).step_by(2).for_each(same);
+    }
+
+    #[test]
+    #[cfg(any(feature = "common", feature = "amiga", feature = "dos"))]
+    fn only_regular_files_report_a_unix_mode() {
+        let mode = |mode| Metadata::new().with_unix_mode(Some(mode)).mode;
+        assert_eq!(mode(0o100_640).as_deref(), Some("-rw-r-----"));
+        assert_eq!(mode(0o4_755).as_deref(), Some("-rwsr-xr-x"));
+        for kind in [0o010_000, 0o020_000, 0o040_000, 0o060_000, 0o120_000] {
+            assert_eq!(mode(kind | 0o777), None);
+        }
+        assert_eq!(mode(0), None);
     }
 
     #[test]

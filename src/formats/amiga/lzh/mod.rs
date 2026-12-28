@@ -18,7 +18,10 @@ use crate::error::{Error, Result};
 use crate::limits::max_decompressed_size;
 
 #[cfg(feature = "edit")]
-pub(crate) use {crc::update as crc_update, header::edit_header};
+pub(crate) use {
+    crc::update as crc_update,
+    header::{WINDOWS_EPOCH, edit_header},
+};
 
 use window::Window;
 
@@ -113,6 +116,8 @@ pub(crate) struct LzhEntry {
     pub modified: Option<i64>,
     // Whether `modified` came from the zone-less MS-DOS field.
     pub modified_local: bool,
+    pub dos_attributes: Option<u16>,
+    pub mode: Option<u16>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -342,6 +347,8 @@ mod tests {
             os_id: None,
             modified: None,
             modified_local: false,
+            dos_attributes: None,
+            mode: None,
         }
     }
 

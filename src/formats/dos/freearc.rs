@@ -741,7 +741,20 @@ impl FreeArcContainer {
     }
 
     fn find(&self, path: &str) -> Option<Named> {
-        self.names.find(path, &self.blocks, &self.directories)
+        let find = |path: &str| self.names.find(path, &self.blocks, &self.directories);
+        let named = find(path)?;
+        // Which of `README` and `readme` does `._Readme` describe?
+        #[cfg(feature = "macintosh")]
+        if !named.exact {
+            let owner = crate::formats::macintosh::apple_double::data_fork_path(path);
+            if owner
+                .and_then(|owner| find(&owner))
+                .is_some_and(|owner| !owner.alone)
+            {
+                return None;
+            }
+        }
+        Some(named)
     }
 
     fn read_named(&self, named: Named) -> Option<Cow<'_, [u8]>> {

@@ -1,6 +1,6 @@
 use std::io::{Read, Write};
 
-use super::{FLAG_EXTRA, TRAILER_LEN, compressed_data_offset, malformed};
+use super::{FLAG_EXTRA, FLAG_HEADER_CRC, TRAILER_LEN, compressed_data_offset, malformed};
 use crate::edit::{
     Payload, SingleMember, WrapperCodec,
     budget::{Budget, limit_error},
@@ -89,6 +89,21 @@ impl WrapperCodec for GzipEditor {
         let raw = &bytes[self.header_len..bytes.len() - TRAILER_LEN];
         flate2::bufread::DeflateDecoder::new(raw).read_exact(&mut output)?;
         Ok(output)
+    }
+
+    fn check_modified(&self, time: crate::Timestamp) -> Result<()> {
+        crate::edit::attributes::encode::unix(time).map(|_| ())
+    }
+
+    fn set_modified(&self, archive: &mut [u8], time: crate::Timestamp) -> Result<()> {
+        let seconds = crate::edit::attributes::encode::unix(time)?;
+        archive[4..8].copy_from_slice(&seconds.to_le_bytes());
+        if archive[3] & FLAG_HEADER_CRC != 0 {
+            let at = self.header_len - 2;
+            let crc = crate::formats::common::crc32::crc32(&archive[..at]) as u16;
+            archive[at..at + 2].copy_from_slice(&crc.to_le_bytes());
+        }
+        Ok(())
     }
 
     fn encode(&self, bytes: &[u8], payload: &Payload<'_>, out: &mut dyn Write) -> Result<()> {

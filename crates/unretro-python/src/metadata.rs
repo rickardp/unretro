@@ -18,9 +18,14 @@ pub struct PyMetadata {
     #[pyo3(get)]
     pub compression_level: Option<String>,
 
-    /// Unix file mode string (e.g., "-rwxr-xr-x").
+    /// Unix file mode string (e.g., "-rwxr-xr-x"). Edits ignore its setuid, setgid
+    /// and sticky bits.
     #[pyo3(get)]
     pub mode: Option<String>,
+
+    /// MS-DOS attributes: 0x01 read-only, 0x02 hidden, 0x04 system, 0x20 archive.
+    #[pyo3(get)]
+    pub dos_attributes: Option<u8>,
 
     /// Mac file type code (e.g., "TEXT", "APPL").
     #[pyo3(get)]
@@ -46,7 +51,8 @@ pub struct PyMetadata {
     #[pyo3(get)]
     pub created_is_local: bool,
 
-    /// Finder flags, or `None` when none is set or stored.
+    /// Finder flags, or `None` when none is set or stored. Edits take `None` as
+    /// "keep", so pass 0 to clear them.
     #[pyo3(get)]
     pub finder_flags: Option<u16>,
 }
@@ -58,6 +64,7 @@ impl PyMetadata {
         self.compression_method.is_none()
             && self.compression_level.is_none()
             && self.mode.is_none()
+            && self.dos_attributes.is_none()
             && self.type_code.is_none()
             && self.creator_code.is_none()
             && self.modified.is_none()
@@ -112,6 +119,7 @@ impl From<&Metadata> for PyMetadata {
             compression_method: m.compression_method.clone(),
             compression_level: m.compression_level.clone(),
             mode: m.mode.clone(),
+            dos_attributes: m.dos_attributes,
             type_code: m.type_code.as_ref().map(format_mac_ostype),
             creator_code: m.creator_code.as_ref().map(format_mac_ostype),
             modified: m.modified.map(|time| time.seconds),

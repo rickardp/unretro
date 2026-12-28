@@ -1,7 +1,7 @@
 #[cfg(feature = "edit")]
 pub(crate) mod edit;
 
-use crate::compat::{FastMap, String, Vec, format, vec};
+use crate::compat::{String, Vec, format, vec};
 use crate::error::{Error, Result};
 use crate::format::ContainerFormat;
 use crate::limits::OutputBudget;
@@ -355,7 +355,7 @@ fn join_path(parent: &str, name: &str) -> String {
 pub struct AdfContainer {
     prefix: String,
     entries: Vec<AdfFileEntry>,
-    name_index: FastMap<String, usize>,
+    name_index: crate::formats::PathIndex,
     // Summary of blocks skipped while reading.
     damage: Option<String>,
 }
@@ -389,8 +389,7 @@ impl AdfContainer {
         // Sort for consistent ordering
         entries.sort_by(|a, b| a.path.cmp(&b.path));
 
-        let name_index =
-            crate::formats::build_path_index(entries.iter().enumerate().map(|(i, e)| (i, &e.path)));
+        let name_index = crate::formats::PathIndex::new(entries.iter().map(|e| e.path.as_str()));
 
         Ok(Self {
             prefix,
@@ -437,10 +436,14 @@ impl Container for AdfContainer {
     }
 
     fn get_file(&self, path: &str) -> Option<&[u8]> {
-        let lower = path.to_lowercase();
         self.name_index
-            .get(&lower)
-            .map(|&idx| self.entries[idx].data.as_slice())
+            .find(path)
+            .map(|idx| self.entries[idx].data.as_slice())
+    }
+
+    #[cfg(any(feature = "macintosh", feature = "dos"))]
+    fn sibling_key(&self, path: &str) -> String {
+        self.name_index.key(path)
     }
 }
 

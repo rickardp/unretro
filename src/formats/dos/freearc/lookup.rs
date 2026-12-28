@@ -35,6 +35,8 @@ pub(super) struct Named {
     member: usize,
     // No other member has the same name.
     pub(super) alone: bool,
+    #[cfg_attr(not(feature = "macintosh"), allow(dead_code))]
+    pub(super) exact: bool,
 }
 
 fn lower(text: &str) -> impl Iterator<Item = char> + '_ {
@@ -99,23 +101,29 @@ impl Names {
         let first = self.0.partition_point(|&(hash, ..)| hash < wanted);
         let equal = || self.0[first..].iter().take_while(|entry| entry.0 == wanted);
         let alone = equal().take(2).count() == 1;
-        equal()
-            .take(MAX_CANDIDATES)
-            .find_map(|&(_, block, member)| {
-                let (block, member) = (block as usize, member as usize);
-                let file = &blocks[block].members[member];
-                let directory = &directories[file.directory as usize];
-                let slash = if directory.is_empty() { "" } else { "/" };
-                lower(path)
-                    .eq(lower(directory)
-                        .chain(slash.chars())
-                        .chain(lower(&file.name)))
-                    .then_some(Named {
-                        block,
-                        member,
-                        alone,
-                    })
-            })
+        let mut folded = None;
+        for &(_, block, member) in equal().take(MAX_CANDIDATES) {
+            let (block, member) = (block as usize, member as usize);
+            let file = &blocks[block].members[member];
+            let directory = &directories[file.directory as usize];
+            let slash = if directory.is_empty() { "" } else { "/" };
+            let parts = [directory.as_str(), slash, file.name.as_str()];
+            let exact = path.chars().eq(parts.iter().flat_map(|part| part.chars()));
+            if !exact && (folded.is_some() || !lower(path).eq(parts.into_iter().flat_map(lower))) {
+                continue;
+            }
+            let named = Named {
+                block,
+                member,
+                alone,
+                exact,
+            };
+            if exact {
+                return Some(named);
+            }
+            folded = Some(named);
+        }
+        folded
     }
 }
 
