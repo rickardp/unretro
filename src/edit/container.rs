@@ -112,6 +112,8 @@ pub(crate) trait ArchiveEditor: Send + Sync {
             "this container does not support adding folders",
         ))
     }
+    /// The transaction has staged and counted this new folder.
+    fn directory_staged(&mut self, _path: &str) {}
     /// Whether `write` can leave out this folder record.
     fn can_delete_directory(&self, _index: usize) -> Result<()> {
         Err(Error::edit(
@@ -592,6 +594,7 @@ impl ArchiveNode {
         let name = format!("{path}/");
         self.budget.charge(1, name.len(), 0)?;
         self.namespace.add_directory(key);
+        self.backend.directory_staged(path);
         self.additions.push((name, Vec::new()));
         Ok(())
     }
@@ -618,7 +621,10 @@ impl ArchiveNode {
             ));
         }
         self.namespace.delete_directory(key);
-        self.deleted.extend(records);
+        for index in records {
+            self.covered.extend(self.backend.delete_covers(index));
+            self.deleted.insert(index);
+        }
         Ok(())
     }
 
@@ -629,6 +635,10 @@ impl ArchiveNode {
         use crate::formats::macintosh::apple_double::{
             data_fork_path, is_apple_double_file, resource_fork_paths,
         };
+        // Readers apply no such file where forks are stored natively.
+        if self.has_forks() {
+            return None;
+        }
         // One that cannot be read may still be meant for the folder.
         let describes = |file: &str| {
             let other = |bytes: Vec<u8>| !is_apple_double_file(&bytes);

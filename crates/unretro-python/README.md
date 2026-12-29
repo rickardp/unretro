@@ -107,8 +107,8 @@ changing `dirnames` in place selects and orders the folders to descend into.
 It differs from `os.walk` in these points:
 
 - A root that is missing or cannot be read raises `RuntimeError`.
-- Empty folders are known only for ZIP and TAR archives. Other formats and directories on
-  disk show the folders that hold something.
+- Empty folders are known only for ZIP, TAR, LHA/LZH, ARJ, RAR, StuffIt, CompactPro and
+  FAT. Other formats and directories on disk show the folders that hold something.
 - A nested container that is not opened (damaged, or below `max_depth`) is in `dirnames`
   but gets no tuple.
 - A file with a resource fork is in `filenames` only; walk the file's own path to see its
@@ -286,7 +286,7 @@ Project metadata and test defaults are defined in `pyproject.toml`.
 
 ## Editing archives
 
-Open a transaction with `Loader.edit()`. Each `container()` call opens one nested archive. Each path is relative to its archive and can include directories. Root and nested views share the staged changes. Where an archive format has folders, `add` creates the missing ones in the path. In ZIP and TAR archives, `add_directory(path)` adds an empty folder and `delete(path)` also removes an empty one. For a TAR split across concatenated BZIP2 or XZ streams, open the TAR once with `container("name.tar")`. The transaction preserves the stream count when it rebuilds the wrapper.
+Open a transaction with `Loader.edit()`. Each `container()` call opens one nested archive. Each path is relative to its archive and can include directories. Root and nested views share the staged changes. Where an archive format has folders, `add` creates the missing ones in the path. In ZIP, TAR, LHA, ARJ, RAR, StuffIt, CompactPro and FAT, `add_directory(path)` adds an empty folder and `delete(path)` also removes an empty one. For a TAR split across concatenated BZIP2 or XZ streams, open the TAR once with `container("name.tar")`. The transaction preserves the stream count when it rebuilds the wrapper.
 
 ```python
 tx = unretro.Loader(path="release.zip").edit()

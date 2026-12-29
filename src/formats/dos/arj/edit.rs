@@ -190,6 +190,15 @@ impl ArchiveEditor for ArjEditor {
         }
         Ok(())
     }
+    fn validate_add_directory(&self, _: &str) -> Result<()> {
+        Ok(())
+    }
+    fn can_delete_directory(&self, index: usize) -> Result<()> {
+        if !self.records[index].payload.is_empty() {
+            return Err(Error::unsupported("folder record with contents"));
+        }
+        Ok(())
+    }
     fn can_delete(&self, index: usize) -> Result<()> {
         if self.records[index].directory {
             return Err(Error::edit(
@@ -374,10 +383,16 @@ impl ArchiveEditor for ArjEditor {
         }
         for (name, data) in additions {
             let mut body = vec![0; MIN_FIRST_HEADER];
-            body[..7].copy_from_slice(&[30, 3, 1, HOST_MSDOS, FLAG_PATHSYM, 0, TYPE_BINARY]);
+            let folder = name.strip_suffix('/');
+            let (kind, mode) = match folder {
+                Some(_) => (TYPE_DIRECTORY, 0x10),
+                None => (TYPE_BINARY, 0x20),
+            };
+            let name = folder.unwrap_or(name);
+            body[..7].copy_from_slice(&[30, 3, 1, HOST_MSDOS, FLAG_PATHSYM, 0, kind]);
             let file_pos = name.rfind('/').map_or(0, |i| i + 1) as u16;
             body[24..26].copy_from_slice(&file_pos.to_le_bytes());
-            body[26] = 0x20;
+            body[26] = mode;
             body.extend_from_slice(name.as_bytes());
             body.extend_from_slice(&[0; 2]);
             write_record(body, &Payload::Slice(data), out)?;

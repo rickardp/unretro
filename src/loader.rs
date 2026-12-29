@@ -236,14 +236,15 @@ pub struct VisitReport {
     pub visited_containers: usize,
     /// Recoverable and hard diagnostics emitted during traversal.
     pub diagnostics: Vec<TraversalDiagnostic>,
-    /// Full paths of the folders of ZIP and TAR archives in which nothing is
-    /// stored. Files that could not be read, links and devices count as
+    /// Full paths of the folders in which nothing is stored, for ZIP, TAR,
+    /// LHA, ARJ, RAR, StuffIt, CompactPro and FAT. Files that could not be read, links and devices count as
     /// contents, although they are not visited. With a path filter, only
     /// folders equal to or below it are listed.
     ///
     /// The list may be incomplete when a
     /// [`ContainerEntriesSkipped`](TraversalDiagnosticCode::ContainerEntriesSkipped)
-    /// diagnostic says so: for a damaged TAR archive, or when the paths of one
+    /// diagnostic says so: for a damaged archive or an
+    /// incomplete volume set, or when the paths of one
     /// traversal exceed 16 MiB.
     pub empty_directories: Vec<String>,
     // Bytes that `empty_directories` may still grow by; None once it was full.

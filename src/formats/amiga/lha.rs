@@ -40,6 +40,7 @@ pub struct LhaContainer {
     entries: Vec<LhaEntry>,
     // Case-insensitive path index for sibling lookups.
     path_index: crate::formats::PathIndex,
+    empty_directories: Vec<String>,
     skipped: Option<String>,
 }
 
@@ -73,6 +74,26 @@ impl LhaContainer {
             }
         }
 
+        // What an incomplete listing lacks may lie in any folder.
+        let empty_directories = if archive.incomplete {
+            Vec::new()
+        } else {
+            let paths = |folders: bool| {
+                let entries = archive.entries.iter();
+                entries
+                    .filter(move |entry| (entry.kind == EntryKind::Directory) == folders)
+                    .map(|entry| escape_c1(&entry.path))
+                    .collect::<Vec<_>>()
+            };
+            let folders = paths(true);
+            if folders.is_empty() {
+                folders
+            } else {
+                let others = paths(false);
+                crate::formats::empty_directories(&folders, others.iter().map(String::as_str))
+            }
+        };
+
         // Sort for consistent ordering
         entries.sort_by(|a, b| a.path.cmp(&b.path));
 
@@ -82,6 +103,7 @@ impl LhaContainer {
             prefix,
             entries,
             path_index,
+            empty_directories,
             skipped: skipped.summary(listing_end),
         })
     }
@@ -174,6 +196,10 @@ impl Container for LhaContainer {
             visitor(&e)?;
         }
         Ok(())
+    }
+
+    fn empty_directories(&self) -> &[String] {
+        &self.empty_directories
     }
 
     fn skipped_entries(&self) -> Option<String> {

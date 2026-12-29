@@ -623,3 +623,59 @@ fn shrinking_an_archive_keeps_its_paths_readable() {
     }
     assert_eq!(files(&tx.commit_bytes().unwrap()).len(), count - 21);
 }
+
+#[test]
+fn empty_folders_get_records_of_their_own() {
+    for original in [CLASSIC_TREE, SIT5_TREE] {
+        let mut tx = edit(original);
+        tx.add_directory("New/Sub").unwrap();
+        tx.add_directory("top folder/MIDDLE/Hollow").unwrap();
+        tx.add("new/sub/later", b"x").unwrap();
+        assert_eq!(kind(tx.add_directory("NEW")), EditErrorKind::AlreadyExists);
+        tx.delete("top folder/empty folder").unwrap();
+        let out = tx.commit_bytes().unwrap();
+        let mut expected = folders(&edit_noop(original));
+        expected.retain(|path| path != "Top Folder/Empty Folder");
+        expected.extend(["New", "New/Sub", "Top Folder/Middle/Hollow"].map(String::from));
+        expected.sort();
+        let mut found = folders(&out);
+        found.sort();
+        assert_eq!(found, expected);
+        independent(&out);
+
+        // A whole tree goes in one transaction.
+        let mut tx = edit(&out);
+        for path in files(&out).keys() {
+            if !path.contains("/..namedfork") {
+                tx.delete(path).unwrap();
+            }
+        }
+        for folder in found.iter().rev() {
+            tx.delete(folder).unwrap();
+        }
+        let out = tx.commit_bytes().unwrap();
+        let count = if original == SIT5_TREE { 92 } else { 4 };
+        assert_eq!(be16(&out, count), 0);
+        assert!(files(&out).is_empty());
+    }
+}
+
+#[test]
+fn empty_folders_nest_as_deeply_as_a_parent_may() {
+    for (original, deepest) in [(CLASSIC, 64), (SIT5, 63)] {
+        let path = |n: usize| vec!["d"; n].join("/");
+        let mut tx = edit(original);
+        assert_eq!(
+            kind(tx.add_directory(&path(deepest + 1))),
+            EditErrorKind::InvalidPath
+        );
+        tx.add_directory(&path(deepest)).unwrap();
+        let out = tx.commit_bytes().unwrap();
+        assert_eq!(folders(&out).len(), deepest);
+        independent(&out);
+        // It takes a file.
+        let mut tx = edit(&out);
+        tx.add(&format!("{}/f", path(deepest)), b"x").unwrap();
+        independent(&tx.commit_bytes().unwrap());
+    }
+}

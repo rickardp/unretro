@@ -505,3 +505,40 @@ fn corrupted_fixtures_never_panic() {
         }
     }
 }
+
+#[test]
+fn later_volumes_list_no_empty_folders() {
+    // Insert a folder record before the end of the archive.
+    let with_folder = |name: &str| {
+        let folder = {
+            let mut fixed = vec![30, 3, 1, 0, 0x10, 0, 3];
+            fixed.resize(26, 0);
+            fixed.extend([0x10, 0, 0, 0]);
+            fixed.extend(b"docs\0\0");
+            let mut record = vec![0x60, 0xea, fixed.len() as u8, 0];
+            record.extend(&fixed);
+            let mut crc = !0u32;
+            for byte in fixed {
+                crc ^= u32::from(byte);
+                for _ in 0..8 {
+                    crc = (crc >> 1) ^ (0xedb8_8320 & 0u32.wrapping_sub(crc & 1));
+                }
+            }
+            record.extend((!crc).to_le_bytes());
+            record.extend([0, 0]);
+            record
+        };
+        let mut bytes = fixture(name);
+        let main = 10 + usize::from(u16::from_le_bytes([bytes[2], bytes[3]]));
+        bytes.splice(main..main, folder);
+        bytes
+    };
+    let folders = |file: &str, name: &str| leaves(with_folder(file), name).1.empty_directories;
+    assert_eq!(folders("m0.arj", "x.arj"), ["x.arj/docs"]);
+    // The name does not always tell that others come before or after.
+    for file in ["split.arj", "split.a01", "split.a02"] {
+        for name in ["x.arj", "x.a02"] {
+            assert!(folders(file, name).is_empty(), "{file} as {name}");
+        }
+    }
+}

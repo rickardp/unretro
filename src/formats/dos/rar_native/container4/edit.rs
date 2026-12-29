@@ -77,9 +77,7 @@ pub(crate) fn open(bytes: &[u8], budget: &mut Budget) -> Result<RarEditor> {
         }
         budget.charge(1, part.name.len(), 0)?;
         let name = std::str::from_utf8(part.name).unwrap().replace('\\', "/");
-        let directory = (part.unpack_version >= 20 && flags & FILE_DIRECTORY == FILE_DIRECTORY)
-            || (part.host_os == 3 && part.attributes & 0xf000 == 0x4000)
-            || (part.host_os != 3 && part.attributes & 0x10 != 0);
+        let directory = is_directory(part.unpack_version, flags, part.host_os, part.attributes);
         let regular = match part.host_os {
             0..=2 => part.attributes & 0x418 == 0,
             // Without a file type it is a file, as for the reader.

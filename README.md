@@ -206,7 +206,7 @@ standalone AppleDouble file, or a bare resource-fork file. See
 - Traversal is visitor-based (`Loader::visit`, `Loader::visit_with_report`).
 - Nested containers are discovered and recursed into automatically up to `max_depth`, within a cumulative size budget per input ([docs/USAGE.md](docs/USAGE.md#max-recursion-depth)).
 - `visit_with_report` is best-effort: root-level failures are surfaced distinctly from recoverable nested diagnostics.
-- Folders of ZIP and TAR archives in which nothing is stored are not entries. The CLI extracts them and shows them in tree and JSON listings, Python shows them in `walk` and `listdir`, and Rust lists them in `VisitReport::empty_directories`.
+- Folders in which nothing is stored are not entries. The formats ZIP, TAR, LHA/LZH, ARJ, RAR, StuffIt, CompactPro and FAT report them: the CLI extracts them and shows them in tree and JSON listings, Python shows them in `walk` and `listdir`, and Rust lists them in `VisitReport::empty_directories`.
 - Python `Loader` and `walk` emit a `UserWarning` on the calling thread at exhaustion when traversal skipped damaged or unsupported files. Warning filters can turn incomplete results into errors.
 - The CLI writes files beneath the selected extraction directory.
 - Documentation in `docs/` is the source of truth for architecture and operational behavior.

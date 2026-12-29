@@ -98,7 +98,8 @@ impl EditTransaction {
 
     /// Remove an existing member when the archive format allows deletion.
     ///
-    /// ZIP and TAR also remove a folder that has a record of its own, once
+    /// Formats that [`add_directory`](Self::add_directory) supports also remove
+    /// a folder that has a record of its own, once
     /// everything in it is deleted. Until then it fails with
     /// [`EditErrorKind::Conflict`]. With the `macintosh` feature it also does
     /// while an AppleDouble file (`._name`) describes the folder.
@@ -111,11 +112,12 @@ impl EditTransaction {
         self.root.add(path, data)
     }
 
-    /// Add an empty folder to the root archive, with mode 755. Only ZIP and TAR
-    /// support this.
+    /// Add an empty folder to the root archive. ZIP, TAR, LHA, ARJ, RAR,
+    /// StuffIt, CompactPro and FAT support this; ZIP and TAR give it mode 755.
     ///
     /// `path` follows the rules of [`add`](Self::add) and has no final slash.
-    /// Missing parents stay implied. Files can be added below the folder in
+    /// Missing parents stay implied, except in StuffIt, CompactPro and FAT,
+    /// which store them. Files can be added below the folder in
     /// the same transaction. Fails with [`EditErrorKind::AlreadyExists`] if
     /// there is a file or a folder of this name, also one that only its
     /// members imply. Once those members are deleted, the folder can be added
@@ -250,7 +252,8 @@ impl EditContainer<'_> {
 
     /// Remove an existing member when the archive format allows deletion.
     ///
-    /// ZIP and TAR also remove a folder that has a record of its own, once
+    /// Formats that [`add_directory`](Self::add_directory) supports also remove
+    /// a folder that has a record of its own, once
     /// everything in it is deleted. Until then it fails with
     /// [`EditErrorKind::Conflict`]. With the `macintosh` feature it also does
     /// while an AppleDouble file (`._name`) describes the folder.
@@ -263,11 +266,12 @@ impl EditContainer<'_> {
         self.node.add(path, data)
     }
 
-    /// Add an empty folder to this archive, with mode 755. Only ZIP and TAR
-    /// support this.
+    /// Add an empty folder to this archive. ZIP, TAR, LHA, ARJ, RAR,
+    /// StuffIt, CompactPro and FAT support this; ZIP and TAR give it mode 755.
     ///
     /// `path` follows the rules of [`add`](Self::add) and has no final slash.
-    /// Missing parents stay implied. Files can be added below the folder in
+    /// Missing parents stay implied, except in StuffIt, CompactPro and FAT,
+    /// which store them. Files can be added below the folder in
     /// the same transaction. Fails with [`EditErrorKind::AlreadyExists`] if
     /// there is a file or a folder of this name, also one that only its
     /// members imply. Once those members are deleted, the folder can be added

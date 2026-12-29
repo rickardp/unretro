@@ -35,7 +35,7 @@ Every archive here is synthetic: all file contents are generated (word-list text
 
 ## Expected results
 
-- `m0.arj` ... `m4.arj`, `multi.arj`, `chapter.arj`: every file is listed with the extracted content and no diagnostic. Directory and chapter-label entries are not listed.
+- `m0.arj` ... `m4.arj`, `multi.arj`, `chapter.arj`: every file is listed with the extracted content and no diagnostic. Directory and chapter-label entries are not listed; the empty folder `hollow/inner` of `multi.arj` is reported as such.
 - `garbled.arj`: `plain.txt` and `text.txt` are listed; `secret.txt` is reported as skipped.
 - `split.arj` and `vol.arj`, opened next to their later volumes: every file of the set is listed once, split files joined, with no diagnostic. The joined files were compared with the generator's originals (SHA-256).
 - `split.arj` on its own: `plain.txt` is listed; `split.bin` is reported as needing volume 1. `split.a02` on its own: nothing is listed and both pieces are reported. The CRC stored for a piece covers that piece only, so the flags are the only sign that it is not a whole file.

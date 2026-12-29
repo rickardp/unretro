@@ -127,7 +127,7 @@ Two layers are used:
 - Root metadata (`root_path`, `root_container_path`, `root_format`).
 - Visitation counters.
 - Diagnostic list with machine-readable `TraversalDiagnosticCode`.
-- Empty folders of ZIP and TAR archives (`empty_directories`), at most 16 MiB of paths per traversal.
+- Empty folders of ZIP, TAR, LHA/LZH, ARJ, RAR, StuffIt, CompactPro and FAT (`empty_directories`), at most 16 MiB of paths per traversal.
 
 Root vs recoverable behavior:
 

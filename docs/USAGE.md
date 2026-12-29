@@ -216,11 +216,15 @@ archive has none.
 HFS, MFS, HFS Plus, StuffIt, CompactPro, BinHex, MacBinary, AppleSingle and AppleDouble.
 Flags without any bit set are `None`. MacBinary I stores only the high byte.
 
-`VisitReport::empty_directories` lists the full paths of ZIP and TAR folders in which
-nothing is stored. Files that could not be read, links and devices count as contents. The
-folders are not visited as entries. With a path filter, only folders equal to or below it
-are listed. The list may be incomplete when a `ContainerEntriesSkipped` diagnostic says so:
-a damaged TAR archive lists none, and the paths of one traversal are limited to 16 MiB.
+`VisitReport::empty_directories` lists the full paths of the folders in which nothing is
+stored, for ZIP, TAR, LHA/LZH, ARJ, RAR, StuffIt, CompactPro and FAT. Files that could not
+be read, links and devices count as contents. The folders are not visited as entries. With
+a path filter, only folders equal to or below it are listed. The list may be incomplete
+when a `ContainerEntriesSkipped` diagnostic says so: a damaged archive or an incomplete
+volume set may list none, and the paths of one traversal are limited to 16 MiB.
+In LHA, ARJ and RAR, as in ZIP and TAR, folders whose names differ only in case are told
+apart; an edit refuses to delete either of two such folders with `Ambiguous`, except in
+ZIP and TAR.
 
 Empty files on FAT volumes are entries with no data.
 
@@ -860,7 +864,7 @@ and `wasm32` builds).
   says the writer already translated them.
 - Binary and text-mode files are listed; text-mode files are yielded as stored, without
   line-ending conversion. Directory entries, volume labels and chapter labels are not
-  listed. Archive and file comments, timestamps and extended headers are ignored.
+  entries. Archive and file comments, timestamps and extended headers are ignored.
 - Multi-volume sets (`name.arj`, `name.a01`, `name.a02`, ... up to `.a99`) are read
   through their first volume: it lists the files of every volume and joins files split
   across them. Later volumes are looked up next to it — in the same directory for a
@@ -883,7 +887,7 @@ and `wasm32` builds).
 
 Requires the `dos` feature (`ContainerFormat::Rar`). Read and decoded natively, also in
 `no_std` and `wasm32` builds; the reader was written from the format specifications in
-[docs/rar/](rar/README.md). Directories are not listed.
+[docs/rar/](rar/README.md). Directories are not entries.
 
 - Supported: the RAR 1.3/1.4 container (signature `RE~^`), the RAR 1.50 to 4.x format
   (`Rar!\x1a\x07\x00`) and the RAR 5 format (`Rar!\x1a\x07\x01\x00`) with both of
@@ -1352,9 +1356,9 @@ unretro --list=json -f archive.sit.hqx
 `--list=json` nests every resource fork (`"name": "rsrc"`) in the `children` of the file
 it belongs to, whichever format supplied the fork.
 
-Empty folders of ZIP and TAR archives are listed in `tree` and `json`, after the files. The
-tree shows them as `name/ - 0 B`. In JSON a folder has `"size": 0`, an empty `children`
-array and no `format`; like a file, it is named by its last path component and placed
+The [empty folders](#creation-times-finder-flags-and-empty-folders) that a format reports
+are listed in `tree` and `json`, after the files. The tree shows them as `name/ - 0 B`. In
+JSON a folder has `"size": 0`, an empty `children` array and no `format`; like a file, it is named by its last path component and placed
 directly in the container that holds it. `tsv` lists files only.
 
 ### Extraction Semantics
@@ -1366,7 +1370,7 @@ Output paths are relative to the virtual path target:
 - `xvf archive.zip/inner.sit/a` extracts only that file target.
 - `xvf archive.zip/hollow`, where `hollow` is an empty folder, creates `hollow`.
 
-Empty folders of ZIP and TAR archives, nested ones included, are created after the files
+Empty folders, those of nested archives included, are created after the files
 are written. `--strip-components` and the path checks apply to them as to files, and an
 existing folder is left as it is. When a file has the name of the folder or of one of its
 parents, the file is kept and the folder is reported as a non-fatal warning. `--exec`
@@ -1497,24 +1501,24 @@ tx.commit()?;
 
 Regular-file deletion is supported in TAR, ZIP, LHA, ARJ, RAR, StuffIt, CompactPro, PAK, WAD, iMUSE, FAT and flat Linux directory transactions, subject to each writer’s format restrictions. A Macintosh resource map supports deletion by type and ID. Single-payload wrappers keep their required payload. Fixed-layout images and externally indexed game formats retain their existing slot and extent restrictions. See the [Python transaction example](../crates/unretro-python/README.md#editing-archives).
 
-`add` accepts a path in a folder that does not exist yet. StuffIt, CompactPro and FAT store the new folders. ZIP, TAR, LHA, ARJ, RAR and PAK keep only the path. WAD, iMUSE and flat Linux directories have no folders. New names are stored as given: composed and decomposed Unicode spellings are different names. In ZIP and TAR, `add_directory("logs")` stores an empty folder with mode 755, and `delete("logs")` removes a stored folder once everything in it is deleted, which can be in the same transaction. A folder that still holds something, or (with the `macintosh` feature) that an AppleDouble file (`._logs`) describes, is refused with `Conflict`. A folder without a record of its own cannot be deleted; it disappears with its last file, unless `add_directory` stores it after the file is deleted. Other formats refuse both calls for folders, and attributes cannot be set on folders.
+`add` accepts a path in a folder that does not exist yet. StuffIt, CompactPro and FAT store the new folders. ZIP, TAR, LHA, ARJ, RAR and PAK keep only the path. WAD, iMUSE and flat Linux directories have no folders. New names are stored as given: composed and decomposed Unicode spellings are different names. `add_directory("logs")` stores an empty folder in ZIP, TAR, LHA, ARJ, RAR, StuffIt, CompactPro and FAT (with mode 755 in ZIP and TAR), and `delete("logs")` removes a stored folder once everything in it is deleted, which can be in the same transaction. A folder that still holds something, or (with the `macintosh` feature) that an AppleDouble file (`._logs`) describes, is refused with `Conflict`. A read-only or system folder of a FAT volume, or a folder record with contents of its own, cannot be deleted. A folder without a record of its own cannot be deleted either; it disappears with its last file, unless `add_directory` stores it after the file is deleted. Other formats refuse both calls for folders, and attributes cannot be set on folders.
 
 | Format | Editable members and lookup | Output |
 | --- | --- | --- |
 | TAR | Regular files and empty folders in V7, ustar, and supported GNU/pax archives. Case-sensitive names. | Copies untouched records verbatim. Replacement updates the size, checksum, and padding. Long new paths use pax when they exceed ustar limits. |
 | ZIP | Regular files and empty folders in single-disk classic ZIP. Case-sensitive names. | Replacements keep Stored, Deflate, BZIP2, LZMA or XZ. New files use Stored. Untouched records retain their compressed bytes and metadata. |
-| LHA/LZH and ARJ | Regular files in supported LHA level 0–3 headers and single-volume ARJ archives. | Replacements keep the LHA header level and method (LH0, LH1, LH4–7, LZ4, LZ5 or LZS), or ARJ method 0–4. When a size change would exceed the reader’s whole-archive expansion limit, the writer may recompress a highly compressed sibling with its original method. New entries use storage mode. |
+| LHA/LZH and ARJ | Regular files and empty folders in supported LHA level 0–3 headers and single-volume ARJ archives. | Replacements keep the LHA header level and method (LH0, LH1, LH4–7, LZ4, LZ5 or LZS), or ARJ method 0–4. When a size change would exceed the reader’s whole-archive expansion limit, the writer may recompress a highly compressed sibling with its original method. New entries use storage mode. New folders are `-lhd-` or type 3 entries. |
 | WAD | Unique lump names, with additions appended. | Preserves directory order, duplicate names and markers. |
 | iMUSE | Add raw iMUS tracks. Replace or delete existing supported tracks in LB83/LB23, including COMP tracks with block codecs 0–3. | Replacements retain the block codecs. The editor updates lengths and offsets when a track grows or shrinks. |
 | SCUMM, SCUMM speech and Wolf3D VSWAP | Exact-size replacement of indexed chunks, complete VOC clips, or supported pages. | Preserves external offsets and ordinal IDs. |
 | MacBinary I–III, AppleSingle, standalone AppleDouble and BinHex | Replace an existing fork or delete its resource fork. AppleSingle and standalone AppleDouble can also add missing fork descriptors, except where that would move records with unknown contents. | Preserves the other fork and supported Finder metadata. A standalone AppleDouble keeps an empty resource fork after deletion, because macOS rejects sidecars without the descriptor. Use `name/..namedfork/rsrc` for the resource fork, or `..namedfork/rsrc` in a standalone AppleDouble. |
 | Resource fork | Add, replace or delete by type and signed ID, for example `TEXT/#128`. | Retains names, IDs and map attributes. Edits that make the fork larger than 16 MiB are rejected, because the Resource Manager cannot open it. |
-| StuffIt and CompactPro | Add files in classic StuffIt, StuffIt 5 and CompactPro; missing folders in the path are created. Replace individual forks, delete a resource fork, or delete a file with both forks. | StuffIt retains fork methods 0, 1, 2, 3, 13, 15, and the verified raw-Deflate variant of method 14. CompactPro retains RLE or RLE+LZH. |
+| StuffIt and CompactPro | Add files and empty folders in classic StuffIt, StuffIt 5 and CompactPro; missing folders in the path are created. Delete empty folders. Replace individual forks, delete a resource fork, or delete a file with both forks. | StuffIt retains fork methods 0, 1, 2, 3, 13, 15, and the verified raw-Deflate variant of method 14. CompactPro retains RLE or RLE+LZH. |
 | MBR, GPT, Apple Partition Map, NeXT disk labels | Replace a partition with exactly as many bytes, or enter its filesystem. | Use zero-based slot names such as `p0.img`. Partition tables remain in place. GPT requires consistent primary and backup tables. |
-| FAT12/16/32 | Add, delete or resize regular files in supported writable directories; missing directories in the path of an added file are created. | Retains the disk size and updates allocation metadata. Replacements keep the stored modification date. Added files are dated 1980-01-01 unless a date is given, so that edits are reproducible. Names that are not 8.3 get a unique alias such as `LONGNA~1.TXT`. Adding to a directory clears any leftover bytes after its end marker. |
+| FAT12/16/32 | Add, delete or resize regular files in supported writable directories, and add or delete empty ones; missing directories in the path of an added file are created. | Retains the disk size and updates allocation metadata. Replacements keep the stored modification date. Added files are dated 1980-01-01 unless a date is given, so that edits are reproducible. Names that are not 8.3 get a unique alias such as `LONGNA~1.TXT`. Adding to a directory clears any leftover bytes after its end marker. |
 | ADF, UFS1, BFS and Lisa FS | Same-size replacements on supported layouts. | For Lisa FS, the writable layouts are tagged DiskCopy (whose checksums are updated) and direct raw dumps. |
 | HFS, HFS Plus, HFSX and MFS | Same-size replacement of supported contiguous forks. | The editor preserves the volume layout. Supported compressed wrappers include standalone DART data forks (with the `lisa` feature) and single-segment, single-table whole-volume UDIF with raw, ADC, zlib, bzip2 or LZMA (XZ) runs and CRC32 checksums. When recompression would exceed the reader’s expansion limit, the writer adds whitespace to the image’s XML property list. |
-| RAR | Regular files in supported old-format, classic and RAR5 single-volume archives. | Replacement retains the compression method. The editor reconstructs dependent solid members and regenerates their checksums. Supported profiles include RAR 1.5, 2.0, 2.9 LZ and PPMd, and RAR5 algorithms 0 and 1. Encrypted, split, active recovery and quick-open layouts are outside this profile. |
+| RAR | Regular files and empty folders in supported old-format, classic and RAR5 single-volume archives. | Replacement retains the compression method. The editor reconstructs dependent solid members and regenerates their checksums. Supported profiles include RAR 1.5, 2.0, 2.9 LZ and PPMd, and RAR5 algorithms 0 and 1. Encrypted, split, active recovery and quick-open layouts are outside this profile. |
 | ISO 9660 and UDF | Same-size replacements on plain cooked, single-session ISO or closed single physical-partition UDF with supported extents. | Preserves directory and allocation metadata. Optical bridges, bootable ISO, packet writing, and multisession layouts are outside the writable profiles. A Toast sector dump uses the writer for the volume it contains. |
 | Nero NRG and CUE/BIN | Replace supported cooked data or audio tracks with the same byte length. | Preserves track boundaries and pregaps. Tracks stored with raw sectors or subchannel data are reported as unsupported members. For CUE, enter the sheet in the enclosing archive or flat Linux directory; the transaction applies track changes to its single sibling BIN. |
 | Quake PAK | Case-insensitive names. New paths can be up to 55 UTF-8 bytes. | Keeps original name fields and member order. |

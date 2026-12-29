@@ -446,12 +446,15 @@ impl FatEditor {
             self.validate_size(0, data.len())?;
             let (stored, rest) = self.split_stored(path);
             let mut parent = stored.to_ascii_lowercase();
-            let mut parts = rest.split('/').peekable();
+            let staged_folder = rest.ends_with('/');
+            let mut parts = rest.trim_end_matches('/').split('/').peekable();
             while let Some(name) = parts.next() {
                 let key = join(&parent, &name.to_ascii_lowercase());
-                let file = parts.peek().is_none().then_some(i);
+                let last = parts.peek().is_none();
+                let file = (last && !staged_folder).then_some(i);
                 if file.is_some() || folders.insert(key.clone()) {
-                    if file.is_none() {
+                    // The transaction counts what is staged on its own.
+                    if !last {
                         budget.charge(1, key.len(), 0)?;
                     }
                     new.entry(parent).or_default().push((name, file));
@@ -899,6 +902,27 @@ impl ArchiveEditor for FatEditor {
         }
         Ok(())
     }
+    fn validate_add_directory(&self, path: &str) -> Result<()> {
+        // Readers skip a folder at the deepest level.
+        if path.matches('/').count() + 1 >= super::MAX_DIR_DEPTH as usize {
+            return Err(Error::edit(
+                EditErrorKind::InvalidPath,
+                path,
+                "folders are nested too deeply",
+            ));
+        }
+        Ok(())
+    }
+    fn can_delete_directory(&self, i: usize) -> Result<()> {
+        if self.entries[i].protected {
+            return Err(Error::unsupported("read-only or system folder"));
+        }
+        Ok(())
+    }
+    // The short-name alias goes with its entry.
+    fn delete_covers(&self, i: usize) -> Option<usize> {
+        self.entries.get(i + 1)?.alias.then_some(i + 1)
+    }
     fn check_attributes(
         &self,
         _: &[u8],
@@ -1000,7 +1024,8 @@ impl ArchiveEditor for FatEditor {
         let fs = fatfs::FileSystem::new(&mut disk, options)?;
         {
             let root = fs.root_dir();
-            for &index in deleted {
+            // Contents come after their folder.
+            for &index in deleted.iter().rev() {
                 root.remove(&self.entries[index].name)?;
             }
             // Release the old chains before any replacement needs to grow.

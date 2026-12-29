@@ -1023,6 +1023,15 @@ enum Outcome {
     Truncated,
 }
 
+// 6.5 (D10), and old-container.md 5.4 below version 20.
+fn is_directory(version: u8, flags: u16, host_os: u8, attributes: u32) -> bool {
+    if version >= 20 {
+        flags & FILE_DIRECTORY == FILE_DIRECTORY
+    } else {
+        attributes & 0x10 != 0 && host_os <= 1
+    }
+}
+
 fn build_member(parts: &[Part<'_>], outcome: Outcome, head_missing: bool) -> Option<Member> {
     let last = parts.last()?;
     let mut pieces = Vec::new();
@@ -1054,12 +1063,7 @@ fn build_member(parts: &[Part<'_>], outcome: Outcome, head_missing: bool) -> Opt
         notes.push(Note::MalformedUnicodeName);
     }
 
-    // 6.5 (D10), and old-container.md 5.4 below version 20.
-    let directory = if version >= 20 {
-        flags & FILE_DIRECTORY == FILE_DIRECTORY
-    } else {
-        last.attributes & 0x10 != 0 && last.host_os <= 1
-    };
+    let directory = is_directory(version, flags, last.host_os, last.attributes);
     let link = last.host_os == 3 && last.attributes & 0xF000 == 0xA000;
     let kind = if directory {
         EntryKind::Directory

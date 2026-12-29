@@ -212,6 +212,7 @@ pub struct RarContainer {
     prefix: String,
     entries: Vec<RarEntry>,
     path_index: crate::formats::PathIndex,
+    empty_directories: Vec<String>,
     // Why some entries are missing, if any are.
     skipped: Option<String>,
 }
@@ -246,6 +247,8 @@ impl RarContainer {
             after: Vec::new(),
         }];
         let mut later: Vec<Vec<u8>> = Vec::new();
+        // Opened at a later volume of its set, as far as the name tells.
+        let mut partial = first.volume && volumes_before(&prefix).next().is_some();
         let mut last = first;
         let mut number = 0;
         while !last.stop && (last.next != Next::None || last.open) {
@@ -261,6 +264,7 @@ impl RarContainer {
                 .flatten();
             let mut gap = false;
             if volume.is_none() {
+                partial |= !optional;
                 // One missing volume does not hide the ones after it: the
                 // files that lie entirely in them can still be read.
                 let found = (number + 1..=number + MISSING_VOLUME_LOOKAHEAD)
@@ -329,6 +333,7 @@ impl RarContainer {
             vm_fuel: (input_len as u64)
                 .saturating_mul(256)
                 .clamp(1 << 20, 64 << 20),
+            partial,
             ..Output::default()
         };
         let mut next = 0;
@@ -348,9 +353,23 @@ impl RarContainer {
                 Layout::Rar5 => read_rar5_run(&mut out, run_volumes, run.base, parsed),
             }
             for message in run.after {
+                out.partial = true;
                 out.skipped.note(message);
             }
         }
+
+        let empty_directories = if !out.partial {
+            let files = out.entries.iter().map(|entry| &entry.path);
+            crate::formats::empty_directories(
+                &out.directories,
+                files.chain(&out.unread).map(String::as_str),
+            )
+        } else {
+            if !out.directories.is_empty() {
+                out.skipped.note(NO_FOLDERS.to_string());
+            }
+            Vec::new()
+        };
 
         let mut entries = out.entries;
         // Sort for consistent ordering
@@ -362,6 +381,7 @@ impl RarContainer {
             consumed_volumes: out.consumed_volumes,
             entries,
             path_index,
+            empty_directories,
             skipped: out.skipped.into_message(),
         })
     }
@@ -607,6 +627,8 @@ enum Parsed {
 // One volume on its own: whether the set goes on after it.
 struct Probe {
     valid_continuation: bool,
+    // Part of a set; not told for RAR 5, which numbers its volumes.
+    volume: bool,
     next: Next,
     // A file that starts in this volume continues in the next.
     open: bool,
@@ -618,6 +640,7 @@ struct Probe {
 fn probe(layout: Layout, volume: &[u8]) -> Result<Probe> {
     let mut probe = Probe {
         valid_continuation: true,
+        volume: false,
         next: Next::None,
         open: false,
         stop: false,
@@ -629,6 +652,7 @@ fn probe(layout: Layout, volume: &[u8]) -> Result<Probe> {
                 .and_then(old_probe)
                 .ok_or_else(|| Error::invalid_format("Invalid RAR 1.3 archive header"))?;
             if flags & OLD_ARCHIVE_VOLUME != 0 {
+                probe.volume = true;
                 probe.next = Next::Possible;
             }
             probe.open = open;
@@ -643,6 +667,7 @@ fn probe(layout: Layout, volume: &[u8]) -> Result<Probe> {
                 let info = archive.volumes.first();
                 probe.valid_continuation =
                     info.is_some_and(|info| info.archive_flags & container4::ARCHIVE_VOLUME != 0);
+                probe.volume = probe.valid_continuation;
                 if let Some(info) = info.filter(|info| {
                     !probe.stop && info.archive_flags & container4::ARCHIVE_VOLUME != 0
                 }) {
@@ -689,6 +714,11 @@ fn probe(layout: Layout, volume: &[u8]) -> Result<Probe> {
 #[derive(Default)]
 struct Output {
     entries: Vec<RarEntry>,
+    directories: Vec<String>,
+    // Files left out of `entries`.
+    unread: Vec<String>,
+    // Records may be missing, which could lie in any folder.
+    partial: bool,
     skipped: Skipped,
     // Split file already reported; its later pieces are dropped quietly.
     dropped: Option<String>,
@@ -725,6 +755,7 @@ impl Output {
                     self.skipped.note(format!(
                         "'{name}' exceeds the remaining output budget for this archive"
                     ));
+                    self.unread.push(name.to_string());
                     return None;
                 };
                 self.remaining = remaining;
@@ -739,6 +770,7 @@ impl Output {
             }
             Err(reason) => {
                 self.skipped.note(format!("'{name}' {reason}"));
+                self.unread.push(name.to_string());
                 None
             }
         }
@@ -747,6 +779,8 @@ impl Output {
     // A file some of whose pieces are in volumes that were not read;
     // `at_end`: its last piece is in the last volume read.
     fn incomplete(&mut self, name: &str, head_missing: bool, at_end: bool) {
+        // The missing volume may hold more than this file.
+        self.partial = true;
         if !head_missing {
             self.skipped.note(if at_end {
                 format!("'{name}' continues in the next volume, which is not available")
@@ -807,6 +841,8 @@ const BROKEN_CHAIN: &str = "depends on an unreadable earlier entry of the solid 
 const NO_PREDECESSOR: &str = "has no solid predecessor: the files it continues are not available";
 
 const CORRUPT_PART: &str = "is corrupt: a part fails its checksum";
+
+const NO_FOLDERS: &str = "empty folders are not listed, as entries are missing";
 
 const TRUNCATED: &str = "is truncated; the listing ends there";
 
@@ -1026,6 +1062,8 @@ struct OldReader<'o> {
     // A piece arrived whose earlier pieces are in a volume that was not
     // given: what precedes this volume is unknown.
     orphaned: bool,
+    // The last file, if the next volume continues it.
+    split: Option<String>,
 }
 
 fn read_old_run(out: &mut Output, volumes: &[&[u8]], base: usize) {
@@ -1039,12 +1077,14 @@ fn read_old_run(out: &mut Output, volumes: &[&[u8]], base: usize) {
         chain_started: after_gap,
         chain_broken: after_gap,
         orphaned: false,
+        split: None,
     };
     for volume in volumes {
         if let Some(data) = old_volume(volume) {
             reader.read_volume(data);
         }
     }
+    reader.out.partial |= reader.split.is_some();
     if let Some(pending) = reader.pending.take() {
         reader.out.skipped.note(format!(
             "'{}' continues in the next volume, which is not available",
@@ -1073,6 +1113,7 @@ impl OldReader<'_> {
                 Some(earlier)
             }
             Some(earlier) => {
+                self.out.partial = true;
                 self.out.skipped.note(format!(
                     "'{}' is incomplete: its next piece is missing",
                     earlier.name
@@ -1111,6 +1152,7 @@ impl OldReader<'_> {
             self.out
                 .skipped
                 .note(format!("'{name}' is too large to join across volumes"));
+            self.out.unread.push(name.to_string());
             self.out.dropped = Some(name.to_string());
             return false;
         }
@@ -1128,6 +1170,7 @@ impl OldReader<'_> {
     fn refuse(&mut self, name: &str, continues_from_previous: bool, reason: &str) {
         if !continues_from_previous || self.out.dropped.as_deref() != Some(name) {
             self.out.skipped.note(format!("'{name}' {reason}"));
+            self.out.unread.push(name.to_string());
         }
         self.out.dropped = Some(name.to_string());
     }
@@ -1209,6 +1252,7 @@ impl OldReader<'_> {
         while offset < data.len() {
             let rest = &data[offset..];
             if rest.len() < OLD_FILE_HEAD {
+                self.out.partial = true;
                 self.out
                     .skipped
                     .note(format!("{} stray bytes follow the last entry", rest.len()));
@@ -1218,6 +1262,7 @@ impl OldReader<'_> {
                 self.out
                     .skipped
                     .note("corrupt file header; the listing ends there".to_string());
+                self.out.partial = true;
                 self.chain_broken = true;
                 break;
             };
@@ -1229,15 +1274,20 @@ impl OldReader<'_> {
                 .and_then(|end| rest.get(file.head_len..end));
             let Some(piece) = piece else {
                 self.out.skipped.note(format!("'{name}' {TRUNCATED}"));
+                self.out.partial = true;
                 self.chain_broken = true;
                 break;
             };
             offset += file.head_len + file.packed_size;
 
             if file.attributes & OLD_ATTR_DIRECTORY != 0 {
+                self.out.directories.push(name);
                 continue;
             }
             let before = file.flags & OLD_FILE_SPLIT_BEFORE != 0;
+            // A volume before this piece, or after the last, is missing.
+            self.out.partial |= before != (self.split.as_ref() == Some(&name));
+            self.split = (file.flags & OLD_FILE_SPLIT_AFTER != 0).then(|| name.clone());
             let unreadable = if file.flags & OLD_FILE_ENCRYPTED != 0 {
                 Some("is encrypted".to_string())
             } else if file.version != 2 {
@@ -1331,6 +1381,7 @@ fn read_rar4_run(out: &mut Output, volumes: &[&[u8]], base: usize, parsed: Parse
         _ => match container4::read_archive(volumes) {
             Ok(archive) => archive,
             Err(error) => {
+                out.partial = true;
                 out.skipped.note(format!(
                     "volume {} of the set: {}",
                     base + 1,
@@ -1341,6 +1392,13 @@ fn read_rar4_run(out: &mut Output, volumes: &[&[u8]], base: usize, parsed: Parse
         },
     };
     out.record_volumes(base, archive.volumes.len());
+    let first = archive.volumes.first();
+    // Opened at a later volume of its set.
+    out.partial |= first.is_some_and(|info| {
+        info.end_block
+            .and_then(|end| end.volume_number)
+            .is_some_and(|number| usize::from(number) > base)
+    });
     out.ratio.start_chain();
     let mut run = Rar4Run {
         volumes,
@@ -1383,6 +1441,7 @@ fn read_rar4_run(out: &mut Output, volumes: &[&[u8]], base: usize, parsed: Parse
             }
             _ => continue,
         };
+        out.partial = true;
         out.skipped.note(message);
     }
 }
@@ -1410,6 +1469,7 @@ impl Rar4Run<'_, '_> {
         }
         let name = member.path();
         let size = member.unpacked_size;
+        out.partial |= member.head_missing;
         let result = match member.content {
             Content::None => {
                 if member.packed_size != 0 && member.notes.contains(&Note::DirectoryWithData) {
@@ -1417,6 +1477,9 @@ impl Rar4Run<'_, '_> {
                         "directory entry '{name}' carries {} bytes of data, which are ignored",
                         member.packed_size
                     ));
+                }
+                if member.kind == container4::EntryKind::Directory {
+                    out.directories.push(name);
                 }
                 return;
             }
@@ -1445,7 +1508,10 @@ impl Rar4Run<'_, '_> {
                         out.incomplete(&name, member.head_missing, at_end);
                         return;
                     }
-                    SkipReason::Truncated => TRUNCATED.to_string(),
+                    SkipReason::Truncated => {
+                        out.partial = true;
+                        TRUNCATED.to_string()
+                    }
                     SkipReason::EmptyName => {
                         out.skipped
                             .note("an entry without a name is left out".to_string());
@@ -1472,6 +1538,7 @@ impl Rar4Run<'_, '_> {
         // taken for a directory on the strength of it.
         let named_as_directory = member.name.ends_with(['/', '\\']);
         if named_as_directory && member.packed_size == 0 && size == 0 {
+            out.directories.push(name);
             return;
         }
         let metadata = method_metadata(
@@ -1614,6 +1681,14 @@ fn read_rar5_run(out: &mut Output, volumes: &[&[u8]], base: usize, parsed: Parse
         _ => container5::read_archive(volumes),
     };
     out.record_volumes(base, archive.volumes_read);
+    // Opened at a later volume of its set.
+    out.partial |= archive.info.first_volume_number > base as u64;
+    // Cut between two blocks, which the entries do not show.
+    out.partial |= archive
+        .diagnostics
+        .first
+        .iter()
+        .any(|diagnostic| diagnostic.kind == container5::DiagnosticKind::MissingEndHeader);
     out.ratio.start_chain();
     let mut run = Rar5Run {
         volumes,
@@ -1625,6 +1700,7 @@ fn read_rar5_run(out: &mut Output, volumes: &[&[u8]], base: usize, parsed: Parse
     let mut delivered: Vec<Option<usize>> = vec![None; archive.members.len()];
     for (index, member) in archive.members.iter().enumerate() {
         let name = member.path();
+        out.partial |= member.head_missing;
         let result = match member.handling {
             // A symbolic link or junction is a file holding its target, as
             // in the RAR4 format.
@@ -1640,8 +1716,14 @@ fn read_rar5_run(out: &mut Output, volumes: &[&[u8]], base: usize, parsed: Parse
                             .map(|()| target.clone())
                     }
                 }
-                // Directories.
-                _ => continue,
+                (Kind::Directory, _) => {
+                    out.directories.push(name);
+                    continue;
+                }
+                _ => {
+                    out.unread.push(name);
+                    continue;
+                }
             },
             Handling::Failed(Failure::Incomplete) => {
                 let at_end = member
@@ -1711,6 +1793,7 @@ fn read_rar5_run(out: &mut Output, volumes: &[&[u8]], base: usize, parsed: Parse
         .iter()
         .any(|member| member.handling == Handling::Failed(Failure::Truncated));
     if let Some(stop) = archive.stop {
+        out.partial = true;
         let message = match stop.reason {
             StopReason::EncryptedHeaders => {
                 "the archive headers are encrypted; nothing can be listed".to_string()
@@ -1872,6 +1955,10 @@ impl Container for RarContainer {
             visitor(&e)?;
         }
         Ok(())
+    }
+
+    fn empty_directories(&self) -> &[String] {
+        &self.empty_directories
     }
 
     fn skipped_entries(&self) -> Option<String> {
@@ -3459,6 +3546,47 @@ mod tests {
             message.contains("'b' has no solid predecessor"),
             "{message}"
         );
+    }
+
+    #[test]
+    fn folders_of_an_incomplete_set_are_not_called_empty() {
+        let dir = || OldFile {
+            attributes: 0x10,
+            ..OldFile::stored("docs", b"")
+        };
+        let encrypted = |flags| OldFile {
+            flags: OLD_FILE_ENCRYPTED | flags,
+            ..OldFile::stored("big", b"data")
+        };
+        let folders = |name: &str, volumes: &[Vec<u8>]| {
+            let set =
+                RarContainer::from_bytes_with_volumes(&volumes[0], name.to_string(), 8, &|steps| {
+                    volumes.get(steps).cloned()
+                })
+                .unwrap();
+            let folders = set.empty_directories().len();
+            assert_eq!(folders == 0, skipped(&set).contains(NO_FOLDERS));
+            folders
+        };
+        let first = old_archive(OLD_VOLUME, &[dir(), encrypted(OLD_FILE_SPLIT_AFTER)]);
+        let last = old_archive(OLD_VOLUME, &[encrypted(OLD_FILE_SPLIT_BEFORE), dir()]);
+        assert_eq!(folders("t.rar", std::slice::from_ref(&first)), 0);
+        assert_eq!(folders("t.rar", std::slice::from_ref(&last)), 0);
+        assert_eq!(folders("t.rar", &[first, last]), 1);
+
+        // Volumes that begin with a whole file: only the name tells.
+        let whole = old_archive(OLD_VOLUME, &[dir()]);
+        assert_eq!(folders("t.r00", std::slice::from_ref(&whole)), 0);
+        assert_eq!(folders("t.rar", &[whole]), 1);
+        let entry = Rar4File::stored("docs", b"").flags(RAR4_FILE_DIRECTORY);
+        let whole = rar4_archive(VOLUME, &[entry], None);
+        assert_eq!(folders("t.r01", std::slice::from_ref(&whole)), 0);
+        assert_eq!(folders("t.part2.rar", std::slice::from_ref(&whole)), 0);
+        assert_eq!(folders("t.part1.rar", std::slice::from_ref(&whole)), 1);
+        assert_eq!(folders("t.rar", &[whole]), 1);
+        // The name alone does not make a volume.
+        let entry = Rar4File::stored("docs", b"").flags(RAR4_FILE_DIRECTORY);
+        assert_eq!(folders("t.r01", &[rar4_archive(0, &[entry], None)]), 1);
     }
 
     #[test]

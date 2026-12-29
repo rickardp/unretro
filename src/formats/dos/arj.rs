@@ -626,9 +626,16 @@ impl Skipped {
 #[derive(Default)]
 struct SetReader {
     entries: Vec<ArjEntry>,
+    directories: Vec<String>,
+    // Files left out of `entries`.
+    unread: Vec<String>,
+    // Records may be missing, which could lie in any folder.
+    partial: bool,
     skipped: Skipped,
     // Pieces so far of a file that continues in the next volume.
     pending: Option<ArjEntry>,
+    // The last file, if another volume continues it.
+    split: Option<String>,
     // Split file already reported; its later pieces are dropped quietly.
     dropped: Option<String>,
     input_len: usize,
@@ -646,6 +653,7 @@ impl SetReader {
                 Next::Header(header) => header,
                 Next::End => break,
                 Next::Corrupt(problem) => {
+                    self.partial = true;
                     self.skipped.note(format!(
                         "header at offset {pos} {problem}; the listing ends there"
                     ));
@@ -658,6 +666,7 @@ impl SetReader {
                 .get(header.end..)
                 .and_then(|rest| rest.get(..packed_len))
             else {
+                self.partial = true;
                 self.skipped.note(format!(
                     "'{path}' extends past the end of the archive; the listing ends there"
                 ));
@@ -667,11 +676,16 @@ impl SetReader {
 
             match header.file_type() {
                 TYPE_BINARY | TYPE_TEXT => {}
+                TYPE_DIRECTORY => {
+                    self.directories.push(path);
+                    continue;
+                }
                 // Not files: nothing to list.
-                TYPE_DIRECTORY | TYPE_VOLUME_LABEL | TYPE_CHAPTER_LABEL => continue,
+                TYPE_VOLUME_LABEL | TYPE_CHAPTER_LABEL => continue,
                 other => {
                     self.skipped
                         .note(format!("'{path}' has unknown file type {other}"));
+                    self.unread.push(path);
                     continue;
                 }
             }
@@ -683,6 +697,9 @@ impl SetReader {
 
             let continues = header.flags() & FLAG_VOLUME != 0;
             let continuation = header.start_position() != 0;
+            // A volume before this piece, or after the last, is missing.
+            self.partial |= continuation != (self.split.as_ref() == Some(&path));
+            self.split = continues.then(|| path.clone());
             let earlier = match self.pending.take() {
                 Some(earlier)
                     if continuation
@@ -696,12 +713,15 @@ impl SetReader {
                         "'{}' is incomplete: its next piece is missing",
                         earlier.path
                     ));
+                    self.partial = true;
+                    self.unread.push(earlier.path.clone());
                     self.dropped = Some(earlier.path);
                     None
                 }
                 None => None,
             };
             if continuation && earlier.is_none() {
+                self.unread.push(path.clone());
                 if self.dropped.as_deref() != Some(path.as_str()) {
                     self.skipped.note(format!(
                         "'{path}' continues a file from an earlier volume, which is not available"
@@ -711,6 +731,7 @@ impl SetReader {
                 continue;
             }
             if header.flags() & FLAG_GARBLED != 0 {
+                self.unread.push(path.clone());
                 self.skipped.note(format!(
                     "'{path}' is garbled (encrypted), which is not supported"
                 ));
@@ -727,6 +748,7 @@ impl SetReader {
             }) {
                 self.skipped
                     .note(format!("'{path}' exceeds the size limit for a split file"));
+                self.unread.push(path.clone());
                 self.dropped = Some(path);
                 continue;
             }
@@ -734,6 +756,7 @@ impl SetReader {
             if charge > allowance.saturating_sub(self.charged) {
                 self.skipped
                     .note(format!("'{path}' exceeds the size budget for this archive"));
+                self.unread.push(path);
                 continue;
             }
             self.charged += charge;
@@ -742,6 +765,7 @@ impl SetReader {
                 Ok(piece) => piece,
                 Err(problem) => {
                     self.skipped.note(format!("'{path}' {problem}"));
+                    self.unread.push(path.clone());
                     self.dropped = Some(path);
                     continue;
                 }
@@ -751,6 +775,7 @@ impl SetReader {
                     if entry.data.try_reserve(piece.len()).is_err() {
                         self.skipped
                             .note(format!("'{path}' cannot allocate its joined contents"));
+                        self.unread.push(path.clone());
                         self.dropped = Some(path);
                         continue;
                     }
@@ -785,7 +810,11 @@ fn read_set(
     mut number: usize,
     next_volume: &dyn Fn(usize) -> Option<Vec<u8>>,
 ) -> SetReader {
-    let mut reader = SetReader::default();
+    let mut reader = SetReader {
+        // Earlier volumes are not read.
+        partial: number != 0,
+        ..SetReader::default()
+    };
     reader.read_volume(first, main.end);
     let mut more = main.flags() & FLAG_VOLUME != 0;
 
@@ -795,6 +824,7 @@ fn read_set(
             .then(|| next_volume(number))
             .flatten();
         let Some(volume) = volume else {
+            reader.partial = true;
             match reader.pending.take() {
                 Some(entry) => reader.skipped.note(format!(
                     "'{}' continues in volume {number}, which is not available",
@@ -807,6 +837,7 @@ fn read_set(
             break;
         };
         let Some(main) = main_header(&volume) else {
+            reader.partial = true;
             reader
                 .skipped
                 .note(format!("volume {number} of the set is not an ARJ archive"));
@@ -816,6 +847,7 @@ fn read_set(
         reader.consumed_volumes.push(number);
         reader.read_volume(&volume, main.end);
     }
+    reader.partial |= reader.split.is_some();
     if let Some(entry) = reader.pending.take() {
         reader
             .skipped
@@ -881,6 +913,7 @@ pub struct ArjContainer {
     prefix: String,
     entries: Vec<ArjEntry>,
     name_index: crate::formats::PathIndex,
+    empty_directories: Vec<String>,
     // Why some entries are missing, if any are.
     skipped: Option<String>,
 }
@@ -921,10 +954,23 @@ impl ArjContainer {
         let main = main_header(data).ok_or_else(|| Error::invalid_format("Not an ARJ archive"))?;
         let SetReader {
             entries,
-            skipped,
+            directories,
+            unread,
+            partial,
+            mut skipped,
             consumed_volumes,
             ..
         } = read_set(data, &main, number, next_volume);
+
+        let empty_directories = if !partial {
+            let files = entries.iter().map(|entry| &entry.path).chain(&unread);
+            crate::formats::empty_directories(&directories, files.map(String::as_str))
+        } else {
+            if !directories.is_empty() {
+                skipped.note("empty folders are not listed, as entries are missing".to_string());
+            }
+            Vec::new()
+        };
 
         let name_index = crate::formats::PathIndex::new(entries.iter().map(|e| e.path.as_str()));
 
@@ -932,6 +978,7 @@ impl ArjContainer {
             prefix,
             entries,
             name_index,
+            empty_directories,
             consumed_volumes,
             skipped: skipped.into_message(),
         })
@@ -960,6 +1007,10 @@ impl Container for ArjContainer {
             }
         }
         Ok(())
+    }
+
+    fn empty_directories(&self) -> &[String] {
+        &self.empty_directories
     }
 
     fn skipped_entries(&self) -> Option<String> {

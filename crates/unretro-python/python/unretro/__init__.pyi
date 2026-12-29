@@ -310,10 +310,12 @@ class EditContainer:
 
     def add_directory(self, path: str) -> None:
         """
-        Stage a new empty folder in a ZIP or TAR archive.
+        Stage a new empty folder in a ZIP, TAR, LHA, ARJ, RAR, StuffIt,
+        CompactPro or FAT archive.
 
         The path has no final slash. Files can be added below the folder in the
-        same transaction. Missing parents stay implied.
+        same transaction. Missing parents stay implied, except that
+        StuffIt, CompactPro and FAT store them.
 
         Raises:
             EditError: Kind 'already_exists' if there is a file or a folder of
@@ -372,8 +374,8 @@ class EditContainer:
         """
         Stage deletion of an existing file, or of an empty folder.
 
-        Folders can be deleted from ZIP and TAR if they have a record of their
-        own. Files deleted earlier in the transaction count as gone.
+        Folders can be deleted from the formats of add_directory() if they have
+        a record of their own. Files deleted earlier in the transaction count as gone.
 
         Raises:
             EditError: Kind 'conflict' if the folder is not empty, or if an

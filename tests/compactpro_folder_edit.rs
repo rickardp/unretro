@@ -502,3 +502,72 @@ fn a_file_and_its_new_folders_must_fit_the_name_limit_together() {
     tx.add("aa/bb/c", []).unwrap();
     tx.commit_bytes().unwrap();
 }
+
+#[test]
+fn empty_folders_get_records_of_their_own() {
+    let mut tx = open(&tree());
+    tx.add_directory("top/Hollow").unwrap();
+    tx.add_directory("New/Sub").unwrap();
+    tx.add_directory("Next").unwrap();
+    tx.add("next/a", b"a").unwrap();
+    tx.delete("empty").unwrap();
+    assert_eq!(kind(tx.delete("Top")), EditErrorKind::Conflict);
+    let out = tx.commit_bytes().unwrap();
+    let file = format!("Top/Deep/{OWNER}");
+    let expected = [
+        ("Top", Some(3)),
+        ("Top/Hollow", Some(0)),
+        ("Top/Deep", Some(1)),
+        (file.as_str(), None),
+        ("New", Some(1)),
+        ("New/Sub", Some(0)),
+        ("Next", Some(1)),
+        ("Next/a", None),
+    ];
+    assert_eq!(layout(&out), expect(&expected));
+    independent(&out);
+
+    let mut tx = open(&out);
+    // New files beside deleted folders.
+    for path in ["Top/Hollow", "New/Sub", "New"] {
+        tx.delete(path).unwrap();
+    }
+    for i in 0..9 {
+        tx.add(&format!("f{i}"), b"new").unwrap();
+    }
+    let out = tx.commit_bytes().unwrap();
+    assert_eq!(entries(&out).len(), 9 + 1 + 2);
+    assert_eq!(layout(&out).len(), 9 + 5);
+    independent(&out);
+}
+
+#[test]
+fn empty_folders_reach_the_record_limit() {
+    let commit = |folders| {
+        let mut tx = open(CPT);
+        for i in 0..folders {
+            tx.add_directory(&format!("{i}")).unwrap();
+        }
+        tx.commit_bytes()
+    };
+    let out = commit(9_999).unwrap();
+    assert_eq!(layout(&out).len(), 10_000);
+    assert_eq!(kind(commit(10_000)), EditErrorKind::ResourceLimit);
+    // One goes for one that comes.
+    let mut tx = open(&out);
+    tx.delete("17").unwrap();
+    tx.add_directory("new").unwrap();
+    assert_eq!(layout(&tx.commit_bytes().unwrap()).len(), 10_000);
+}
+
+#[test]
+fn an_index_that_ends_early_is_reported() {
+    for (count, records) in [(2, sample_record().to_vec()), (2, b"\x81d\0\0".to_vec())] {
+        let report = Loader::from_bytes(with_index(count, &records), "a.cpt")
+            .visit_with_report(EntryType::All, |_| Ok(VisitAction::Handled))
+            .unwrap();
+        assert!(report.empty_directories.is_empty());
+        let message = &report.diagnostics[0].message;
+        assert!(message.contains("the index is truncated"), "{message}");
+    }
+}

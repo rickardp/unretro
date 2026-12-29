@@ -1174,3 +1174,127 @@ fn folders_stay_within_65536_slots() {
     let out = tx.commit_bytes().unwrap();
     check(&out, &[(&path(files), b"new"), ("Other/file", b"x")]);
 }
+
+fn empty_folders(image: &[u8]) -> Vec<String> {
+    let report = Loader::from_bytes(image.to_vec(), "a.img")
+        .visit_with_report(EntryType::All, |_| Ok(VisitAction::Handled))
+        .unwrap();
+    assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+    let inside = |path: &String| path.strip_prefix("a.img/").unwrap().to_owned();
+    report.empty_directories.iter().map(inside).collect()
+}
+
+#[test]
+fn empty_folders_are_made_and_removed() {
+    for original in volumes() {
+        let free = Raw::new(&original).free().len();
+        let mut tx = edit(&original);
+        tx.add_directory("notes/A longer folder").unwrap();
+        tx.add_directory("top/Sub").unwrap();
+        assert_eq!(
+            kind(tx.add_directory("NOTES")),
+            EditErrorKind::AlreadyExists
+        );
+        assert_eq!(
+            kind(tx.add_directory("notes/EXISTI~1.TXT")),
+            EditErrorKind::AlreadyExists
+        );
+        let out = tx.commit_bytes().unwrap();
+        check(&out, &[]);
+        let raw = Raw::new(&out);
+        for path in ["notes/A longer folder", "top", "top/Sub"] {
+            raw.check_folder(path);
+        }
+        assert_eq!(raw.free().len(), free - 3);
+        assert_eq!(empty_folders(&out), ["notes/A longer folder", "top/Sub"]);
+
+        // The alias is no way to a folder, and goes with it.
+        let mut tx = edit(&out);
+        assert!(tx.delete("notes/ALONGE~1").is_err());
+        assert_eq!(kind(tx.delete("top")), EditErrorKind::Conflict);
+        tx.delete("top/sub").unwrap();
+        tx.delete("TOP").unwrap();
+        tx.delete("notes/a longer folder").unwrap();
+        tx.delete("notes/keep.txt").unwrap();
+        tx.delete("notes/existing-long-name.txt").unwrap();
+        tx.delete("notes").unwrap();
+        let out = tx.commit_bytes().unwrap();
+        check(&out, &[]);
+        assert!(Raw::new(&out).names("").iter().all(|name| name != "notes"));
+        assert!(empty_folders(&out).is_empty());
+        assert!(Raw::new(&out).free().len() > free);
+        let mut tx = edit(&out);
+        tx.add_directory("notes").unwrap();
+        assert_eq!(empty_folders(&tx.commit_bytes().unwrap()), ["notes"]);
+    }
+}
+
+#[test]
+fn new_empty_folders_are_validated_when_staging() {
+    for original in volumes() {
+        let mut tx = edit(&original);
+        let long = "n".repeat(256);
+        for folder in ["x.", "x ", "caf\u{e9}", "a?", "a:b", ".", "..", &long] {
+            for path in [folder.to_owned(), format!("notes/ok/{folder}")] {
+                assert_eq!(kind(tx.add_directory(&path)), EditErrorKind::InvalidPath);
+            }
+        }
+        let path = |n: usize| vec!["d"; n].join("/");
+        for n in [16, 17, 5000] {
+            assert_eq!(kind(tx.add_directory(&path(n))), EditErrorKind::InvalidPath);
+        }
+        tx.add_directory(&path(15)).unwrap();
+        tx.add_directory(&long[1..]).unwrap();
+        let out = tx.commit_bytes().unwrap();
+        check(&out, &[]);
+        assert_eq!(empty_folders(&out), [path(15), long[1..].to_owned()]);
+        // The deepest one takes a file.
+        let file = path(15) + "/f";
+        let mut tx = edit(&out);
+        tx.add(&file, b"deep").unwrap();
+        check(&tx.commit_bytes().unwrap(), &[(&file, b"deep")]);
+    }
+}
+
+#[test]
+fn protected_folders_are_not_deleted() {
+    for original in volumes() {
+        for bits in [0x11, 0x14] {
+            let mut tx = edit(&original);
+            tx.add_directory("top/a longer folder").unwrap();
+            let mut image = tx.commit_bytes().unwrap();
+            let at = Raw::new(&image).find("top/a longer folder").at;
+            image[at + 11] = bits;
+            let mut tx = edit(&image);
+            let refused = tx.delete("top/a longer folder");
+            assert_eq!(kind(refused), EditErrorKind::UnsupportedMember);
+            let refused = tx.add_directory("top/a longer folder/x");
+            assert_eq!(kind(refused), EditErrorKind::InvalidPath);
+            assert!(tx.commit_bytes().unwrap() == image);
+        }
+    }
+}
+
+#[test]
+fn a_full_disk_takes_no_empty_folder() {
+    let shape = Shape {
+        sector: 512,
+        fats: 2,
+        clusters: 20,
+        root: 512,
+    };
+    let mut tx = edit(&format(&shape));
+    for i in 0..20 {
+        tx.add_directory(&format!("d{i}")).unwrap();
+    }
+    let out = tx.commit_bytes().unwrap();
+    check(&out, &[]);
+    assert_eq!(empty_folders(&out).len(), 20);
+    let mut tx = edit(&out);
+    tx.add_directory("more").unwrap();
+    no_space(tx.commit_bytes());
+    let mut tx = edit(&out);
+    tx.delete("d7").unwrap();
+    tx.add_directory("more").unwrap();
+    check(&tx.commit_bytes().unwrap(), &[]);
+}

@@ -1,3 +1,4 @@
+use super::super::edit_forks::check_no_fork;
 use super::super::sit::{self, ForkInfo, SitEntry, SitFormat};
 use super::records::{count, length, validate_component};
 use crate::edit::attributes::{AttributeEdits, FileAttributes, encode};
@@ -9,7 +10,7 @@ use crate::limits::OutputBudget;
 use crate::{EditErrorKind, Error, Result};
 use std::{
     cell::RefCell,
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io::{self, Read, Seek, Write},
     ops::Range,
     rc::Rc,
@@ -42,6 +43,8 @@ pub(crate) struct Editor {
     nodes: Vec<Node>,
     members: Vec<Member>,
     folders: BTreeMap<String, usize>,
+    // New ones that the transaction counts, folded like `folders`.
+    staged: BTreeSet<String>,
     limit: u64,
     // Charged for created folders while writing; the transaction only counts
     // the files it is given.
@@ -135,6 +138,7 @@ impl Editor {
             nodes,
             members,
             folders,
+            staged: BTreeSet::new(),
             limit: budget.max_output_bytes().min(u64::from(u32::MAX)),
             created: Mutex::new(budget.child()),
         })
@@ -198,8 +202,10 @@ impl ArchiveEditor for Editor {
         let (mut missing, mut names) = (0, 0);
         for folder in self.missing_folders(file) {
             self.format.validate_new_name(file_name(folder))?;
-            missing += 1;
-            names += folder.len();
+            if !self.staged.contains(&folder.to_lowercase()) {
+                missing += 1;
+                names += folder.len();
+            }
         }
         self.format.validate_new_name(file_name(file))?;
         if missing != 0 {
@@ -222,6 +228,23 @@ impl ArchiveEditor for Editor {
         if self.format.root_len() as u64 + records + data.len() as u64 > self.limit {
             return Err(limit_error("StuffIt archive size"));
         }
+        Ok(())
+    }
+    fn validate_add_directory(&self, path: &str) -> Result<()> {
+        // Also a new empty folder leaves room for a file.
+        if parents(path).count() + 1 > self.format.max_folders() {
+            return Err(Error::edit(
+                EditErrorKind::InvalidPath,
+                path,
+                "StuffIt folders nested too deeply",
+            ));
+        }
+        check_no_fork(path)
+    }
+    fn directory_staged(&mut self, path: &str) {
+        self.staged.insert(path.to_lowercase());
+    }
+    fn can_delete_directory(&self, _: usize) -> Result<()> {
         Ok(())
     }
     fn allows_fork_add(&self) -> bool {
@@ -378,7 +401,8 @@ impl ArchiveEditor for Editor {
             .map(|(owner, data)| (self.key(owner), data))
             .collect();
         let mut created = BTreeMap::new();
-        let mut created_names = 0;
+        // Without folders staged on their own, which the transaction counts.
+        let (mut implied, mut implied_names) = (0, 0);
         for (path, data) in additions {
             if path.ends_with(RESOURCE_SUFFIX) {
                 continue;
@@ -392,7 +416,8 @@ impl ArchiveEditor for Editor {
                     continue;
                 }
                 let (header, block) = self.format.new_folder(file_name(folder));
-                created_names += folder.len();
+                implied += 1;
+                implied_names += folder.len();
                 created.insert(key, records.len());
                 records.push(Record {
                     header,
@@ -405,6 +430,11 @@ impl ArchiveEditor for Editor {
                     plain: 0,
                     padding: [0; 2],
                 });
+            }
+            if let Some(folder) = path.strip_suffix('/') {
+                implied -= 1;
+                implied_names -= folder.len();
+                continue;
             }
             let (header, block) = self.format.new_file(file_name(path));
             let plain = length(data.len())?;
@@ -430,7 +460,7 @@ impl ArchiveEditor for Editor {
             }
             records.push(rec);
         }
-        self.charge_created(created.len(), created_names)?;
+        self.charge_created(implied, implied_names)?;
         let mut roots = Vec::new();
         for i in 0..records.len() {
             let r = &mut records[i];

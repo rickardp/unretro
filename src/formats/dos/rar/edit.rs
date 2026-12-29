@@ -223,6 +223,58 @@ pub(crate) fn put_vint(dst: &mut Vec<u8>, mut v: u64) {
     dst.push(v as u8);
 }
 
+fn old_header(name: &str, attributes: u8) -> Vec<u8> {
+    let n = name.replace('/', "\\");
+    let mut h = vec![0; 21 + n.len()];
+    let size = h.len() as u16;
+    h[10..12].copy_from_slice(&size.to_le_bytes());
+    h[16] = attributes;
+    h[18] = 2;
+    h[19] = n.len() as u8;
+    h[21..].copy_from_slice(n.as_bytes());
+    h
+}
+
+fn classic_header(name: &str, attributes: u8) -> Vec<u8> {
+    let name = name.replace('/', "\\");
+    let mut h = vec![0; 32 + name.len()];
+    h[2] = 0x74;
+    h[3..5].copy_from_slice(&0x8000u16.to_le_bytes());
+    let len = h.len() as u16;
+    h[5..7].copy_from_slice(&len.to_le_bytes());
+    h[15] = 2;
+    h[24] = 20;
+    h[25] = 0x30;
+    h[26..28].copy_from_slice(&(name.len() as u16).to_le_bytes());
+    h[28] = attributes;
+    h[32..].copy_from_slice(name.as_bytes());
+    h
+}
+
+impl Layout {
+    fn write_folder(self, name: &str, out: &mut dyn Write) -> Result<()> {
+        let mut header = match self {
+            Self::Old => old_header(name, 0x10),
+            Self::Rar4 => classic_header(name, 0x10),
+            Self::Rar5 => {
+                // Type 2 with an empty data area, which some readers insist on;
+                // directory flag; size, attributes, compression and host.
+                let mut head = vec![2, 2, 0, 1, 0, 0x10, 0, 0];
+                put_vint(&mut head, name.len() as u64);
+                head.extend_from_slice(name.as_bytes());
+                return write_five_header(&head, 0, out);
+            }
+        };
+        if self == Self::Rar4 {
+            header[3] |= 0xe0;
+            let crc = crc32(&header[2..]) as u16;
+            header[..2].copy_from_slice(&crc.to_le_bytes());
+        }
+        out.write_all(&header)?;
+        Ok(())
+    }
+}
+
 fn write_old(
     bytes: &[u8],
     name: &str,
@@ -234,15 +286,7 @@ fn write_old(
     let mut h = if let Some(r) = record {
         bytes[r.start..r.payload.start].to_vec()
     } else {
-        let n = name.replace('/', "\\");
-        let mut h = vec![0; 21 + n.len()];
-        let size = h.len() as u16;
-        h[10..12].copy_from_slice(&size.to_le_bytes());
-        h[16] = 0x20;
-        h[18] = 2;
-        h[19] = n.len() as u8;
-        h[21..].copy_from_slice(n.as_bytes());
-        h
+        old_header(name, 0x20)
     };
     let size = |n| u32::try_from(n).map_err(|_| limit_error("old RAR member size"));
     h[..4].copy_from_slice(&size(packed.len())?.to_le_bytes());
@@ -265,19 +309,7 @@ fn write_classic(
     let mut header = if let Some(r) = record {
         bytes[r.start..r.payload.start].to_vec()
     } else {
-        let name = name.replace('/', "\\");
-        let mut h = vec![0; 32 + name.len()];
-        h[2] = 0x74;
-        h[3..5].copy_from_slice(&0x8000u16.to_le_bytes());
-        let len = h.len() as u16;
-        h[5..7].copy_from_slice(&len.to_le_bytes());
-        h[15] = 2;
-        h[24] = 20;
-        h[25] = 0x30;
-        h[26..28].copy_from_slice(&(name.len() as u16).to_le_bytes());
-        h[28] = 0x20;
-        h[32..].copy_from_slice(name.as_bytes());
-        h
+        classic_header(name, 0x20)
     };
     let size = u32::try_from(payload.len())
         .map_err(|_| limit_error("classic RAR member size"))?
@@ -480,6 +512,15 @@ impl ArchiveEditor for RarEditor {
                 path,
                 "RAR additions require an ASCII path within the header size limit",
             ));
+        }
+        Ok(())
+    }
+    fn validate_add_directory(&self, _: &str) -> Result<()> {
+        Ok(())
+    }
+    fn can_delete_directory(&self, index: usize) -> Result<()> {
+        if !self.records[index].payload.is_empty() {
+            return Err(Error::unsupported("folder record with contents"));
         }
         Ok(())
     }
@@ -757,6 +798,10 @@ impl ArchiveEditor for RarEditor {
             }
         }
         for (name, data) in adds {
+            if let Some(folder) = name.strip_suffix('/') {
+                self.layout.write_folder(folder, out)?;
+                continue;
+            }
             let p = Payload::Slice(data);
             match self.layout {
                 Layout::Old => write_old(bytes, name, None, &p, &p, out)?,

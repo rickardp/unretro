@@ -1724,3 +1724,36 @@ class TestEditFolders:
         path.write_bytes(tx.commit_bytes())
         assert sorted(unretro.listdir(str(path))) == ["f", "hollow"]
         assert unretro.listdir(f"{path}/hollow") == []
+
+
+@pytest.mark.parametrize(
+    "name, source",
+    [
+        ("a.lha", b"\0"),
+        ("old.rar", b"RE~^\x07\0\0"),
+        ("a.arj", UNRETRO_TESTDATA / "arj/m0.arj"),
+        ("a.sit", UNRETRO_TESTDATA / "stuffit/classic-m0-tree.sit"),
+        ("five.sit", UNRETRO_TESTDATA / "stuffit/sit5-m0-tree.sit"),
+        ("a.cpt", UNRETRO_TESTDATA / "compactpro/test-image.cpt"),
+        ("a.img", UNRETRO_TESTDATA / "fat/notes-16.img.gz"),
+    ],
+)
+def test_empty_folders_in_other_formats(tmp_path, name, source):
+    if not isinstance(source, bytes):
+        source = source.read_bytes()
+    if name == "a.img":
+        source = gzip.decompress(source)
+    tx = unretro.Loader(data=source, name=name).edit()
+    tx.add_directory("hollow")
+    tx.add("used/file", b"data")
+    path = tmp_path / name
+    path.write_bytes(tx.commit_bytes())
+    assert {"hollow", "used"} <= set(unretro.listdir(str(path)))
+    assert unretro.listdir(f"{path}/hollow") == []
+    tx = unretro.Loader(path=str(path)).edit()
+    with pytest.raises(unretro.EditError) as caught:
+        tx.add_directory("hollow")
+    assert caught.value.kind == "already_exists"
+    tx.delete("hollow")
+    path.write_bytes(tx.commit_bytes())
+    assert "hollow" not in unretro.listdir(str(path))

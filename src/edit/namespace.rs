@@ -19,7 +19,8 @@ enum Slot {
     Added(usize),
     AddedDirectory,
     DeletedDirectory,
-    Opaque,
+    // Without a name to address it by.
+    Opaque(usize),
     Ambiguous,
 }
 
@@ -28,6 +29,8 @@ pub(super) struct Namespace {
     entries: BTreeMap<String, Slot>,
     // Further records of the same directory.
     repeats: BTreeMap<String, Vec<usize>>,
+    // Keys that stand for directories whose names differ in case.
+    variants: HashSet<String>,
     // Skip tree searches for ancestor lengths absent from the archive.
     occupied_lengths: HashSet<usize>,
     root_blocked: bool,
@@ -38,10 +41,12 @@ impl Namespace {
         let mut index = Self {
             entries: BTreeMap::new(),
             repeats: BTreeMap::new(),
+            variants: HashSet::new(),
             occupied_lengths: HashSet::new(),
             root_blocked: false,
         };
-        for (i, member) in backend.members().enumerate() {
+        let members: Vec<_> = backend.members().collect();
+        for (i, member) in members.iter().enumerate() {
             let addressable = member.lossless
                 && member.alternate.is_none()
                 && safe(member.path)
@@ -52,15 +57,24 @@ impl Namespace {
                 } else {
                     Slot::File(i)
                 };
-                index.insert(storage_key(backend, &canonical(member.path)), slot);
+                let path = canonical(member.path);
+                let key = storage_key(backend, &path);
+                if let (true, Some(Slot::Directory(first))) =
+                    (member.directory, index.entries.get(&key))
+                {
+                    if canonical(members[*first].path) != path {
+                        index.variants.insert(key.clone());
+                    }
+                }
+                index.insert(key, slot);
             } else {
                 for spelling in std::iter::once(member.path).chain(member.alternate) {
                     let display = sanitize_archive_path(spelling);
                     let displayed = canonical(&display);
-                    index.insert(storage_key(backend, &displayed), Slot::Opaque);
+                    index.insert(storage_key(backend, &displayed), Slot::Opaque(i));
                     let extracted = canonical(spelling);
                     if displayed != extracted {
-                        index.insert(storage_key(backend, &extracted), Slot::Opaque);
+                        index.insert(storage_key(backend, &extracted), Slot::Opaque(i));
                     }
                 }
             }
@@ -128,6 +142,11 @@ impl Namespace {
             return Ok(None);
         }
         match self.entries.get(&key) {
+            Some(Slot::Directory(_)) if self.variants.contains(&key) => Err(Error::edit(
+                EditErrorKind::Ambiguous,
+                path,
+                "the names of several folders differ from this only in case",
+            )),
             Some(&Slot::Directory(first)) => {
                 let mut records = vec![first];
                 records.extend(self.repeats.get(&key).into_iter().flatten());
@@ -146,7 +165,7 @@ impl Namespace {
     pub fn content(&self, key: &str, live: &dyn Fn(usize) -> bool) -> Option<&str> {
         self.children(key)
             .find(|(_, slot)| match *slot {
-                Slot::File(i) => live(i),
+                Slot::File(i) | Slot::Opaque(i) => live(i),
                 Slot::DeletedDirectory => false,
                 _ => true,
             })
@@ -190,7 +209,7 @@ impl Namespace {
                         Slot::Directory(_)
                             | Slot::AddedDirectory
                             | Slot::DeletedDirectory
-                            | Slot::Opaque
+                            | Slot::Opaque(_)
                             | Slot::Ambiguous
                     )
                 )
@@ -215,7 +234,7 @@ impl Namespace {
                 path,
                 "already added in this transaction",
             )),
-            Some(Slot::Opaque) => Err(Error::edit(
+            Some(Slot::Opaque(_)) => Err(Error::edit(
                 EditErrorKind::UnsupportedMember,
                 path,
                 "member has no lossless addressable name",

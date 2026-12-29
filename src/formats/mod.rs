@@ -43,7 +43,7 @@ pub(crate) mod hybrid;
 use crate::compat::{FastMap, String, Vec};
 
 // The components of a path in the public namespace that name something.
-#[cfg(feature = "common")]
+#[cfg(any(feature = "common", feature = "amiga", feature = "dos"))]
 fn path_key(path: &str) -> crate::compat::Cow<'_, str> {
     use crate::compat::{Cow, Vec};
     let public = crate::sanitize_archive_path(path.trim_end_matches('/'));
@@ -63,7 +63,7 @@ fn path_key(path: &str) -> crate::compat::Cow<'_, str> {
 /// The folders in `directories` in which neither `members` nor `directories`
 /// has a path, as sanitized paths without a final slash. Both hold paths as
 /// stored in the archive.
-#[cfg(feature = "common")]
+#[cfg(any(feature = "common", feature = "amiga", feature = "dos"))]
 pub(crate) fn empty_directories<'a>(
     directories: &'a [crate::compat::String],
     members: impl Iterator<Item = &'a str>,
@@ -120,6 +120,50 @@ pub(crate) fn empty_directories<'a>(
         })
         .map(|(_, spelling)| spelling.into_owned())
         .collect()
+}
+
+// Which folders hold something, in archives whose records nest. Records of one
+// folder count together, also when they differ in case. Works on names, as
+// joined paths can be far larger than the archive.
+#[cfg(feature = "macintosh")]
+pub(crate) struct FolderTree {
+    // By parent and folded name.
+    ids: FastMap<(usize, String), usize>,
+    occupied: Vec<bool>,
+}
+
+#[cfg(feature = "macintosh")]
+impl FolderTree {
+    pub(crate) const ROOT: usize = 0;
+
+    pub(crate) fn new() -> Self {
+        Self {
+            ids: FastMap::default(),
+            occupied: crate::compat::vec![true],
+        }
+    }
+
+    // The folder `name` in `parent`, and whether this is its first record.
+    pub(crate) fn folder(&mut self, parent: usize, name: &str) -> (usize, bool) {
+        self.occupy(parent);
+        let next = self.occupied.len();
+        let id = *self
+            .ids
+            .entry((parent, name.to_lowercase()))
+            .or_insert(next);
+        if id == next {
+            self.occupied.push(false);
+        }
+        (id, id == next)
+    }
+
+    pub(crate) fn occupy(&mut self, folder: usize) {
+        self.occupied[folder] = true;
+    }
+
+    pub(crate) fn is_empty(&self, folder: usize) -> bool {
+        !self.occupied[folder]
+    }
 }
 
 // Equal for paths that differ only in case and in empty or `.` segments.

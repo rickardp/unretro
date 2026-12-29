@@ -304,7 +304,7 @@ fn write_record(
 ) -> Result<usize> {
     let size = u32::try_from(payload.len()).map_err(|_| limit_error("LHA member size"))?;
     let method: &[u8; 5] = header[2..7].try_into().unwrap();
-    let compressed = if matches!(method, b"-lz4-" | b"-lh0-") {
+    let compressed = if matches!(method, b"-lz4-" | b"-lh0-" | b"-lhd-") {
         None
     } else {
         Some(crate::formats::common::lzh_encode::pack(
@@ -362,6 +362,22 @@ impl ArchiveEditor for LhaEditor {
                 path,
                 "level 0 LHA needs an ASCII path of at most 233 bytes",
             ));
+        }
+        Ok(())
+    }
+    fn validate_add_directory(&self, path: &str) -> Result<()> {
+        if path.len() > 232 {
+            return Err(Error::edit(
+                EditErrorKind::InvalidPath,
+                path,
+                "level 0 LHA needs a folder path of at most 232 bytes",
+            ));
+        }
+        Ok(())
+    }
+    fn can_delete_directory(&self, index: usize) -> Result<()> {
+        if self.records[index].entry.packed_len != 0 {
+            return Err(Error::unsupported("folder record with contents"));
         }
         Ok(())
     }
@@ -571,8 +587,10 @@ impl ArchiveEditor for LhaEditor {
         for (name, data) in additions {
             let mut header = vec![0u8; 24 + name.len()];
             header[0] = (header.len() - 2) as u8;
-            header[2..7].copy_from_slice(b"-lh0-");
-            header[19] = 0x20;
+            // The path of a folder keeps its final separator.
+            let folder = name.ends_with('/');
+            header[2..7].copy_from_slice(if folder { b"-lhd-" } else { b"-lh0-" });
+            header[19] = if folder { 0x10 } else { 0x20 };
             header[21] = name.len() as u8;
             header[22..22 + name.len()].copy_from_slice(name.replace('/', "\\").as_bytes());
             write_record(header, &Payload::Slice(data), true, None, None, out)?;

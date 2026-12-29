@@ -4,6 +4,7 @@ pub(crate) mod edit;
 use crate::compat::{Cow, String, ToString, Vec, format, vec};
 use crate::error::{Error, Result};
 use crate::format::ContainerFormat;
+use crate::formats::FolderTree;
 use crate::formats::common::crc32::crc32_update;
 use crate::limits::OutputBudget;
 use crate::sanitize_path_component;
@@ -217,17 +218,19 @@ struct CompactProEntry {
 pub struct CompactProContainer {
     prefix: String,
     entries: Vec<CompactProEntry>,
+    empty_directories: Vec<String>,
+    skipped: Option<String>,
+}
+
+struct Listing {
+    entries: Vec<CompactProEntry>,
+    empty_directories: Vec<String>,
     skipped: Option<String>,
 }
 
 impl CompactProContainer {
     pub fn from_bytes(data: &[u8], prefix: String, _depth: u32) -> Result<Self> {
-        let (entries, skipped) = parse_and_extract(data, &[])?;
-        Ok(Self {
-            prefix,
-            entries,
-            skipped,
-        })
+        Ok(Self::new(parse_and_extract(data, &[])?, prefix))
     }
 
     /// Opens the last segment of a segmented archive found at `path`;
@@ -254,12 +257,16 @@ impl CompactProContainer {
                 })
             })
             .collect();
-        let (entries, skipped) = parse_and_extract(data, &earlier)?;
-        Ok(Self {
+        Ok(Self::new(parse_and_extract(data, &earlier)?, prefix))
+    }
+
+    fn new(listing: Listing, prefix: String) -> Self {
+        Self {
             prefix,
-            entries,
-            skipped,
-        })
+            entries: listing.entries,
+            empty_directories: listing.empty_directories,
+            skipped: listing.skipped,
+        }
     }
 
     fn entry_path(&self, name: &str) -> String {
@@ -302,6 +309,10 @@ impl Container for CompactProContainer {
 
     fn prefix(&self) -> &str {
         &self.prefix
+    }
+
+    fn empty_directories(&self) -> &[String] {
+        &self.empty_directories
     }
 
     fn skipped_entries(&self) -> Option<String> {
@@ -478,6 +489,10 @@ struct Skipped {
     count: usize,
     first: Option<String>,
     unverified: usize,
+    // Empty folders are left out.
+    folders: bool,
+    // The index ends before the last record.
+    truncated: bool,
 }
 
 impl Skipped {
@@ -489,7 +504,12 @@ impl Skipped {
     }
 
     fn summary(self) -> Option<String> {
-        self.first.map(|first| {
+        let index = match (self.truncated, self.folders) {
+            (true, _) => Some("the index is truncated; the listing ends there"),
+            (false, true) => Some("empty folders are not listed"),
+            (false, false) => None,
+        };
+        let files = self.first.map(|first| {
             let mut message = format!(
                 "CompactPro: {} unreadable file(s) or fork(s) left out, first: {first}",
                 self.count
@@ -501,7 +521,12 @@ impl Skipped {
                 ));
             }
             message
-        })
+        });
+        match (files, index) {
+            (Some(files), Some(index)) => Some(format!("{files}; {index}")),
+            (None, Some(index)) => Some(format!("CompactPro: {index}")),
+            (files, None) => files,
+        }
     }
 }
 
@@ -618,10 +643,7 @@ fn file_path(parent: &str, name: &str, budget: &mut OutputBudget) -> Result<Stri
 
 // `earlier` holds the segments before `data`, the one with the index, in
 // order; `None` for one that was not found.
-fn parse_and_extract(
-    data: &[u8],
-    earlier: &[Option<Vec<u8>>],
-) -> Result<(Vec<CompactProEntry>, Option<String>)> {
+fn parse_and_extract(data: &[u8], earlier: &[Option<Vec<u8>>]) -> Result<Listing> {
     let header = parse_header(data)?;
 
     // Compressed data is stored from offset 8 to header.offset
@@ -646,11 +668,19 @@ fn parse_and_extract(
     let mut entries = Vec::new();
     let mut index_pos = index_start;
     let mut parent_path = String::new();
-    let mut folders: Vec<(usize, usize)> = Vec::new();
+    // Open folders: length of the path before each, end row, place in `tree`.
+    let mut folders: Vec<(usize, usize, usize)> = Vec::new();
     let mut path_budget = OutputBudget::for_input(data.len().saturating_sub(index_start), 16);
+    let mut tree = FolderTree::new();
+    // Those without records of their own; another may have the same name.
+    // `None` once a path or a record is missing.
+    let mut childless = Some(Vec::new());
+    let mut folder_budget = OutputBudget::for_input(data.len().saturating_sub(index_start), 16);
 
     for row in 0..usize::from(header.entries) {
         if index_pos + 1 > data.len() {
+            skipped.truncated = true;
+            childless = None;
             break;
         }
 
@@ -670,6 +700,8 @@ fn parse_and_extract(
         };
 
         if index_pos + hdr_size > data.len() {
+            skipped.truncated = true;
+            childless = None;
             break;
         }
 
@@ -704,7 +736,7 @@ fn parse_and_extract(
         let file_hdr = parse_file_header(&hdr_data)?;
 
         // A folder counts all following records in its subtree.
-        while let Some(&(start, end)) = folders.last() {
+        while let Some(&(start, end, _)) = folders.last() {
             if row < end {
                 break;
             }
@@ -712,16 +744,29 @@ fn parse_and_extract(
             folders.pop();
         }
         let name = sanitize_path_component(&file_hdr.name);
+        let parent = folders.last().map_or(FolderTree::ROOT, |&(_, _, id)| id);
+        tree.occupy(parent);
         if file_hdr.is_folder {
             let end = row + 1 + usize::from(file_hdr.folder_size);
             if end
                 > folders
                     .last()
-                    .map_or(usize::from(header.entries), |&(_, end)| end)
+                    .map_or(usize::from(header.entries), |&(_, end, _)| end)
             {
                 return Err(Error::invalid_format("invalid CompactPro folder extent"));
             }
-            folders.push((parent_path.len(), end));
+            let (id, _) = tree.folder(parent, &name);
+            if file_hdr.folder_size == 0 && !name.is_empty() {
+                match file_path(&parent_path, &name, &mut folder_budget) {
+                    Ok(path) => {
+                        if let Some(folders) = &mut childless {
+                            folders.push((path, id));
+                        }
+                    }
+                    Err(_) => childless = None,
+                }
+            }
+            folders.push((parent_path.len(), end, id));
             parent_path.push_str(&name);
             parent_path.push('/');
             continue;
@@ -784,7 +829,21 @@ fn parse_and_extract(
         });
     }
 
-    Ok((entries, skipped.summary()))
+    skipped.folders = childless.is_none();
+    let mut empty_directories = Vec::new();
+    for (path, id) in childless.unwrap_or_default() {
+        if tree.is_empty(id) {
+            tree.occupy(id);
+            empty_directories.push(path);
+        }
+    }
+    empty_directories.sort();
+
+    Ok(Listing {
+        entries,
+        empty_directories,
+        skipped: skipped.summary(),
+    })
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1061,6 +1120,14 @@ fn lzh_to(input: &[u8], output_len: usize, emit: impl FnMut(u8)) -> Result<()> {
 mod tests {
     use super::*;
 
+    fn extract(
+        data: &[u8],
+        earlier: &[Option<Vec<u8>>],
+    ) -> Result<(Vec<CompactProEntry>, Option<String>)> {
+        let listing = parse_and_extract(data, earlier)?;
+        Ok((listing.entries, listing.skipped))
+    }
+
     #[test]
     fn detection_rejects_an_offset_at_the_top_of_the_address_range() {
         let mut data = [0u8; 64];
@@ -1217,7 +1284,7 @@ mod tests {
 
     #[test]
     fn fixture_forks_decode_in_full() {
-        let (entries, skipped) = parse_and_extract(FIXTURE, &[]).unwrap();
+        let (entries, skipped) = extract(FIXTURE, &[]).unwrap();
         assert_eq!(skipped, None);
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].data_fork.len(), 1_474_560);
@@ -1229,7 +1296,7 @@ mod tests {
         let mut archive = FIXTURE.to_vec();
         let crc = first_entry_fields(&archive) + F_FILECRC - F_VOLUME;
         archive[crc] ^= 1;
-        let (entries, skipped) = parse_and_extract(&archive, &[]).unwrap();
+        let (entries, skipped) = extract(&archive, &[]).unwrap();
         assert!(entries.is_empty());
         let skipped = skipped.unwrap();
         assert!(
@@ -1243,7 +1310,7 @@ mod tests {
         let mut archive = FIXTURE.to_vec();
         let flag = first_entry_fields(&archive) + F_CPTFLAG - F_VOLUME;
         archive[flag + 1] |= FLAG_ENCRYPTED as u8;
-        let (entries, skipped) = parse_and_extract(&archive, &[]).unwrap();
+        let (entries, skipped) = extract(&archive, &[]).unwrap();
         assert!(entries.is_empty());
         let skipped = skipped.unwrap();
         assert!(skipped.contains("Test Image.img (encrypted)"), "{skipped}");
@@ -1254,7 +1321,7 @@ mod tests {
         let mut archive = FIXTURE.to_vec();
         // The resource fork is stored first; its first byte sizes a code table.
         archive[CPTHDRSIZE] = 0xFF;
-        let (entries, skipped) = parse_and_extract(&archive, &[]).unwrap();
+        let (entries, skipped) = extract(&archive, &[]).unwrap();
         assert_eq!(entries[0].data_fork.len(), 1_474_560);
         assert!(entries[0].resource_fork.is_empty());
         let skipped = skipped.unwrap();
@@ -1271,7 +1338,7 @@ mod tests {
             archive[at..at + 4].fill(0);
         }
         archive[CPTHDRSIZE] = 0xFF;
-        let (entries, skipped) = parse_and_extract(&archive, &[]).unwrap();
+        let (entries, skipped) = extract(&archive, &[]).unwrap();
         assert!(entries.is_empty());
         assert!(skipped.unwrap().contains("resource fork:"));
 
@@ -1279,7 +1346,7 @@ mod tests {
             let at = fields + field - F_VOLUME;
             archive[at..at + 4].fill(0);
         }
-        let (entries, skipped) = parse_and_extract(&archive, &[]).unwrap();
+        let (entries, skipped) = extract(&archive, &[]).unwrap();
         assert_eq!(entries.len(), 1);
         assert!(entries[0].data_fork.is_empty());
         assert!(entries[0].resource_fork.is_empty());
@@ -1291,7 +1358,7 @@ mod tests {
         let mut archive = FIXTURE.to_vec();
         let length = first_entry_fields(&archive) + F_DATALENGTH - F_VOLUME;
         archive[length..length + 4].copy_from_slice(&u32::MAX.to_be_bytes());
-        let (entries, skipped) = parse_and_extract(&archive, &[]).unwrap();
+        let (entries, skipped) = extract(&archive, &[]).unwrap();
         assert!(entries.is_empty());
         let skipped = skipped.unwrap();
         assert!(skipped.contains("size budget"), "{skipped}");
@@ -1355,7 +1422,7 @@ mod tests {
 
     #[test]
     fn segmented_archive_decodes_like_the_whole_one() {
-        let (whole, _) = parse_and_extract(FIXTURE, &[]).unwrap();
+        let (whole, _) = extract(FIXTURE, &[]).unwrap();
         // Cuts inside the resource fork, at the fork boundary and inside
         // the data fork.
         for sizes in [&[100][..], &[563 - 100, 700, 1], &[1, 1, 3000]] {
@@ -1363,7 +1430,7 @@ mod tests {
             let last = segments.pop().unwrap();
             assert_eq!(last_segment_number(&last), Some(sizes.len() as u8 + 1));
             let earlier: Vec<_> = segments.into_iter().map(Some).collect();
-            let (entries, skipped) = parse_and_extract(&last, &earlier).unwrap();
+            let (entries, skipped) = extract(&last, &earlier).unwrap();
             assert_eq!(skipped, None, "{sizes:?}");
             assert_eq!(entries[0].data_fork, whole[0].data_fork);
             assert_eq!(entries[0].resource_fork, whole[0].resource_fork);
@@ -1375,7 +1442,7 @@ mod tests {
         let mut segments = segmented(&[100, 100]);
         let last = segments.pop().unwrap();
         let earlier = vec![Some(segments.remove(0)), None];
-        let (entries, skipped) = parse_and_extract(&last, &earlier).unwrap();
+        let (entries, skipped) = extract(&last, &earlier).unwrap();
         assert!(entries.is_empty());
         let skipped = skipped.unwrap();
         assert!(
@@ -1383,7 +1450,7 @@ mod tests {
             "{skipped}"
         );
         // Opened without its siblings, the last segment reports the first.
-        let (_, skipped) = parse_and_extract(&last, &[]).unwrap();
+        let (_, skipped) = extract(&last, &[]).unwrap();
         assert!(skipped.unwrap().contains("segment 1 of 3 is missing"));
     }
 

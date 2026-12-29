@@ -481,17 +481,13 @@ fn limits_apply_to_new_folders() {
 }
 
 #[test]
-fn other_formats_take_no_folders() {
+fn formats_without_folder_records_take_none() {
     let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
     gzip.write_all(b"text").unwrap();
     #[allow(unused_mut)] // Depends on the features.
     let mut archives = vec![("a.txt.gz", gzip.finish().unwrap())];
     #[cfg(feature = "game")]
     archives.push(("a.pak", b"PACK\x0c\0\0\0\0\0\0\0".to_vec()));
-    #[cfg(feature = "amiga")]
-    archives.push(("a.lha", vec![0]));
-    #[cfg(feature = "dos")]
-    archives.push(("a.arj", include_bytes!("../testdata/arj/m0.arj").to_vec()));
     for (name, source) in archives {
         let mut tx = edit(&source, name);
         assert_eq!(

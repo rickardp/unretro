@@ -111,7 +111,7 @@ Regenerate expectation files:
 UNRETRO_SAMPLES=/path/to/data ./scripts/update-expect.sh
 ```
 
-The listings include empty files and the empty folders of ZIP and TAR archives. CI tests
+The listings include empty files and the empty folders that a format reports. CI tests
 against the `latest` sample image, so publish it together with the code that changes them.
 
 ## StuffIt Reader

@@ -15,6 +15,7 @@ mod records;
 use crate::compat::{String, ToString, Vec, format};
 use crate::error::{Error, Result};
 use crate::format::ContainerFormat;
+use crate::formats::FolderTree;
 use crate::limits::OutputBudget;
 use crate::sanitize_path_component;
 use crate::{Container, ContainerInfo, Entry, Metadata};
@@ -103,6 +104,7 @@ pub struct StuffItContainer {
     // not per descendant: paths are joined only for the entry being visited.
     nodes: Vec<Node>,
     entries: Vec<StuffItEntry>,
+    empty_directories: Vec<String>,
     skipped: Option<String>,
 }
 
@@ -149,13 +151,54 @@ impl StuffItContainer {
             });
         }
 
+        // What an incomplete listing lacks may lie in any folder.
+        let empty_directories = if archive.incomplete {
+            Vec::new()
+        } else {
+            empty_folders(&nodes, &archive.entries)
+        };
+
         Ok(Self {
             prefix,
             nodes,
             entries,
+            empty_directories,
             skipped: skipped.summary(archive.incomplete, archive.findings.last()),
         })
     }
+}
+
+fn empty_folders(nodes: &[Node], entries: &[SitEntry]) -> Vec<String> {
+    let mut tree = FolderTree::new();
+    let mut ids: Vec<usize> = Vec::with_capacity(nodes.len());
+    let mut folders = Vec::new();
+    for (index, (node, entry)) in nodes.iter().zip(entries).enumerate() {
+        let parent = node
+            .parent
+            .and_then(|parent| ids.get(parent).copied())
+            .unwrap_or(FolderTree::ROOT);
+        if entry.is_folder {
+            let (id, first) = tree.folder(parent, &node.name);
+            if first {
+                folders.push((index, id));
+            }
+            ids.push(id);
+        } else {
+            tree.occupy(parent);
+            ids.push(parent);
+        }
+    }
+    let mut paths: Vec<String> = folders
+        .into_iter()
+        .filter(|&(_, id)| tree.is_empty(id))
+        .map(|(index, _)| {
+            let mut path = String::new();
+            push_path(nodes, index, &mut path);
+            path
+        })
+        .collect();
+    paths.sort();
+    paths
 }
 
 // Appends the names from the outermost folder down to `nodes[index]`,
@@ -285,6 +328,10 @@ impl Container for StuffItContainer {
             }
         }
         Ok(())
+    }
+
+    fn empty_directories(&self) -> &[String] {
+        &self.empty_directories
     }
 
     fn skipped_entries(&self) -> Option<String> {

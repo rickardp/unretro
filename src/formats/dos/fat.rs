@@ -248,6 +248,7 @@ pub(crate) fn is_fat_boot_sector(data: &[u8]) -> bool {
 
 struct FatWalk {
     entries: Vec<FatFileEntry>,
+    empty_directories: Vec<String>,
     visited: FastMap<u32, ()>,
     budget: OutputBudget,
     dir_bytes_left: usize,
@@ -308,6 +309,16 @@ impl<'a> FatVolume<'a> {
                 ]) & 0x0FFF_FFFF
             }
         }
+    }
+
+    // Whether the chain has an end marker right after `len` bytes.
+    fn chain_ends(&self, start_cluster: u32, len: usize) -> bool {
+        let cluster_size = self.geometry.cluster_size;
+        if len == 0 || len % cluster_size != 0 {
+            return false;
+        }
+        let last = (0..len / cluster_size).fold(start_cluster, |n, _| self.read_fat_entry(n));
+        self.geometry.fat_type.is_eof(last)
     }
 
     fn cluster_chain(
@@ -379,10 +390,18 @@ impl<'a> FatVolume<'a> {
         self.parse_directory(&root_data, "", walk, MAX_DIR_DEPTH);
     }
 
-    fn parse_directory(&self, dir_data: &[u8], parent_path: &str, walk: &mut FatWalk, depth: u32) {
+    // Whether the directory holds anything, also if it is left out.
+    fn parse_directory(
+        &self,
+        dir_data: &[u8],
+        parent_path: &str,
+        walk: &mut FatWalk,
+        depth: u32,
+    ) -> bool {
         if depth == 0 {
-            return;
+            return true;
         }
+        let mut occupied = false;
 
         let mut lfn_fragments: Vec<(u8, String)> = Vec::new();
         let mut offset = 0;
@@ -436,6 +455,7 @@ impl<'a> FatVolume<'a> {
             if name == "." || name == ".." {
                 continue;
             }
+            occupied = true;
 
             let is_directory = attributes & 0x10 != 0;
             let first_cluster_low = u16::from_le_bytes([entry[26], entry[27]]);
@@ -474,15 +494,27 @@ impl<'a> FatVolume<'a> {
             if is_directory {
                 walk.visited.insert(first_cluster, ());
                 let mut sub_data = Vec::new();
+                let mut cut = false;
                 for chunk in self.cluster_chain(first_cluster, 16 * 1024 * 1024) {
                     if chunk.len() > walk.dir_bytes_left {
                         walk.skipped += 1;
+                        cut = true;
                         break;
                     }
                     walk.dir_bytes_left -= chunk.len();
                     sub_data.extend_from_slice(chunk);
                 }
-                self.parse_directory(&sub_data, &full_path, walk, depth - 1);
+                let occupied = self.parse_directory(&sub_data, &full_path, walk, depth - 1);
+                if !occupied && !cut {
+                    // Entries may follow a chain that breaks off.
+                    if sub_data.chunks_exact(32).any(|entry| entry[0] == 0)
+                        || self.chain_ends(first_cluster, sub_data.len())
+                    {
+                        walk.empty_directories.push(full_path);
+                    } else {
+                        walk.skipped += 1;
+                    }
+                }
             } else {
                 let mut data = Vec::new();
                 for chunk in self.cluster_chain(first_cluster, file_size) {
@@ -508,6 +540,7 @@ impl<'a> FatVolume<'a> {
                 }
             }
         }
+        occupied
     }
 }
 
@@ -620,6 +653,7 @@ pub struct FatContainer {
     prefix: String,
     entries: Vec<FatFileEntry>,
     name_index: crate::formats::PathIndex,
+    empty_directories: Vec<String>,
     skipped: usize,
 }
 
@@ -631,6 +665,7 @@ impl FatContainer {
 
         let mut walk = FatWalk {
             entries: Vec::new(),
+            empty_directories: Vec::new(),
             visited: FastMap::new(),
             budget: OutputBudget::for_input(data.len(), 2),
             dir_bytes_left: MAX_TOTAL_DIR_BYTES,
@@ -645,6 +680,11 @@ impl FatContainer {
         // Sort for consistent ordering
         all_entries.sort_by(|a, b| a.path.cmp(&b.path));
 
+        let empty_directories = crate::formats::empty_directories(
+            &walk.empty_directories,
+            all_entries.iter().map(|e| e.path.as_str()),
+        );
+
         // Build case-insensitive lookup (with full prefix paths)
         let name_index =
             crate::formats::PathIndex::new(all_entries.iter().map(|e| e.path.as_str()));
@@ -653,6 +693,7 @@ impl FatContainer {
             prefix,
             entries: all_entries,
             name_index,
+            empty_directories,
             skipped: walk.skipped,
         })
     }
@@ -677,6 +718,10 @@ impl Container for FatContainer {
             }
         }
         Ok(())
+    }
+
+    fn empty_directories(&self) -> &[String] {
+        &self.empty_directories
     }
 
     fn skipped_entries(&self) -> Option<String> {
@@ -865,6 +910,7 @@ mod tests {
             .unwrap();
         let mut walk = FatWalk {
             entries: Vec::new(),
+            empty_directories: Vec::new(),
             visited: FastMap::new(),
             budget,
             dir_bytes_left: MAX_TOTAL_DIR_BYTES,
@@ -890,6 +936,33 @@ mod tests {
         assert_eq!(disk.get_file("keep"), Some(&b"k"[..]));
         assert!(disk.get_file("alias/keep").is_none());
         assert!(disk.skipped_entries().is_some());
+    }
+
+    #[test]
+    fn a_broken_chain_does_not_make_a_folder_empty() {
+        // The only cluster of `dir` holds deleted entries.
+        let mut image = create_fat12_image(&[("dir", &[0xe5; 512])]);
+        let root = 5 * 512;
+        image[root + 11] = 0x10;
+        let cluster = u16::from_le_bytes([image[root + 26], image[root + 27]]);
+        let listed = |image: &[u8]| {
+            let disk = FatContainer::from_bytes(image, "disk".into(), 8).unwrap();
+            let folders = disk.empty_directories().len();
+            assert_eq!(disk.skipped_entries().is_some(), folders == 0);
+            folders
+        };
+        assert_eq!(listed(&image), 1);
+        for next in [0, 1, 0xff7, 0xff0] {
+            let mut broken = image.clone();
+            write_fat12_entry(&mut broken, 512, cluster, next);
+            assert_eq!(listed(&broken), 0, "{next:#x}");
+            // An end marker comes first.
+            broken[12 * 512..][32..64].fill(0);
+            assert_eq!(listed(&broken), 1);
+        }
+        // It lies outside the volume.
+        image[root + 27] = 0x0f;
+        assert_eq!(listed(&image), 0);
     }
 
     #[test]

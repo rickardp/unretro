@@ -26,6 +26,21 @@ impl ForkNames {
     }
 }
 
+/// Refuse a folder whose path names a resource fork.
+pub(super) fn check_no_fork(path: &str) -> Result<()> {
+    if path
+        .split('/')
+        .any(|name| name.eq_ignore_ascii_case("..namedfork"))
+    {
+        return Err(Error::edit(
+            EditErrorKind::InvalidPath,
+            path,
+            "reserved fork path",
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn validate_name(path: &str) -> Result<()> {
     if path.is_empty()
         || path.len() > 31
