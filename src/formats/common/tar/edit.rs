@@ -340,6 +340,18 @@ impl ArchiveEditor for TarEditor {
         Ok(())
     }
 
+    fn can_delete_directory(&self, index: usize) -> Result<()> {
+        // A V7 folder is a file whose name ends in a slash.
+        if !self.members[index].data.is_empty() {
+            return Err(Error::edit(
+                EditErrorKind::UnsupportedMember,
+                &self.members[index].name,
+                "folder record holds data",
+            ));
+        }
+        Ok(())
+    }
+
     fn can_replace(&self, index: usize) -> Result<()> {
         let member = self
             .members
@@ -469,6 +481,10 @@ impl ArchiveEditor for TarEditor {
         Ok(())
     }
 
+    fn validate_add_directory(&self, name: &str) -> Result<()> {
+        self.validate_add(&format!("{name}/"))
+    }
+
     fn write(
         &self,
         bytes: &[u8],
@@ -480,12 +496,13 @@ impl ArchiveEditor for TarEditor {
         let mut cursor = 0;
         let removed: BTreeMap<_, _> = deleted
             .iter()
+            .filter(|&&i| !self.members[i].directory)
             .map(|&i| (link_key(&self.members[i].name), i))
             .collect();
         let mut targets = BTreeMap::new();
         let mut promoted = BTreeMap::new();
         let mut pax_added = false;
-        let preserve_pax_format = !removed.is_empty()
+        let preserve_pax_format = !deleted.is_empty()
             && self
                 .members
                 .iter()
@@ -691,15 +708,20 @@ fn write_pax_time(
     Ok(false)
 }
 
-// Append a regular file; returns whether its name took a pax header.
+// Append a regular file, or a folder if the name ends in a slash; returns
+// whether its name took a pax header.
 fn write_new(name: &str, payload: &[u8], out: &mut dyn Write) -> Result<bool> {
-    let mut header = new_header(b'0');
+    let folder = name.ends_with('/');
+    let mut header = new_header(if folder { b'5' } else { b'0' });
+    if folder {
+        header[MODE.0..MODE.0 + MODE.1].copy_from_slice(b"0000755\0");
+    }
     let long = !set_path(&mut header, name);
     if long {
         let mut pax_header = new_header(b'x');
         set_path(&mut pax_header, "PaxHeaders/unretro");
         write_record(out, pax_header, &Payload::Slice(&pax_path_record(name)))?;
-        set_path(&mut header, "PaxFile");
+        set_path(&mut header, if folder { "PaxFile/" } else { "PaxFile" });
     }
     write_record(out, header, &Payload::Slice(payload))?;
     Ok(long)
@@ -822,7 +844,8 @@ fn set_path(header: &mut [u8; BLOCK], path: &str) -> bool {
     } else {
         let Some((at, _)) = path
             .rmatch_indices('/')
-            .find(|(i, _)| *i <= PREFIX_LEN && path.len() - *i - 1 <= NAME.1)
+            // The name field must not stay empty for a folder.
+            .find(|(i, _)| *i <= PREFIX_LEN && (1..=NAME.1).contains(&(path.len() - *i - 1)))
         else {
             return false;
         };

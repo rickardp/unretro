@@ -1,4 +1,7 @@
-use super::{Bpb, FatType, FatVolume, creation_time, is_fat_boot_sector, parse_short_name};
+use super::{
+    Bpb, FatType, FatVolume, MAX_LFN_SLOTS, VolumeGeometry, creation_time, is_fat_boot_sector,
+    parse_short_name,
+};
 use crate::{
     EditErrorKind, Error, Result,
     edit::{
@@ -9,8 +12,8 @@ use crate::{
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fs::File,
     io::{self, Read, Seek, SeekFrom, Write},
-    ops::Range,
 };
 
 struct Record {
@@ -24,13 +27,21 @@ struct Record {
     size: usize,
     slot: usize,
 }
+struct Directory {
+    // Zero for the fixed root of FAT12 and FAT16.
+    first: u32,
+    writable: bool,
+}
 pub(crate) struct FatEditor {
     entries: Vec<Record>,
-    // Writable directories, with any nonzero bytes stored after the end marker.
-    directories: BTreeMap<String, Vec<Range<usize>>>,
+    // By lowercase path; the root is the empty one.
+    directories: BTreeMap<String, Directory>,
     fsinfo_backup: Option<(u64, u64)>,
+    // Counts the folders that a commit creates.
+    budget: Budget,
 }
-// Edits must not depend on the clock. New files get the earliest FAT date.
+// Edits must not depend on the clock. New entries get the earliest FAT date.
+const FIRST_DATE: u16 = 0x21;
 #[derive(Debug)]
 struct FixedDate;
 impl fatfs::TimeProvider for FixedDate {
@@ -88,114 +99,421 @@ fn fits_short(name: &str) -> bool {
                 .all(|b| b.is_ascii_graphic() && !b"\"*+,./:;<=>?[\\]|".contains(&b))
         })
 }
-// The alias Windows gives a name that does not fit: `BASE~n.EXT`.
-fn numbered_alias(name: &str, taken: &BTreeSet<String>) -> Result<[u8; 11]> {
-    let name = name.trim_start_matches(['.', ' ']);
-    let (base, ext) = name.rsplit_once('.').unwrap_or((name, ""));
-    let field = |part: &str, len: usize| -> String {
-        part.chars()
-            .filter(|c| !matches!(c, ' ' | '.'))
-            .map(|c| match c {
-                '+' | ',' | ';' | '=' | '[' | ']' => '_',
-                c => c.to_ascii_uppercase(),
-            })
-            .take(len)
-            .collect()
-    };
-    let ext = field(ext, 3);
-    for n in 1..1_000_000 {
-        let tail = format!("~{n}");
-        let mut raw = [b' '; 11];
-        let base = field(base, 8 - tail.len()) + &tail;
-        raw[..base.len()].copy_from_slice(base.as_bytes());
-        raw[8..8 + ext.len()].copy_from_slice(ext.as_bytes());
-        if !taken.contains(&parse_short_name(&raw).to_ascii_lowercase()) {
-            return Ok(raw);
+// The short name of a name that `fits_short`.
+fn own_short(name: &str) -> [u8; 11] {
+    let (base, ext) = name.split_once('.').unwrap_or((name, ""));
+    let mut raw = [b' '; 11];
+    raw[..base.len()].copy_from_slice(base.as_bytes());
+    raw[8..8 + ext.len()].copy_from_slice(ext.as_bytes());
+    raw.make_ascii_uppercase();
+    raw
+}
+// Short names for names that do not fit: `BASE~n.EXT`.
+struct Aliases {
+    // Lowercase long and short names in use.
+    taken: BTreeSet<String>,
+    // The next number to try, by the letters that the alias keeps and the digits.
+    next: BTreeMap<(String, String, usize), u32>,
+}
+impl Aliases {
+    fn numbered(&mut self, name: &str) -> Result<[u8; 11]> {
+        let name = name.trim_start_matches(['.', ' ']);
+        let (base, ext) = name.rsplit_once('.').unwrap_or((name, ""));
+        let field = |part: &str, len: usize| -> String {
+            part.chars()
+                .filter(|c| !matches!(c, ' ' | '.'))
+                .map(|c| match c {
+                    '+' | ',' | ';' | '=' | '[' | ']' => '_',
+                    c => c.to_ascii_uppercase(),
+                })
+                .take(len)
+                .collect()
+        };
+        let (base, ext) = (field(base, 6), field(ext, 3));
+        for digits in 1..=6 {
+            let base = &base[..base.len().min(7 - digits)];
+            let end = 10u32.pow(digits as u32);
+            let key = (base.to_owned(), ext.clone(), digits);
+            let next = self.next.entry(key).or_insert(end / 10);
+            while *next < end {
+                let base = format!("{base}~{next}");
+                *next += 1;
+                let mut raw = [b' '; 11];
+                raw[..base.len()].copy_from_slice(base.as_bytes());
+                raw[8..8 + ext.len()].copy_from_slice(ext.as_bytes());
+                if self.taken.insert(parse_short_name(&raw)) {
+                    return Ok(raw);
+                }
+            }
+        }
+        Err(Error::unsupported("no free FAT short name"))
+    }
+}
+// Offsets of the long-name characters in a slot.
+const LFN_UNITS: [usize; 13] = [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30];
+fn long_slots(name: &str, short: &[u8; 11]) -> Vec<[u8; 32]> {
+    let parts = name.as_bytes().chunks(LFN_UNITS.len());
+    let count = parts.len();
+    let mut slots = Vec::with_capacity(count + 1);
+    for (i, part) in parts.enumerate().rev() {
+        let mut slot = [0; 32];
+        slot[0] = (i + 1) as u8 | if i + 1 == count { 0x40 } else { 0 };
+        slot[11] = 0xf;
+        slot[13] = lfn_checksum(short);
+        for (unit, at) in LFN_UNITS.into_iter().enumerate() {
+            let value = match part.get(unit) {
+                Some(&b) => u16::from(b),
+                None if unit == part.len() => 0,
+                None => 0xffff,
+            };
+            slot[at..at + 2].copy_from_slice(&value.to_le_bytes());
+        }
+        slots.push(slot);
+    }
+    slots
+}
+// An empty file.
+fn short_slot(short: &[u8; 11]) -> [u8; 32] {
+    let mut slot = [0; 32];
+    slot[..11].copy_from_slice(short);
+    for at in [16, 18, 24] {
+        slot[at..at + 2].copy_from_slice(&FIRST_DATE.to_le_bytes());
+    }
+    slot
+}
+fn set_cluster(slot: &mut [u8; 32], cluster: u32) {
+    let cluster = cluster.to_le_bytes();
+    slot[20..22].copy_from_slice(&cluster[2..]);
+    slot[26..28].copy_from_slice(&cluster[..2]);
+}
+fn folder_slot(short: &[u8; 11], cluster: u32) -> [u8; 32] {
+    let mut slot = short_slot(short);
+    slot[11] = 0x10;
+    set_cluster(&mut slot, cluster);
+    slot
+}
+
+fn read_at(disk: &mut File, at: usize, len: usize) -> Result<Vec<u8>> {
+    let mut data = Vec::new();
+    data.try_reserve_exact(len)
+        .map_err(|_| limit_error("FAT tables"))?;
+    data.resize(len, 0);
+    disk.seek(SeekFrom::Start(at as u64))?;
+    disk.read_exact(&mut data)?;
+    Ok(data)
+}
+fn write_at(disk: &mut File, at: usize, data: &[u8]) -> io::Result<()> {
+    disk.seek(SeekFrom::Start(at as u64))?;
+    disk.write_all(data)
+}
+fn full(reason: &str) -> Error {
+    io::Error::new(io::ErrorKind::StorageFull, reason).into()
+}
+
+// The slots of a directory that gets new entries.
+struct Slots {
+    // None for the fixed root of FAT12 and FAT16.
+    clusters: Vec<u32>,
+    data: Vec<u8>,
+    // By length of an entry: no free run that fits it starts before this slot.
+    search: [usize; MAX_LFN_SLOTS + 2],
+}
+// More would exceed the 2 MiB that FAT allows a directory.
+const MAX_DIR_SLOTS: usize = 65_536;
+
+// A volume on disk that gets new entries. `fatfs` cannot write them: it gives
+// `.` and `..` long names, `.x` a blank short one, and does not clear the
+// clusters it adds to a FAT32 root. It also reads a directory again for each file.
+struct Tables<'a> {
+    disk: &'a mut File,
+    geometry: VolumeGeometry,
+    // The volume up to the end of the first FAT.
+    head: Vec<u8>,
+    fats: usize,
+    // Where to look for a free cluster first.
+    next: u32,
+    // The free count in the FAT32 FSInfo sector, followed by the hint.
+    fsinfo: Option<usize>,
+}
+impl<'a> Tables<'a> {
+    // `boot` starts with the boot sector.
+    fn new(disk: &'a mut File, boot: &[u8]) -> Result<Self> {
+        let bpb = Bpb::parse(boot).ok_or_else(|| invalid("invalid BPB"))?;
+        let sector = usize::from(bpb.bytes_per_sector);
+        let geometry = FatVolume::parse(boot)?.geometry;
+        let fat_size = bpb.sectors_per_fat() as usize * sector;
+        let head = read_at(disk, 0, geometry.fat_offset + fat_size)?;
+        let fsinfo = (geometry.fat_type == FatType::Fat32)
+            .then(|| usize::from(word(boot, 48)) * sector + 488);
+        Ok(Self {
+            disk,
+            fats: usize::from(bpb.num_fats),
+            next: fsinfo.map_or(2, |at| long(&head, at + 4)),
+            fsinfo,
+            geometry,
+            head,
+        })
+    }
+    // Store the FATs and the FSInfo sector.
+    fn finish(self) -> Result<()> {
+        write_at(self.disk, 0, &self.head)?;
+        let fat = &self.head[self.geometry.fat_offset..];
+        for copy in 1..self.fats {
+            write_at(self.disk, self.geometry.fat_offset + copy * fat.len(), fat)?;
+        }
+        Ok(())
+    }
+    fn set_fat_entry(&mut self, cluster: u32, value: u32) {
+        let cluster = cluster as usize;
+        let fat = &mut self.head[self.geometry.fat_offset..];
+        match self.geometry.fat_type {
+            FatType::Fat12 => {
+                let at = cluster * 3 / 2;
+                let (old, value) = (word(fat, at), value as u16 & 0xfff);
+                let new = if cluster % 2 == 0 {
+                    (old & 0xf000) | value
+                } else {
+                    (old & 0xf) | (value << 4)
+                };
+                fat[at..at + 2].copy_from_slice(&new.to_le_bytes());
+            }
+            FatType::Fat16 => {
+                fat[cluster * 2..][..2].copy_from_slice(&(value as u16).to_le_bytes());
+            }
+            FatType::Fat32 => {
+                let at = cluster * 4;
+                // The top four bits are reserved.
+                let new = (long(fat, at) & 0xf000_0000) | (value & 0x0fff_ffff);
+                fat[at..at + 4].copy_from_slice(&new.to_le_bytes());
+            }
         }
     }
-    Err(Error::unsupported("no free FAT short name"))
-}
-// Offsets of a directory's slots, up to its end marker.
-fn slots(volume: &FatVolume<'_>, first: u32) -> Vec<usize> {
-    let g = &volume.geometry;
-    let root = &volume.data[g.root_dir_offset..][..usize::from(g.root_entry_count) * 32];
-    (first == 0)
-        .then_some(root)
-        .into_iter()
-        .chain(volume.cluster_chain(first, usize::MAX))
-        .flat_map(|part| {
-            let at = part.as_ptr() as usize - volume.data.as_ptr() as usize;
-            (at..at + part.len()).step_by(32)
+    // Take a free cluster and append it to the chain that ends at `last`, if any.
+    fn allocate(&mut self, last: Option<u32>) -> Result<u32> {
+        let volume = FatVolume::parse(&self.head)?;
+        let end = self.geometry.total_data_clusters + 2;
+        let start = Some(self.next).filter(|n| (2..end).contains(n));
+        let start = start.unwrap_or(2);
+        let cluster = (start..end)
+            .chain(2..start)
+            .find(|&n| volume.read_fat_entry(n) == 0)
+            .ok_or_else(|| full("FAT volume is full"))?;
+        self.set_fat_entry(cluster, u32::MAX);
+        if let Some(last) = last {
+            self.set_fat_entry(last, cluster);
+        }
+        self.next = cluster + 1;
+        if let Some(at) = self.fsinfo {
+            let free = long(&self.head, at);
+            if free != u32::MAX {
+                self.head[at..at + 4].copy_from_slice(&(free - 1).to_le_bytes());
+            }
+            self.head[at + 4..at + 8].copy_from_slice(&self.next.to_le_bytes());
+        }
+        Ok(cluster)
+    }
+    fn write_cluster(&mut self, cluster: u32, data: &[u8]) -> Result<()> {
+        let at = self.geometry.cluster_to_offset(cluster).unwrap();
+        Ok(write_at(self.disk, at, data)?)
+    }
+    // Store the contents of a file and return its first cluster.
+    fn store(&mut self, data: &[u8]) -> Result<u32> {
+        let mut first = 0;
+        let mut last = None;
+        for part in data.chunks(self.geometry.cluster_size) {
+            let cluster = self.allocate(last)?;
+            self.write_cluster(cluster, part)?;
+            if last.replace(cluster).is_none() {
+                first = cluster;
+            }
+        }
+        Ok(first)
+    }
+    fn load(&mut self, first: u32) -> Result<Slots> {
+        let g = &self.geometry;
+        let mut clusters = Vec::new();
+        let mut data = Vec::new();
+        if first == 0 {
+            let len = usize::from(g.root_entry_count) * 32;
+            data = read_at(self.disk, g.root_dir_offset, len)?;
+        } else {
+            let volume = FatVolume::parse(&self.head)?;
+            let mut cluster = first;
+            while !g.fat_type.is_eof(cluster) {
+                let at = g.cluster_to_offset(cluster).unwrap();
+                data.extend(read_at(self.disk, at, g.cluster_size)?);
+                clusters.push(cluster);
+                cluster = volume.read_fat_entry(cluster);
+            }
+        }
+        // A new entry can overwrite the end marker and expose what follows.
+        if let Some(end) = data.chunks_exact(32).position(|slot| slot[0] == 0) {
+            data[end * 32..].fill(0);
+        }
+        Ok(Slots {
+            clusters,
+            data,
+            search: [0; MAX_LFN_SLOTS + 2],
         })
-        .take_while(|&at| volume.data[at] != 0)
-        .collect()
+    }
+    fn save(&mut self, slots: &Slots) -> Result<()> {
+        if slots.clusters.is_empty() {
+            write_at(self.disk, self.geometry.root_dir_offset, &slots.data)?;
+        }
+        let parts = slots.data.chunks(self.geometry.cluster_size);
+        for (&cluster, part) in slots.clusters.iter().zip(parts) {
+            self.write_cluster(cluster, part)?;
+        }
+        Ok(())
+    }
+    // Put `entry` in the first free run that fits it. Returns where its last
+    // slot is on disk.
+    fn insert(&mut self, slots: &mut Slots, entry: &[[u8; 32]]) -> Result<usize> {
+        let count = slots.data.len() / 32;
+        let mut at = slots.search[entry.len()];
+        let mut run = 0;
+        while run < entry.len() && at < count {
+            run = match slots.data[at * 32] {
+                0 | 0xe5 => run + 1,
+                _ => 0,
+            };
+            at += 1;
+        }
+        let start = at - run;
+        let end = start + entry.len();
+        slots.search[entry.len()] = end;
+        if slots.clusters.is_empty() && end > count {
+            return Err(full("FAT root directory is full"));
+        }
+        if end > MAX_DIR_SLOTS {
+            return Err(full("FAT directory is full"));
+        }
+        let size = self.geometry.cluster_size;
+        while slots.data.len() < end * 32 {
+            let cluster = self.allocate(slots.clusters.last().copied())?;
+            slots.clusters.push(cluster);
+            slots.data.resize(slots.data.len() + size, 0);
+        }
+        slots.data[start * 32..end * 32].copy_from_slice(entry.as_flattened());
+        let last = (end - 1) * 32;
+        Ok(match slots.clusters.get(last / size) {
+            Some(&cluster) => self.geometry.cluster_to_offset(cluster).unwrap() + last % size,
+            None => self.geometry.root_dir_offset + last,
+        })
+    }
+}
+// Lowercase long and short names in a directory.
+fn used_names(slots: &[u8]) -> Result<BTreeSet<String>> {
+    let mut names = BTreeSet::new();
+    let mut long = Vec::new();
+    for slot in slots.chunks_exact(32) {
+        match slot[0] {
+            0 => break,
+            0xe5 => continue,
+            _ if slot[11] == 0xf => {
+                long.push(slot);
+                continue;
+            }
+            _ => {}
+        }
+        if !long.is_empty() {
+            names.insert(decode_lfn(&long, slot)?.to_ascii_lowercase());
+            long.clear();
+        }
+        if slot[11] & 8 == 0 {
+            names.insert(parse_short_name(slot));
+        }
+    }
+    Ok(names)
 }
 
 impl FatEditor {
-    // `fatfs` gives `.x` a blank base and overlooks long names spelled like an alias.
-    fn repair_aliases(&self, image: &mut [u8], adds: &[(String, Vec<u8>)]) -> Result<()> {
-        let mut added = BTreeMap::<String, BTreeSet<&str>>::new();
-        for (path, _) in adds {
-            let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
-            added
-                .entry(parent.to_ascii_lowercase())
-                .or_default()
-                .insert(name);
-        }
-        for (parent, added) in added {
-            let volume = FatVolume::parse(image)?;
-            let first = if parent.is_empty() {
-                match volume.geometry.fat_type {
-                    FatType::Fat32 => volume.geometry.root_cluster,
-                    _ => 0,
+    // The deepest stored directory above `path`, and the rest of the path.
+    fn split_stored<'p>(&self, path: &'p str) -> (&'p str, &'p str) {
+        path.rmatch_indices('/')
+            .map(|(i, _)| (&path[..i], &path[i + 1..]))
+            .find(|(dir, _)| self.directories.contains_key(&dir.to_ascii_lowercase()))
+            .unwrap_or(("", path))
+    }
+    // Store `adds`, along with the folders they need.
+    fn add_entries(&self, disk: &mut File, boot: &[u8], adds: &[(String, Vec<u8>)]) -> Result<()> {
+        let mut budget = self.budget.child();
+        // Each name with the index of its file, or none for a folder. By
+        // lowercase parent, which sorts each folder before its contents.
+        let mut new = BTreeMap::<String, Vec<(&str, Option<usize>)>>::new();
+        let mut folders = BTreeSet::new();
+        for (i, (path, data)) in adds.iter().enumerate() {
+            self.validate_size(0, data.len())?;
+            let (stored, rest) = self.split_stored(path);
+            let mut parent = stored.to_ascii_lowercase();
+            let mut parts = rest.split('/').peekable();
+            while let Some(name) = parts.next() {
+                let key = join(&parent, &name.to_ascii_lowercase());
+                let file = parts.peek().is_none().then_some(i);
+                if file.is_some() || folders.insert(key.clone()) {
+                    if file.is_none() {
+                        budget.charge(1, key.len(), 0)?;
+                    }
+                    new.entry(parent).or_default().push((name, file));
                 }
-            } else {
-                self.entries
-                    .iter()
-                    .find(|r| r.directory && !r.alias && r.name.eq_ignore_ascii_case(&parent))
-                    .ok_or_else(|| invalid("missing directory"))?
-                    .first
+                parent = key;
+            }
+        }
+        let mut created = BTreeMap::<String, u32>::new();
+        let mut tables = Tables::new(disk, boot)?;
+        // Where the short slot of each file is on disk, and what it holds.
+        let mut files = vec![(0, [0; 32]); adds.len()];
+        for (parent, names) in &new {
+            let first = match self.directories.get(parent) {
+                Some(stored) => stored.first,
+                None => created[parent],
             };
-            let mut taken = BTreeSet::new();
-            let mut new = Vec::new();
-            let mut long = Vec::new();
-            for at in slots(&volume, first) {
-                let slot = &volume.data[at..at + 32];
-                if slot[0] == 0xe5 || slot[11] == 0xf {
-                    if slot[0] != 0xe5 {
-                        long.push(at);
-                    }
-                    continue;
+            let mut slots = tables.load(first)?;
+            let mut taken = used_names(&slots.data)?;
+            // Aliases must avoid all names of this commit.
+            for (name, _) in names {
+                if !taken.insert(name.to_ascii_lowercase()) {
+                    return Err(invalid("new FAT name conflicts with a short-name alias"));
                 }
-                let long = std::mem::take(&mut long);
-                if slot[11] & 8 != 0 {
-                    continue;
-                }
-                let short = parse_short_name(slot).to_ascii_lowercase();
-                if !long.is_empty() {
-                    let parts: Vec<_> = long.iter().map(|&at| &volume.data[at..at + 32]).collect();
-                    let name = decode_lfn(&parts, slot)?;
-                    taken.insert(name.to_ascii_lowercase());
-                    if added.contains(name.as_str()) && !fits_short(&name) {
-                        new.push((at, long, name, short));
-                        continue;
-                    }
-                }
-                taken.insert(short);
             }
-            for (at, long, name, short) in new {
-                if image[at] != b' ' && taken.insert(short) {
+            let mut aliases = Aliases {
+                taken,
+                next: BTreeMap::new(),
+            };
+            for &(name, file) in names {
+                let short = if fits_short(name) {
+                    own_short(name)
+                } else {
+                    aliases.numbered(name)?
+                };
+                let mut entry = long_slots(name, &short);
+                if let Some(i) = file {
+                    let slot = short_slot(&short);
+                    entry.push(slot);
+                    files[i] = (tables.insert(&mut slots, &entry)?, slot);
                     continue;
                 }
-                let alias = numbered_alias(&name, &taken)?;
-                taken.insert(parse_short_name(&alias).to_ascii_lowercase());
-                image[at..at + 11].copy_from_slice(&alias);
-                for slot in long {
-                    image[slot + 13] = lfn_checksum(&alias);
-                }
+                let cluster = tables.allocate(None)?;
+                entry.push(folder_slot(&short, cluster));
+                tables.insert(&mut slots, &entry)?;
+                // The root counts as cluster 0, also where it has a number.
+                let above = if parent.is_empty() { 0 } else { first };
+                let mut dots = vec![0; tables.geometry.cluster_size];
+                dots[..32].copy_from_slice(&folder_slot(b".          ", cluster));
+                dots[32..64].copy_from_slice(&folder_slot(b"..         ", above));
+                tables.write_cluster(cluster, &dots)?;
+                created.insert(join(parent, &name.to_ascii_lowercase()), cluster);
+            }
+            tables.save(&slots)?;
+        }
+        for ((_, data), (at, mut slot)) in adds.iter().zip(files) {
+            if !data.is_empty() {
+                set_cluster(&mut slot, tables.store(data)?);
+                slot[28..].copy_from_slice(&(data.len() as u32).to_le_bytes());
+                write_at(tables.disk, at, &slot)?;
             }
         }
-        Ok(())
+        tables.finish()
     }
     pub(crate) fn open(bytes: &[u8], budget: &mut Budget) -> Result<Self> {
         if !is_fat_boot_sector(bytes) {
@@ -253,16 +571,21 @@ impl FatEditor {
         if status & 3 != 0 || !clean {
             return Err(invalid("volume is dirty or has I/O errors"));
         }
+        let root = Directory {
+            first: if fat32 { g.root_cluster } else { 0 },
+            writable: true,
+        };
         let mut scan = Scan {
             vol: &volume,
-            budget,
             seen: vec![false; g.total_data_clusters as usize + 2],
             keys: BTreeSet::new(),
             editor: Self {
                 entries: Vec::new(),
-                directories: BTreeMap::from([(String::new(), Vec::new())]),
+                directories: BTreeMap::from([(String::new(), root)]),
                 fsinfo_backup: None,
+                budget: budget.child(),
             },
+            budget,
         };
         if fat32 {
             scan.dir("", g.root_cluster, 0, 0, false)?;
@@ -371,21 +694,12 @@ impl<'a> Scan<'a, '_> {
     ) -> Result<()> {
         let mut lfn = Vec::<&[u8]>::new();
         let mut dots = [false; 2];
-        let mut tail = Vec::<Range<usize>>::new();
-        let mut ended = false;
-        for part in parts {
+        'parts: for part in parts {
             let base = part.as_ptr() as usize - self.vol.data.as_ptr() as usize;
             for (i, s) in part.chunks_exact(32).enumerate() {
                 let slot = base + i * 32;
-                ended |= s[0] == 0;
-                if ended {
-                    if s.iter().any(|b| *b != 0) {
-                        match tail.last_mut() {
-                            Some(r) if r.end == slot => r.end += 32,
-                            _ => tail.push(slot..slot + 32),
-                        }
-                    }
-                    continue;
+                if s[0] == 0 {
+                    break 'parts;
                 }
                 if s[0] == 0xe5 {
                     if !lfn.is_empty() {
@@ -487,11 +801,13 @@ impl<'a> Scan<'a, '_> {
                     if size != 0 {
                         return Err(invalid("nonzero directory length"));
                     }
-                    if !locked {
-                        self.editor
-                            .directories
-                            .insert(path.to_ascii_lowercase(), Vec::new());
-                    }
+                    self.editor.directories.insert(
+                        path.to_ascii_lowercase(),
+                        Directory {
+                            first: cluster,
+                            writable: !locked,
+                        },
+                    );
                     self.dir(
                         &path,
                         cluster,
@@ -512,13 +828,6 @@ impl<'a> Scan<'a, '_> {
         }
         if !lfn.is_empty() || (!parent.is_empty() && dots != [true, true]) {
             return Err(invalid("incomplete directory"));
-        }
-        if let Some(stale) = self
-            .editor
-            .directories
-            .get_mut(&parent.to_ascii_lowercase())
-        {
-            *stale = tail;
         }
         Ok(())
     }
@@ -544,7 +853,7 @@ fn decode_lfn(slots: &[&[u8]], short: &[u8]) -> Result<String> {
         if s[0] != seq || s[12] != 0 || s[13] != checksum || word(s, 26) != 0 {
             return Err(invalid("invalid long filename slots"));
         }
-        for p in [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30] {
+        for p in LFN_UNITS {
             units.push(word(s, p));
         }
     }
@@ -571,13 +880,22 @@ impl ArchiveEditor for FatEditor {
         path.to_ascii_lowercase()
     }
     fn validate_add(&self, path: &str) -> Result<()> {
-        let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
-        if !valid_name(name) || !self.directories.contains_key(&parent.to_ascii_lowercase()) {
-            return Err(Error::edit(
-                EditErrorKind::InvalidPath,
-                path,
-                "expected an ASCII file name in an existing writable directory",
-            ));
+        let fail = |reason: &str| Err(Error::edit(EditErrorKind::InvalidPath, path, reason));
+        let depth = path.matches('/').count();
+        let most = super::MAX_DIR_DEPTH as usize;
+        if depth > most {
+            return fail("folders are nested too deeply");
+        }
+        let (stored, rest) = self.split_stored(path);
+        if !rest.split('/').all(valid_name) {
+            return fail("expected ASCII names of up to 255 characters that FAT can store");
+        }
+        if !self.directories[&stored.to_ascii_lowercase()].writable {
+            return fail("the folder is read-only or a system folder");
+        }
+        // Readers skip a folder at the deepest level.
+        if rest.contains('/') && depth == most {
+            return fail("folders are nested too deeply");
         }
         Ok(())
     }
@@ -677,22 +995,8 @@ impl ArchiveEditor for FatEditor {
     ) -> Result<()> {
         let mut disk = tempfile::tempfile()?;
         disk.write_all(bytes)?;
-        // A new entry can overwrite the end marker and expose stale slots after it.
-        let parents: BTreeSet<_> = adds
-            .iter()
-            .map(|(name, _)| name.rsplit_once('/').map_or("", |(parent, _)| parent))
-            .map(str::to_ascii_lowercase)
-            .collect();
-        for range in parents
-            .iter()
-            .filter_map(|parent| self.directories.get(parent))
-            .flatten()
-        {
-            disk.seek(SeekFrom::Start(range.start as u64))?;
-            io::copy(&mut io::repeat(0).take(range.len() as u64), &mut disk)?;
-        }
-        disk.rewind()?;
         let options = fatfs::FsOptions::new().time_provider(&FixedDate);
+        disk.rewind()?;
         let fs = fatfs::FileSystem::new(&mut disk, options)?;
         {
             let root = fs.root_dir();
@@ -709,24 +1013,11 @@ impl ArchiveEditor for FatEditor {
                 data.write_to(&mut file)?;
                 file.flush()?;
             }
-            // Names that serve as their own alias go first, before `fatfs` can
-            // give that alias to another file.
-            let (short, long): (Vec<_>, Vec<_>) = adds
-                .iter()
-                .partition(|(path, _)| fits_short(path.rsplit('/').next().unwrap_or_default()));
-            for (name, bytes) in short.into_iter().chain(long) {
-                self.validate_size(0, bytes.len())?;
-                match root.open_file(name) {
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                    Ok(_) => return Err(invalid("new FAT name conflicts with a short-name alias")),
-                    Err(e) => return Err(e.into()),
-                }
-                let mut file = root.create_file(name)?;
-                file.write_all(bytes)?;
-                file.flush()?;
-            }
         }
         fs.unmount()?;
+        if !adds.is_empty() {
+            self.add_entries(&mut disk, bytes, adds)?;
+        }
         // Replacements keep the stored modification time and date.
         for &i in changes.keys() {
             let at = self.entries[i].slot + 22;
@@ -744,20 +1035,7 @@ impl ArchiveEditor for FatEditor {
             return Err(invalid("volume size changed"));
         }
         disk.rewind()?;
-        if adds
-            .iter()
-            .any(|(path, _)| !fits_short(path.rsplit('/').next().unwrap_or_default()))
-        {
-            let mut image = Vec::new();
-            image
-                .try_reserve_exact(bytes.len())
-                .map_err(|_| limit_error("FAT volume"))?;
-            disk.read_to_end(&mut image)?;
-            self.repair_aliases(&mut image, adds)?;
-            out.write_all(&image)?;
-        } else {
-            io::copy(&mut disk, out)?;
-        }
+        io::copy(&mut disk, out)?;
         Ok(())
     }
 }

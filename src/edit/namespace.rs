@@ -14,8 +14,11 @@ pub(crate) struct MemberName<'a> {
 #[derive(Clone, Copy)]
 enum Slot {
     File(usize),
-    Directory,
+    // The first record. `repeats` holds any others.
+    Directory(usize),
     Added(usize),
+    AddedDirectory,
+    DeletedDirectory,
     Opaque,
     Ambiguous,
 }
@@ -23,6 +26,8 @@ enum Slot {
 pub(super) struct Namespace {
     // A prefix range finds implied directories without indexing every ancestor.
     entries: BTreeMap<String, Slot>,
+    // Further records of the same directory.
+    repeats: BTreeMap<String, Vec<usize>>,
     // Skip tree searches for ancestor lengths absent from the archive.
     occupied_lengths: HashSet<usize>,
     root_blocked: bool,
@@ -32,6 +37,7 @@ impl Namespace {
     pub fn new(backend: &dyn ArchiveEditor) -> Self {
         let mut index = Self {
             entries: BTreeMap::new(),
+            repeats: BTreeMap::new(),
             occupied_lengths: HashSet::new(),
             root_blocked: false,
         };
@@ -42,7 +48,7 @@ impl Namespace {
                 && (member.directory || file_spelling(member.path));
             if addressable {
                 let slot = if member.directory {
-                    Slot::Directory
+                    Slot::Directory(i)
                 } else {
                     Slot::File(i)
                 };
@@ -64,37 +70,106 @@ impl Namespace {
 
     fn insert(&mut self, key: String, slot: Slot) {
         if key.is_empty() {
-            self.root_blocked |= !matches!(slot, Slot::Directory);
+            self.root_blocked |= !matches!(slot, Slot::Directory(_));
             return;
         }
         self.occupied_lengths.insert(key.len());
-        self.entries
-            .entry(key)
-            .and_modify(|old| {
-                if !matches!((*old, slot), (Slot::Directory, Slot::Directory)) {
-                    *old = Slot::Ambiguous;
-                }
-            })
-            .or_insert(slot);
+        let Some(old) = self.entries.get_mut(&key) else {
+            self.entries.insert(key, slot);
+            return;
+        };
+        if let (Slot::Directory(_), Slot::Directory(i)) = (*old, slot) {
+            self.repeats.entry(key).or_default().push(i);
+        } else {
+            *old = Slot::Ambiguous;
+        }
+    }
+
+    fn ancestors<'a>(&'a self, key: &'a str) -> impl Iterator<Item = Slot> + 'a {
+        key.match_indices('/')
+            .filter(|(i, _)| self.occupied_lengths.contains(i))
+            .filter_map(|(i, _)| self.entries.get(&key[..i]).copied())
     }
 
     fn blocked_parent(&self, key: &str) -> bool {
         self.root_blocked
-            || key.match_indices('/').any(|(i, _)| {
-                self.occupied_lengths.contains(&i)
-                    && self
-                        .entries
-                        .get(&key[..i])
-                        .is_some_and(|slot| !matches!(slot, Slot::Directory))
+            || self.ancestors(key).any(|slot| {
+                !matches!(
+                    slot,
+                    Slot::Directory(_) | Slot::AddedDirectory | Slot::DeletedDirectory
+                )
             })
     }
 
-    fn has_children(&self, key: &str) -> bool {
+    fn children(&self, key: &str) -> impl Iterator<Item = (&str, Slot)> {
         let prefix = format!("{key}/");
         self.entries
             .range(prefix.clone()..)
-            .next()
-            .is_some_and(|(next, _)| next.starts_with(&prefix))
+            .take_while(move |(next, _)| next.starts_with(&prefix))
+            .map(|(name, slot)| (name.as_str(), *slot))
+    }
+
+    fn has_children(&self, key: &str) -> bool {
+        self.children(key).next().is_some()
+    }
+
+    /// The key and all records of a stored directory, or `None` if `path` is
+    /// something else, which `existing` then tells apart.
+    pub fn directory(
+        &self,
+        backend: &dyn ArchiveEditor,
+        path: &str,
+    ) -> Result<Option<(String, Vec<usize>)>> {
+        if !safe(path) || !file_spelling(path) {
+            return Ok(None);
+        }
+        let key = storage_key(backend, &canonical(path));
+        if self.blocked_parent(&key) {
+            return Ok(None);
+        }
+        match self.entries.get(&key) {
+            Some(&Slot::Directory(first)) => {
+                let mut records = vec![first];
+                records.extend(self.repeats.get(&key).into_iter().flatten());
+                Ok(Some((key, records)))
+            }
+            Some(Slot::AddedDirectory) => Err(Error::edit(
+                EditErrorKind::Conflict,
+                path,
+                "already added in this transaction",
+            )),
+            _ => Ok(None),
+        }
+    }
+
+    /// Something still stored or staged below the directory with this key.
+    pub fn content(&self, key: &str, live: &dyn Fn(usize) -> bool) -> Option<&str> {
+        self.children(key)
+            .find(|(_, slot)| match *slot {
+                Slot::File(i) => live(i),
+                Slot::DeletedDirectory => false,
+                _ => true,
+            })
+            .map(|(name, _)| name)
+    }
+
+    /// Whether a directory with exactly this path is stored, staged or implied.
+    #[cfg(feature = "macintosh")]
+    pub fn has_directory(
+        &self,
+        backend: &dyn ArchiveEditor,
+        path: &str,
+        live: &dyn Fn(usize) -> bool,
+    ) -> bool {
+        let key = storage_key(backend, &canonical(path));
+        matches!(
+            self.entries.get(&key),
+            Some(Slot::Directory(_) | Slot::AddedDirectory)
+        ) || self.content(&key, live).is_some()
+    }
+
+    pub fn delete_directory(&mut self, key: String) {
+        self.entries.insert(key, Slot::DeletedDirectory);
     }
 
     pub fn existing(&self, backend: &dyn ArchiveEditor, path: &str) -> Result<(usize, String)> {
@@ -111,7 +186,13 @@ impl Namespace {
             self.has_children(owner)
                 || matches!(
                     self.entries.get(owner),
-                    Some(Slot::Directory | Slot::Opaque | Slot::Ambiguous)
+                    Some(
+                        Slot::Directory(_)
+                            | Slot::AddedDirectory
+                            | Slot::DeletedDirectory
+                            | Slot::Opaque
+                            | Slot::Ambiguous
+                    )
                 )
         }) {
             return Err(Error::edit(
@@ -144,10 +225,15 @@ impl Namespace {
                 path,
                 "conflicting archive records",
             )),
-            Some(Slot::Directory) => Err(Error::edit(
+            Some(Slot::Directory(_) | Slot::AddedDirectory) => Err(Error::edit(
                 EditErrorKind::UnsupportedMember,
                 path,
                 "member is a directory",
+            )),
+            Some(Slot::DeletedDirectory) => Err(Error::edit(
+                EditErrorKind::NotFound,
+                path,
+                "member was deleted",
             )),
             None if self.has_children(&key) => Err(Error::edit(
                 EditErrorKind::UnsupportedMember,
@@ -163,6 +249,25 @@ impl Namespace {
     }
 
     pub fn check_add(&self, backend: &dyn ArchiveEditor, path: &str) -> Result<String> {
+        self.check_new(backend, path, None)
+    }
+
+    /// Like `check_add`, but a folder that only deleted members imply is free.
+    pub fn check_add_directory(
+        &self,
+        backend: &dyn ArchiveEditor,
+        path: &str,
+        live: &dyn Fn(usize) -> bool,
+    ) -> Result<String> {
+        self.check_new(backend, path, Some(live))
+    }
+
+    fn check_new(
+        &self,
+        backend: &dyn ArchiveEditor,
+        path: &str,
+        live: Option<&dyn Fn(usize) -> bool>,
+    ) -> Result<String> {
         if !safe(path) || path.split('/').any(|part| matches!(part, "" | ".")) {
             return Err(Error::edit(
                 EditErrorKind::InvalidPath,
@@ -184,7 +289,18 @@ impl Namespace {
         }
         backend.validate_add(path)?;
         let key = storage_key(backend, path);
-        if self.entries.contains_key(&key) || self.has_children(&key) {
+        if matches!(self.entries.get(&key), Some(Slot::DeletedDirectory)) {
+            return Err(Error::edit(
+                EditErrorKind::AlreadyExists,
+                path,
+                "directory was deleted in this transaction; its name is free after the commit",
+            ));
+        }
+        let implied = match live {
+            Some(live) => self.content(&key, live).is_some(),
+            None => self.has_children(&key),
+        };
+        if implied || self.entries.contains_key(&key) {
             return Err(Error::edit(
                 EditErrorKind::AlreadyExists,
                 path,
@@ -196,6 +312,16 @@ impl Namespace {
                 EditErrorKind::Conflict,
                 path,
                 "parent is not a directory",
+            ));
+        }
+        if self
+            .ancestors(&key)
+            .any(|slot| matches!(slot, Slot::DeletedDirectory))
+        {
+            return Err(Error::edit(
+                EditErrorKind::Conflict,
+                path,
+                "parent directory was deleted in this transaction",
             ));
         }
         Ok(key)
@@ -212,6 +338,9 @@ impl Namespace {
     }
     pub fn add(&mut self, key: String, index: usize) {
         self.insert(key, Slot::Added(index));
+    }
+    pub fn add_directory(&mut self, key: String) {
+        self.insert(key, Slot::AddedDirectory);
     }
     // Take back the most recent `add`.
     pub fn remove_added(&mut self, backend: &dyn ArchiveEditor, path: &str) {

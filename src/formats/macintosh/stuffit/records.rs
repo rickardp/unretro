@@ -9,7 +9,11 @@ use std::ops::Range;
 
 const CLASSIC_HEADER: usize = 112;
 const SIT5_FIXED: usize = 48;
+const SIT5_BLOCK: usize = 36;
 const RESOURCE_DESC: usize = 14;
+// Limits of the reader (containers.md section 6, requirements 7 and 9).
+const MAX_DEPTH: usize = 64;
+const PATH_SIZE_RATIO: u64 = 16;
 
 fn get16(b: &[u8], i: usize) -> u16 {
     u16::from_be_bytes([b[i], b[i + 1]])
@@ -70,6 +74,40 @@ impl SitFormat {
             Self::Classic => CLASSIC_HEADER,
             Self::Sit5 => SIT5_FIXED,
         }
+    }
+
+    /// Folders that may enclose a file.
+    pub(super) fn max_folders(self) -> usize {
+        match self {
+            Self::Classic => MAX_DEPTH,
+            // The reader lists a folder at the limit but not its children.
+            Self::Sit5 => MAX_DEPTH - 1,
+        }
+    }
+
+    /// Length of a new record without forks or end marker.
+    pub(super) fn record_len(self, name: &str) -> u64 {
+        match self {
+            Self::Classic => CLASSIC_HEADER as u64,
+            Self::Sit5 => (SIT5_FIXED + SIT5_BLOCK + name.len()) as u64,
+        }
+    }
+
+    /// The reader stops listing once the names of all paths exceed a multiple
+    /// of the archive size. Parents precede their children in `records`.
+    pub(super) fn check_path_size(self, records: &[Record<'_>], size: u64) -> Result<()> {
+        if self == Self::Classic {
+            return Ok(());
+        }
+        let mut paths: Vec<u64> = Vec::with_capacity(records.len());
+        for r in records {
+            let parent = r.parent.map_or(0, |i| paths[i]);
+            paths.push(parent + u64::from(get16(&r.header, 30)));
+        }
+        if paths.iter().sum::<u64>() > size * PATH_SIZE_RATIO {
+            return Err(limit_error("StuffIt path names"));
+        }
+        Ok(())
     }
 
     pub(super) fn check_archive(
@@ -209,9 +247,19 @@ impl SitFormat {
                 let mut header = sit5_header(SIT5_FIXED + name.len());
                 put16(&mut header, 30, name.len() as u16);
                 header[SIT5_FIXED..].copy_from_slice(name.as_bytes());
-                (header, vec![0; 36])
+                (header, vec![0; SIT5_BLOCK])
             }
         }
+    }
+
+    /// Links, count and sizes are filled in by `link_record`.
+    pub(super) fn new_folder(self, name: &str) -> (Vec<u8>, Vec<u8>) {
+        let (mut header, block) = self.new_file(name);
+        match self {
+            Self::Classic => header[..2].fill(0x20),
+            Self::Sit5 => header[9] = 0x40,
+        }
+        (header, block)
     }
 
     pub(super) fn set_attributes(

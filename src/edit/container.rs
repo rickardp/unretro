@@ -103,6 +103,23 @@ pub(crate) trait ArchiveEditor: Send + Sync {
     fn validate_add_data(&self, _path: &str, _data: &[u8]) -> Result<()> {
         Ok(())
     }
+    /// Whether `write` takes a new empty folder, which it gets as an addition
+    /// without data whose name ends in `/`.
+    fn validate_add_directory(&self, path: &str) -> Result<()> {
+        Err(Error::edit(
+            EditErrorKind::UnsupportedMember,
+            path,
+            "this container does not support adding folders",
+        ))
+    }
+    /// Whether `write` can leave out this folder record.
+    fn can_delete_directory(&self, _index: usize) -> Result<()> {
+        Err(Error::edit(
+            EditErrorKind::UnsupportedMember,
+            "",
+            "member is a directory",
+        ))
+    }
     fn can_delete(&self, _index: usize) -> Result<()> {
         Err(Error::unsupported(
             "this container does not support removing members",
@@ -541,6 +558,102 @@ impl ArchiveNode {
         Ok(())
     }
 
+    /// Stage a new empty folder.
+    pub fn add_directory(&mut self, path: &str) -> Result<()> {
+        self.add_directory_inner(path)
+            .map_err(|err| self.location.error(err, path, EditErrorKind::InvalidPath))
+    }
+
+    fn add_directory_inner(&mut self, path: &str) -> Result<()> {
+        self.backend.validate_add_directory(path)?;
+        self.check_fork_owner(path)?;
+        let live = |i| !self.deleted.contains(&i) && !self.covered.contains(&i);
+        let key = self
+            .namespace
+            .check_add_directory(&*self.backend, path, &live)?;
+        #[cfg(feature = "macintosh")]
+        {
+            use crate::formats::macintosh::apple_double::data_fork_path;
+            // A staged one is meant for this folder.
+            let stored = |member| matches!(member, Member::Stored(_)) && self.is_live(member);
+            // One stored along with members of this folder already describes it.
+            let kept = |file: &str| {
+                data_fork_path(&canonical(file)).as_deref() == Some(path)
+                    && self.namespace.content(&key, &|_| true).is_some()
+            };
+            if let Some(file) = self.folder_companion(path, &stored).filter(|f| !kept(f)) {
+                return Err(Error::edit(
+                    EditErrorKind::Conflict,
+                    path,
+                    format!("readers would apply {file} to the new folder; delete it first"),
+                ));
+            }
+        }
+        let name = format!("{path}/");
+        self.budget.charge(1, name.len(), 0)?;
+        self.namespace.add_directory(key);
+        self.additions.push((name, Vec::new()));
+        Ok(())
+    }
+
+    fn delete_directory(&mut self, path: &str, key: String, records: Vec<usize>) -> Result<()> {
+        for &index in &records {
+            self.backend.can_delete_directory(index)?;
+        }
+        let live = |i| !self.deleted.contains(&i) && !self.covered.contains(&i);
+        if let Some(name) = self.namespace.content(&key, &live) {
+            return Err(Error::edit(
+                EditErrorKind::Conflict,
+                path,
+                format!("folder is not empty: it holds {name}"),
+            ));
+        }
+        #[cfg(feature = "macintosh")]
+        if let Some(file) = self.folder_companion(&canonical(path), &|member| self.is_live(member))
+        {
+            return Err(Error::edit(
+                EditErrorKind::Conflict,
+                path,
+                format!("{file} describes this folder; delete it first"),
+            ));
+        }
+        self.namespace.delete_directory(key);
+        self.deleted.extend(records);
+        Ok(())
+    }
+
+    // The AppleDouble file of a folder, unless it is that of a file or folder
+    // whose name differs in case.
+    #[cfg(feature = "macintosh")]
+    fn folder_companion(&self, folder: &str, live: &dyn Fn(Member) -> bool) -> Option<&str> {
+        use crate::formats::macintosh::apple_double::{
+            data_fork_path, is_apple_double_file, resource_fork_paths,
+        };
+        // One that cannot be read may still be meant for the folder.
+        let describes = |file: &str| {
+            let other = |bytes: Vec<u8>| !is_apple_double_file(&bytes);
+            !self.read_inner(file).is_ok_and(other)
+        };
+        let index = self.companions();
+        let exact = resource_fork_paths(folder).into_iter().find_map(|path| {
+            index
+                .owners(&path, live)
+                .find(|file| canonical(file) == path && describes(file))
+        });
+        if exact.is_some() {
+            return exact;
+        }
+        let file = index.of(folder, live)?;
+        let other_folder = data_fork_path(&canonical(file)).is_some_and(|owner| {
+            let live = |i| live(Member::Stored(i));
+            owner != folder && self.namespace.has_directory(&*self.backend, &owner, &live)
+        });
+        if other_folder || index.owners(folder, live).next().is_some() {
+            return None;
+        }
+        describes(file).then_some(file)
+    }
+
     fn has_forks(&self) -> bool {
         self.backend.has_resource_forks()
     }
@@ -678,6 +791,9 @@ impl ArchiveNode {
         if let Some(owner) = self.sidecar_owner(path) {
             self.sidecar_fork(&owner)?.ok_or_else(|| no_fork(path))?;
             return self.edit_sidecar(&owner, &FileAttributes::new(), Some(Vec::new()));
+        }
+        if let Some((key, records)) = self.namespace.directory(&*self.backend, path)? {
+            return self.delete_directory(path, key, records);
         }
         let (index, _) = self.namespace.existing(&*self.backend, path)?;
         self.check_present(index, path)?;

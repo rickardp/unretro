@@ -1641,3 +1641,86 @@ def test_edit_metadata_can_be_passed_back(fixture, simple_zip_bytes):
         tx.set_attributes(path, **attributes)
     edited = metadata_by_path(tx.commit_bytes(), name)
     assert {path: attributes_of(edited[path]) for path in before} == before
+
+
+@pytest.mark.parametrize("ext, build", [("zip", _zip_tree), ("tar", _tar_tree)])
+class TestEditFolders:
+    """Empty folders in edit transactions."""
+
+    MEMBERS = [("old/", b""), ("old/file", b"x"), ("implied/file", b"x")]
+
+    @staticmethod
+    def _tree(ext, data):
+        """Names by whether they are a folder, read by the standard library."""
+        if ext == "zip":
+            with zipfile.ZipFile(io.BytesIO(data)) as zf:
+                assert zf.testzip() is None
+                return {i.filename.rstrip("/"): i.is_dir() for i in zf.infolist()}
+        with tarfile.open(fileobj=io.BytesIO(data)) as tf:
+            return {i.name: i.isdir() for i in tf.getmembers()}
+
+    def test_add_and_delete(self, ext, build):
+        tx = unretro.Loader(data=build(self.MEMBERS), name=f"a.{ext}").edit()
+        assert tx.add_directory("new/deep") is None
+        tx.add_directory("used")
+        tx.add("used/file", b"data")
+        with pytest.raises(unretro.EditError) as caught:
+            tx.delete("old")
+        assert (caught.value.kind, caught.value.path) == ("conflict", "old")
+        tx.delete("old/file")
+        tx.delete("old")
+        data = tx.commit_bytes()
+        assert self._tree(ext, data) == {
+            "implied/file": False, "new/deep": True, "used": True, "used/file": False,
+        }
+        if ext == "zip":
+            with zipfile.ZipFile(io.BytesIO(data)) as zf:
+                info = zf.getinfo("new/deep/")
+            assert info.external_attr == 0o40755 << 16 | 0x10
+            assert (info.file_size, info.compress_type) == (0, zipfile.ZIP_STORED)
+            assert info.date_time == (1980, 1, 1, 0, 0, 0)
+        else:
+            with tarfile.open(fileobj=io.BytesIO(data)) as tf:
+                info = tf.getmember("new/deep")
+            assert (info.mode, info.size, info.mtime) == (0o755, 0, 0)
+
+    def test_errors_stage_nothing(self, ext, build):
+        source = build(self.MEMBERS)
+        tx = unretro.Loader(data=source, name=f"a.{ext}").edit()
+        for path, kind in [
+            ("old", "already_exists"),
+            ("implied", "already_exists"),
+            ("old/file", "already_exists"),
+            ("old/file/below", "conflict"),
+            ("new/", "invalid_path"),
+            ("../new", "invalid_path"),
+        ]:
+            with pytest.raises(unretro.EditError) as caught:
+                tx.add_directory(path)
+            assert caught.value.kind == kind, path
+        with pytest.raises(unretro.EditError) as caught:
+            tx.delete("implied")
+        assert caught.value.kind == "unsupported_member"
+        assert tx.commit_bytes() == source
+
+    def test_nested_view(self, ext, build):
+        inner = build([("gone/", b"")])
+        tx = unretro.Loader(data=gzip.compress(inner), name=f"a.{ext}.gz").edit()
+        view = tx.container(f"a.{ext}")
+        view.delete("gone")
+        view.add_directory("new")
+        with pytest.raises(unretro.EditError) as caught:
+            view.add_directory("new")
+        assert caught.value.containers == [f"a.{ext}.gz", f"a.{ext}"]
+        with pytest.raises(unretro.EditError) as caught:
+            tx.add_directory("new")
+        assert caught.value.kind == "unsupported_member"
+        assert self._tree(ext, gzip.decompress(tx.commit_bytes())) == {"new": True}
+
+    def test_listed_after_reopening(self, tmp_path, ext, build):
+        tx = unretro.Loader(data=build([("f", b"x")]), name=f"a.{ext}").edit()
+        tx.add_directory("hollow")
+        path = tmp_path / f"a.{ext}"
+        path.write_bytes(tx.commit_bytes())
+        assert sorted(unretro.listdir(str(path))) == ["f", "hollow"]
+        assert unretro.listdir(f"{path}/hollow") == []

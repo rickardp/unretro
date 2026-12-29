@@ -97,6 +97,11 @@ impl EditTransaction {
     }
 
     /// Remove an existing member when the archive format allows deletion.
+    ///
+    /// ZIP and TAR also remove a folder that has a record of its own, once
+    /// everything in it is deleted. Until then it fails with
+    /// [`EditErrorKind::Conflict`]. With the `macintosh` feature it also does
+    /// while an AppleDouble file (`._name`) describes the folder.
     pub fn delete(&mut self, path: &str) -> Result<()> {
         self.root.delete(path)
     }
@@ -104,6 +109,19 @@ impl EditTransaction {
     /// Add a whole file to the root archive.
     pub fn add(&mut self, path: &str, data: impl Into<Vec<u8>>) -> Result<()> {
         self.root.add(path, data)
+    }
+
+    /// Add an empty folder to the root archive, with mode 755. Only ZIP and TAR
+    /// support this.
+    ///
+    /// `path` follows the rules of [`add`](Self::add) and has no final slash.
+    /// Missing parents stay implied. Files can be added below the folder in
+    /// the same transaction. Fails with [`EditErrorKind::AlreadyExists`] if
+    /// there is a file or a folder of this name, also one that only its
+    /// members imply. Once those members are deleted, the folder can be added
+    /// to keep it.
+    pub fn add_directory(&mut self, path: &str) -> Result<()> {
+        self.root.add_directory(path)
     }
 
     /// Replace an existing root member.
@@ -231,6 +249,11 @@ impl EditContainer<'_> {
     }
 
     /// Remove an existing member when the archive format allows deletion.
+    ///
+    /// ZIP and TAR also remove a folder that has a record of its own, once
+    /// everything in it is deleted. Until then it fails with
+    /// [`EditErrorKind::Conflict`]. With the `macintosh` feature it also does
+    /// while an AppleDouble file (`._name`) describes the folder.
     pub fn delete(&mut self, path: &str) -> Result<()> {
         self.node.delete(path)
     }
@@ -238,6 +261,19 @@ impl EditContainer<'_> {
     /// Add a new member to this archive.
     pub fn add(&mut self, path: &str, data: impl Into<Vec<u8>>) -> Result<()> {
         self.node.add(path, data)
+    }
+
+    /// Add an empty folder to this archive, with mode 755. Only ZIP and TAR
+    /// support this.
+    ///
+    /// `path` follows the rules of [`add`](Self::add) and has no final slash.
+    /// Missing parents stay implied. Files can be added below the folder in
+    /// the same transaction. Fails with [`EditErrorKind::AlreadyExists`] if
+    /// there is a file or a folder of this name, also one that only its
+    /// members imply. Once those members are deleted, the folder can be added
+    /// to keep it.
+    pub fn add_directory(&mut self, path: &str) -> Result<()> {
+        self.node.add_directory(path)
     }
 
     /// Replace the whole payload of an existing member.

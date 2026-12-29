@@ -442,6 +442,7 @@ Each writer has format-specific tests for its admitted layouts. A writer rejects
 | Concatenated streams | Per-stream settings; independent extraction of the complete logical file |
 | UDIF | Compressed run types and the recovered volume |
 | Dates, modes, DOS attributes and Mac metadata | `cargo test --test 'attribute_*'` on macOS with `unar` installed, so that `lsar`, `ditto` and `/usr/bin/tar` read the output |
+| New or removed folders | `cargo test --all-features --test '*folder_edit'` with `unar` and `7zz` installed; a new folder shared by several added files |
 | Filesystem writers | Changed bytes with an independent tool; the allocation map |
 | Publication (Linux) | Access-control preservation, clean commits, atomic publication |
 | Directory publication | `cargo test --all-features --test directory_edit --test optical_track_edit` on a filesystem with unnamed temporary files and directory exchange; post-exchange sync failures in the Linux unit tests |

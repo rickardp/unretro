@@ -13,6 +13,7 @@ use std::{
     io::{self, Read, Seek, Write},
     ops::Range,
     rc::Rc,
+    sync::Mutex,
 };
 
 const RESOURCE_SUFFIX: &str = "/..namedfork/rsrc";
@@ -42,6 +43,18 @@ pub(crate) struct Editor {
     members: Vec<Member>,
     folders: BTreeMap<String, usize>,
     limit: u64,
+    // Charged for created folders while writing; the transaction only counts
+    // the files it is given.
+    created: Mutex<Budget>,
+}
+
+// Folder paths leading to `path`, outermost first.
+fn parents(path: &str) -> impl Iterator<Item = &str> {
+    path.match_indices('/').map(|(end, _)| &path[..end])
+}
+
+fn file_name(path: &str) -> &str {
+    path.rsplit_once('/').map_or(path, |(_, name)| name)
 }
 
 pub(super) fn fork_range(fork: ForkInfo, bytes: &[u8]) -> Result<Range<usize>> {
@@ -123,23 +136,19 @@ impl Editor {
             members,
             folders,
             limit: budget.max_output_bytes().min(u64::from(u32::MAX)),
+            created: Mutex::new(budget.child()),
         })
     }
 
-    fn parent_for_add<'a>(&self, path: &'a str) -> Result<(Option<usize>, &'a str)> {
-        match path.rsplit_once('/') {
-            None => Ok((None, path)),
-            Some((parent, name)) => {
-                let node = self.folders.get(&parent.to_lowercase()).ok_or_else(|| {
-                    Error::edit(
-                        EditErrorKind::NotFound,
-                        parent,
-                        "StuffIt folder does not exist",
-                    )
-                })?;
-                Ok((Some(*node), name))
-            }
-        }
+    fn missing_folders<'a>(&self, path: &'a str) -> impl Iterator<Item = &'a str> {
+        parents(path).filter(|folder| !self.folders.contains_key(&folder.to_lowercase()))
+    }
+
+    // A fresh budget without the charges of an earlier write.
+    fn charge_created(&self, members: usize, names: usize) -> Result<()> {
+        let mut created = self.created.lock().unwrap();
+        *created = created.child();
+        created.charge(members, names, 0)
     }
 
     fn fork(&self, i: usize) -> Result<ForkInfo> {
@@ -154,7 +163,7 @@ pub(super) struct Record<'a> {
     pub(super) block: Vec<u8>,
     packed: [Payload<'a>; 2],
     pub(super) children: Vec<usize>,
-    parent: Option<usize>,
+    pub(super) parent: Option<usize>,
     // Include the entire subtree and its closing marker.
     pub(super) size: u64,
     pub(super) plain: u64,
@@ -179,8 +188,41 @@ impl ArchiveEditor for Editor {
     }
     fn validate_add(&self, path: &str) -> Result<()> {
         let file = path.strip_suffix(RESOURCE_SUFFIX).unwrap_or(path);
-        let (_, name) = self.parent_for_add(file)?;
-        self.format.validate_new_name(name)
+        if parents(file).count() > self.format.max_folders() {
+            return Err(Error::edit(
+                EditErrorKind::InvalidPath,
+                path,
+                "StuffIt folders nested too deeply",
+            ));
+        }
+        let (mut missing, mut names) = (0, 0);
+        for folder in self.missing_folders(file) {
+            self.format.validate_new_name(file_name(folder))?;
+            missing += 1;
+            names += folder.len();
+        }
+        self.format.validate_new_name(file_name(file))?;
+        if missing != 0 {
+            // Check that the folders fit together with the file, then release
+            // them: they may be shared, so `write` counts them.
+            self.charge_created(missing + 1, names + path.len())?;
+            self.charge_created(0, 0)?;
+        }
+        Ok(())
+    }
+    fn validate_add_data(&self, path: &str, data: &[u8]) -> Result<()> {
+        let file = path.strip_suffix(RESOURCE_SUFFIX).unwrap_or(path);
+        let records = self
+            .missing_folders(file)
+            .map(|folder| {
+                self.format.record_len(file_name(folder)) + self.format.marker_len() as u64
+            })
+            .sum::<u64>()
+            + self.format.record_len(file_name(file));
+        if self.format.root_len() as u64 + records + data.len() as u64 > self.limit {
+            return Err(limit_error("StuffIt archive size"));
+        }
+        Ok(())
     }
     fn allows_fork_add(&self) -> bool {
         true
@@ -335,12 +377,36 @@ impl ArchiveEditor for Editor {
             .filter_map(|(path, data)| Some((path.strip_suffix(RESOURCE_SUFFIX)?, data)))
             .map(|(owner, data)| (self.key(owner), data))
             .collect();
+        let mut created = BTreeMap::new();
+        let mut created_names = 0;
         for (path, data) in additions {
             if path.ends_with(RESOURCE_SUFFIX) {
                 continue;
             }
-            let (parent, name) = self.parent_for_add(path)?;
-            let (header, block) = self.format.new_file(name);
+            let mut parent = None;
+            for folder in parents(path) {
+                let key = folder.to_lowercase();
+                let known = self.folders.get(&key).map(|&node| new_indices[node]);
+                if let Some(index) = known.or_else(|| created.get(&key).copied()) {
+                    parent = Some(index);
+                    continue;
+                }
+                let (header, block) = self.format.new_folder(file_name(folder));
+                created_names += folder.len();
+                created.insert(key, records.len());
+                records.push(Record {
+                    header,
+                    folder: true,
+                    block,
+                    packed: [Payload::Slice(&[]), Payload::Slice(&[])],
+                    children: Vec::new(),
+                    parent: parent.replace(records.len()),
+                    size: 0,
+                    plain: 0,
+                    padding: [0; 2],
+                });
+            }
+            let (header, block) = self.format.new_file(file_name(path));
             let plain = length(data.len())?;
             let resource = forks.get(&self.key(path)).map_or(&[][..], |fork| fork);
             let resource_len = length(resource.len())?;
@@ -350,7 +416,7 @@ impl ArchiveEditor for Editor {
                 block,
                 packed: [Payload::Slice(data), Payload::Slice(resource)],
                 children: Vec::new(),
-                parent: parent.map(|i| new_indices[i]),
+                parent,
                 size: 0,
                 plain: u64::from(plain) + u64::from(resource_len),
                 padding: [0; 2],
@@ -364,6 +430,7 @@ impl ArchiveEditor for Editor {
             }
             records.push(rec);
         }
+        self.charge_created(created.len(), created_names)?;
         let mut roots = Vec::new();
         for i in 0..records.len() {
             let r = &mut records[i];
@@ -397,6 +464,7 @@ impl ArchiveEditor for Editor {
         if size > self.limit {
             return Err(limit_error("StuffIt archive size"));
         }
+        self.format.check_path_size(&records, size)?;
         let root = self.format.root(bytes, size as u32, count(roots.len())?);
         out.write_all(&root)?;
         write_chain(self.format, &mut records, &roots, start as u32, 0, out)

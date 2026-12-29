@@ -25,6 +25,7 @@ struct Record {
     replaceable: bool,
     alternate_name: Option<String>,
     directory: bool,
+    has_data: bool,
     lossless: bool,
 }
 
@@ -158,6 +159,19 @@ impl ArchiveEditor for ZipEditor {
         Ok(())
     }
 
+    fn can_delete_directory(&self, index: usize) -> Result<()> {
+        let record = &self.records[index];
+        // Readers list what is not marked as a folder by name.
+        if !record.name.ends_with('/') || record.has_data {
+            return Err(Error::edit(
+                EditErrorKind::UnsupportedMember,
+                &record.name,
+                "folder record holds data or has no final slash",
+            ));
+        }
+        Ok(())
+    }
+
     fn can_replace(&self, index: usize) -> Result<()> {
         let record = &self.records[index];
         if !record.replaceable {
@@ -286,6 +300,10 @@ impl ArchiveEditor for ZipEditor {
         Ok(())
     }
 
+    fn validate_add_directory(&self, name: &str) -> Result<()> {
+        self.validate_add(&format!("{name}/"))
+    }
+
     fn write(
         &self,
         bytes: &[u8],
@@ -363,7 +381,13 @@ impl ArchiveEditor for ZipEditor {
             central[..4].copy_from_slice(&CENTRAL_HEADER.to_le_bytes());
             central[4..6].copy_from_slice(&[20, 3]);
             central[6..30].copy_from_slice(&local[4..28]);
-            central[38..42].copy_from_slice(&(0o100644u32 << 16).to_le_bytes());
+            // The mode, and the DOS directory bit.
+            let attributes = if name.ends_with('/') {
+                (0o040755 << 16) | 0x10
+            } else {
+                0o100644u32 << 16
+            };
+            central[38..42].copy_from_slice(&attributes.to_le_bytes());
             central[42..46].copy_from_slice(&pos.to_le_bytes());
             new_headers.push(central);
 
@@ -529,6 +553,7 @@ impl Record {
             alternate_name,
             lossless,
             directory,
+            has_data: entry.uncompressed != 0,
             central,
             local: start..start + length,
             data_start: start + header_len,

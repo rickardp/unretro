@@ -22,6 +22,11 @@ use std::{
 };
 
 const RESOURCE_SUFFIX: &str = "/..namedfork/rsrc";
+// Files and folders in the index; the reader does not recognize more.
+const MAX_RECORDS: usize = 10_000;
+// The reader leaves files out once their paths exceed this multiple of the
+// index size, or the floor in `OutputBudget`.
+const PATH_RATIO: u64 = 16;
 
 struct Fork {
     packed: Range<usize>,
@@ -51,9 +56,22 @@ struct File {
 struct Folder {
     path: String,
     record: Range<usize>,
-    descendants: usize,
     parent: Option<usize>,
 }
+// Numbered after the existing folders.
+struct NewFolder<'a> {
+    name: &'a str,
+    parent: Option<usize>,
+    path_len: usize,
+}
+struct NewFile<'a> {
+    name: &'a str,
+    parent: Option<usize>,
+    path_len: usize,
+    forks: [&'a [u8]; 2],
+}
+// Folders by parent and case-folded name.
+type FolderIds = BTreeMap<(Option<usize>, String), usize>;
 #[derive(Clone, Copy)]
 enum Entry {
     File(usize),
@@ -62,10 +80,11 @@ enum Entry {
 pub(crate) struct CompactProEditor {
     order: Vec<Entry>,
     folders: Vec<Folder>,
-    folder_paths: BTreeMap<String, usize>,
+    folder_ids: FolderIds,
     files: Vec<File>,
     index: usize,
     first: usize,
+    budget: Budget,
 }
 
 impl CompactProEditor {
@@ -87,7 +106,7 @@ impl CompactProEditor {
         let mut folders: Vec<Folder> = Vec::new();
         let mut order = Vec::new();
         let mut stack: Vec<(usize, usize)> = Vec::new();
-        let mut folder_paths = BTreeMap::new();
+        let mut folder_ids = FolderIds::new();
         let mut at = first;
         let mut packed_at = 8;
         for row in 0..usize::from(h.entries) {
@@ -120,18 +139,17 @@ impl CompactProEditor {
             if is_folder {
                 budget.charge(1, path.len(), 0)?;
                 let id = folders.len();
-                if folder_paths.insert(path.to_ascii_lowercase(), id).is_some() {
+                let key = (parent, name.to_ascii_lowercase());
+                if folder_ids.insert(key, id).is_some() {
                     return Err(Error::unsupported("ambiguous CompactPro folder"));
                 }
-                let descendants = usize::from(get2(raw));
-                let until = row + 1 + descendants;
+                let until = row + 1 + usize::from(get2(raw));
                 if until > stack.last().map_or(usize::from(h.entries), |(_, end)| *end) {
                     return Err(Error::invalid_format("invalid CompactPro folder extent"));
                 }
                 folders.push(Folder {
                     path,
                     record: at..end,
-                    descendants,
                     parent,
                 });
                 order.push(Entry::Folder(id));
@@ -182,28 +200,59 @@ impl CompactProEditor {
             files,
             folders,
             order,
-            folder_paths,
+            folder_ids,
             index,
             first,
+            budget: budget.child(),
         })
     }
-    fn destination<'a>(&self, path: &'a str) -> Result<(Option<usize>, &'a str)> {
-        match path.rsplit_once('/') {
-            Some((parent, name)) => {
-                let id = *self
-                    .folder_paths
-                    .get(&parent.to_ascii_lowercase())
-                    .ok_or_else(|| {
-                        Error::edit(
-                            crate::EditErrorKind::NotFound,
-                            parent,
-                            "CompactPro folder does not exist",
-                        )
-                    })?;
-                Ok((Some(id), name))
-            }
-            None => Ok((None, path)),
+    // The deepest existing folder on the way to `path`, and the rest of it:
+    // the names of missing folders and of the file.
+    fn descend<'a>(&self, path: &'a str) -> (Option<usize>, &'a str) {
+        let (mut folder, mut rest) = (None, path);
+        while let Some((name, below)) = rest.split_once('/') {
+            let Some(&id) = self.folder_ids.get(&(folder, name.to_ascii_lowercase())) else {
+                break;
+            };
+            (folder, rest) = (Some(id), below);
         }
+        (folder, rest)
+    }
+    // Create the folders missing on the way to `path`; the first spelling of
+    // each stays. Returns the parent, name and path length of the file.
+    fn place<'a>(
+        &self,
+        path: &'a str,
+        created: &mut Vec<NewFolder<'a>>,
+        ids: &mut FolderIds,
+        contents: &mut BTreeMap<Option<usize>, Vec<Entry>>,
+    ) -> (Option<usize>, &'a str, usize) {
+        let (mut parent, mut rest) = self.descend(path);
+        let mut len = parent.map_or(0, |id| self.folders[id].path.len() + 1);
+        while let Some((name, below)) = rest.split_once('/') {
+            len += name.len();
+            let id = *ids
+                .entry((parent, name.to_ascii_lowercase()))
+                .or_insert_with(|| {
+                    let id = self.folders.len() + created.len();
+                    created.push(NewFolder {
+                        name,
+                        parent,
+                        path_len: len,
+                    });
+                    contents.entry(parent).or_default().push(Entry::Folder(id));
+                    id
+                });
+            len += 1;
+            (parent, rest) = (Some(id), below);
+        }
+        (parent, rest, len + rest.len())
+    }
+    // Charge what `open` charges for folders.
+    fn charge_folders(&self, count: usize, names: usize) -> Result<Budget> {
+        let mut budget = self.budget.child();
+        budget.charge(count, names, 0)?;
+        Ok(budget)
     }
 }
 
@@ -312,7 +361,23 @@ impl ArchiveEditor for CompactProEditor {
     }
     fn validate_add(&self, path: &str) -> Result<()> {
         let file = path.strip_suffix(RESOURCE_SUFFIX).unwrap_or(path);
-        validate_name(self.destination(file)?.1)
+        let (folder, rest) = self.descend(file);
+        for name in rest.split('/') {
+            validate_name(name)?;
+        }
+        // Folders cannot be deleted, so these records are there to stay.
+        // `write` checks the totals of the transaction.
+        let missing = rest.matches('/').count();
+        if missing == 0 {
+            return Ok(());
+        }
+        if self.folders.len() + missing + 1 > MAX_RECORDS {
+            return Err(limit_error("CompactPro record count"));
+        }
+        let parent = folder.map_or(0, |id| self.folders[id].path.len() + 1);
+        let names: usize = rest.match_indices('/').map(|(at, _)| parent + at).sum();
+        self.charge_folders(missing + 1, names + path.len())
+            .map(drop)
     }
     fn allows_fork_add(&self) -> bool {
         true
@@ -397,68 +462,95 @@ impl ArchiveEditor for CompactProEditor {
             .filter_map(|(path, data)| Some((path.strip_suffix(RESOURCE_SUFFIX)?, data)))
             .map(|(owner, data)| (self.key(owner), data.as_slice()))
             .collect();
-        // Path, data fork and resource fork of each new file.
-        let adds: Vec<(&str, [&[u8]; 2])> = adds
-            .iter()
-            .filter(|(path, _)| !path.ends_with(RESOURCE_SUFFIX))
-            .map(|(path, data)| {
-                let resource = forks.remove(&self.key(path)).unwrap_or_default();
-                (path.as_str(), [data.as_slice(), resource])
-            })
-            .collect();
-        let count = self.order.len() + adds.len() - deleted.iter().filter(|i| *i % 2 == 0).count();
-        if count > 10000 {
+        let mut created = Vec::new();
+        let mut ids = FolderIds::new();
+        let mut contents: BTreeMap<Option<usize>, Vec<Entry>> = BTreeMap::new();
+        let mut added = Vec::new();
+        for (path, data) in adds {
+            if path.ends_with(RESOURCE_SUFFIX) {
+                continue;
+            }
+            let (parent, name, path_len) = self.place(path, &mut created, &mut ids, &mut contents);
+            let entry = Entry::File(self.files.len() + added.len());
+            contents.entry(parent).or_default().push(entry);
+            let resource = forks.remove(&self.key(path)).unwrap_or_default();
+            added.push(NewFile {
+                name,
+                parent,
+                path_len,
+                forks: [data.as_slice(), resource],
+            });
+        }
+        let count = self.order.len() + created.len() + added.len()
+            - deleted.iter().filter(|i| *i % 2 == 0).count();
+        if count > MAX_RECORDS {
             return Err(limit_error("CompactPro record count"));
         }
-        let mut delta = vec![0isize; self.folders.len()];
-        let mut added: BTreeMap<Option<usize>, Vec<Entry>> = BTreeMap::new();
-        for (n, (path, _)) in adds.iter().enumerate() {
-            let (parent, _) = self.destination(path)?;
-            if let Some(p) = parent {
-                delta[p] += 1;
-            }
-            added
-                .entry(parent)
-                .or_default()
-                .push(Entry::File(self.files.len() + n));
-        }
+        let _charge =
+            self.charge_folders(created.len(), created.iter().map(|f| f.path_len).sum())?;
+
+        // New entries come first in an existing folder and last in the root.
+        let at_root = contents.remove(&None).unwrap_or_default();
         let mut order = Vec::with_capacity(count);
-        for &entry in &self.order {
-            match entry {
-                Entry::File(i) if deleted.contains(&(i * 2)) => {
-                    if let Some(parent) = self.files[i].parent {
-                        delta[parent] -= 1;
-                    }
+        let mut pending = Vec::new();
+        for entry in self.order.iter().copied().chain(at_root) {
+            if matches!(entry, Entry::File(i) if deleted.contains(&(i * 2))) {
+                continue;
+            }
+            pending.push(entry);
+            while let Some(entry) = pending.pop() {
+                order.push(entry);
+                if let Entry::Folder(i) = entry {
+                    let inside = contents.remove(&Some(i)).unwrap_or_default();
+                    pending.extend(inside.into_iter().rev());
                 }
-                Entry::Folder(i) => {
-                    order.push(entry);
-                    if let Some(additions) = added.remove(&Some(i)) {
-                        order.extend(additions);
-                    }
-                }
-                _ => order.push(entry),
             }
         }
-        if let Some(root) = added.remove(&None) {
-            order.extend(root);
+
+        // Records below each folder. Parents have lower numbers.
+        let mut descendants = vec![0usize; self.folders.len() + created.len()];
+        let mut path_bytes = Vec::new();
+        for &entry in &order {
+            let Entry::File(i) = entry else { continue };
+            let (parent, len) = match self.files.get(i) {
+                Some(file) => (file.parent, file.names.data.len()),
+                None => {
+                    let file = &added[i - self.files.len()];
+                    (file.parent, file.path_len)
+                }
+            };
+            if let Some(parent) = parent {
+                descendants[parent] += 1;
+            }
+            path_bytes.push(len);
         }
-        for (i, folder) in self.folders.iter().enumerate().rev() {
-            if let Some(parent) = folder.parent {
-                delta[parent] += delta[i];
+        for i in (0..descendants.len()).rev() {
+            let parent = match self.folders.get(i) {
+                Some(folder) => folder.parent,
+                None => created[i - self.folders.len()].parent,
+            };
+            if let Some(parent) = parent {
+                descendants[parent] += descendants[i] + 1;
             }
         }
+        let record_count =
+            |n: usize| u16::try_from(n).map_err(|_| limit_error("CompactPro record count"));
         let mut pos = 8u32;
         let mut index = bytes[self.index + 4..self.first].to_vec();
-        index[..2].copy_from_slice(&(count as u16).to_be_bytes());
+        index[..2].copy_from_slice(&record_count(count)?.to_be_bytes());
         for &entry in &order {
             let i = match entry {
                 Entry::File(i) => i,
                 Entry::Folder(i) => {
-                    let hdr = &bytes[self.folders[i].record.clone()];
-                    index.extend_from_slice(&hdr[..hdr.len() - 2]);
-                    index.extend(
-                        ((self.folders[i].descendants as isize + delta[i]) as u16).to_be_bytes(),
-                    );
+                    if let Some(folder) = self.folders.get(i) {
+                        let hdr = &bytes[folder.record.clone()];
+                        index.extend_from_slice(&hdr[..hdr.len() - 2]);
+                    } else {
+                        let name = created[i - self.folders.len()].name;
+                        index.push(0x80 | name.len() as u8);
+                        index.extend_from_slice(name.as_bytes());
+                    }
+                    index.extend(record_count(descendants[i])?.to_be_bytes());
                     continue;
                 }
             };
@@ -466,7 +558,7 @@ impl ArchiveEditor for CompactProEditor {
             let (mut header, fields) = if let Some(file) = old {
                 (bytes[file.index.clone()].to_vec(), file.fields)
             } else {
-                let (_, name) = self.destination(adds[i - self.files.len()].0)?;
+                let name = added[i - self.files.len()].name;
                 let fields = 1 + name.len();
                 let mut header = vec![0; fields + 45];
                 header[0] = name.len() as u8;
@@ -492,7 +584,7 @@ impl ArchiveEditor for CompactProEditor {
             }
             for slot in [1, 0] {
                 let p = if old.is_none() {
-                    Some(Payload::Slice(adds[i - self.files.len()].1[slot]))
+                    Some(Payload::Slice(added[i - self.files.len()].forks[slot]))
                 } else if deleted.contains(&(i * 2 + slot)) {
                     Some(Payload::Slice(&[]))
                 } else {
@@ -524,13 +616,22 @@ impl ArchiveEditor for CompactProEditor {
             }
             index.extend_from_slice(&header);
         }
+        if !added.is_empty() {
+            let records = index.len() - (self.first - self.index - 4);
+            let mut paths = OutputBudget::for_input(records, PATH_RATIO);
+            for len in path_bytes {
+                paths
+                    .charge(len, "CompactPro paths")
+                    .map_err(|_| limit_error("CompactPro path lengths"))?;
+            }
+        }
         out.write_all(&bytes[..4])?;
         out.write_all(&pos.to_be_bytes())?;
         for entry in order {
             let Entry::File(i) = entry else { continue };
             let Some(file) = self.files.get(i) else {
                 for slot in [1, 0] {
-                    let fork = adds[i - self.files.len()].1[slot];
+                    let fork = added[i - self.files.len()].forks[slot];
                     encode_fork(&Payload::Slice(fork), false, out)?;
                 }
                 continue;

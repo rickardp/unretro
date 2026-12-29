@@ -189,7 +189,6 @@ fn check_tree(original: &[u8]) {
     tx.replace(&resource, changed_resource.as_slice()).unwrap();
     tx.replace(leaf, b"leaf replacement").unwrap();
     tx.add(new_member, b"first child").unwrap();
-    assert!(tx.add("missing/child", []).is_err());
     let changed = tx.commit_bytes().unwrap();
     let mut expected: std::collections::BTreeMap<_, _> = before.into_iter().collect();
     expected.remove(&format!("{name}/{resource}"));

@@ -308,6 +308,22 @@ class EditContainer:
         """
         ...
 
+    def add_directory(self, path: str) -> None:
+        """
+        Stage a new empty folder in a ZIP or TAR archive.
+
+        The path has no final slash. Files can be added below the folder in the
+        same transaction. Missing parents stay implied.
+
+        Raises:
+            EditError: Kind 'already_exists' if there is a file or a folder of
+                this name, also one that only its remaining members imply. Kind
+                'unsupported_member' for other formats.
+
+        Nothing is staged when an error is raised.
+        """
+        ...
+
     def replace(
         self,
         path: str,
@@ -353,7 +369,16 @@ class EditContainer:
         ...
 
     def delete(self, path: str) -> None:
-        """Stage deletion of an existing file."""
+        """
+        Stage deletion of an existing file, or of an empty folder.
+
+        Folders can be deleted from ZIP and TAR if they have a record of their
+        own. Files deleted earlier in the transaction count as gone.
+
+        Raises:
+            EditError: Kind 'conflict' if the folder is not empty, or if an
+                AppleDouble file ('._name') describes it.
+        """
         ...
 
 class EditTransaction(EditContainer):

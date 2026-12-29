@@ -284,6 +284,16 @@ impl PyEditContainer {
         py.detach(|| self.with_container(|view| view.add_with(path, data, &attributes)))
     }
 
+    /// Stage a new empty folder in a ZIP or TAR archive. Files can be added below
+    /// it in the same transaction.
+    ///
+    /// Raises `EditError` with kind `already_exists` if there is a file or a folder
+    /// of this name, also one that only its remaining members imply, and `unsupported_member`
+    /// for other formats. Nothing is staged then.
+    fn add_directory(&self, py: Python<'_>, path: &str) -> PyResult<()> {
+        py.detach(|| self.with_container(|view| view.add_directory(path)))
+    }
+
     /// Stage replacement of an existing file. Attributes not given or `None` are
     /// kept. Raises like `add`.
     #[pyo3(signature = (path, data, **attributes))]
@@ -311,7 +321,11 @@ impl PyEditContainer {
         py.detach(|| self.with_container(|view| view.set_attributes(path, &attributes)))
     }
 
-    /// Stage deletion of an existing file.
+    /// Stage deletion of an existing file, or of an empty folder that a ZIP or TAR
+    /// archive stores. Files deleted earlier in the transaction count as gone.
+    ///
+    /// Raises `EditError` with kind `conflict` if the folder is not empty or an
+    /// AppleDouble file (`._name`) describes it.
     fn delete(&self, py: Python<'_>, path: &str) -> PyResult<()> {
         py.detach(|| self.with_container(|view| view.delete(path)))
     }
