@@ -189,18 +189,25 @@ fn part_names(name: &str, folder: &str, number: u32) -> Vec<String> {
 }
 
 // The path of `name`, which can lead out of the folder of the file `path`.
+// Files in a directory on Windows have paths with `\\`.
 pub(crate) fn beside(path: &str, name: &str) -> Option<String> {
-    let mut folder = path.rsplit_once('/').map_or("", |(folder, _)| folder);
+    let separators: &[char] = if cfg!(windows) { &['/', '\\'] } else { &['/'] };
+    beside_with(path, name, separators)
+}
+
+fn beside_with(path: &str, name: &str, separators: &[char]) -> Option<String> {
+    let above = |path: &str| path.rfind(separators);
+    let mut folder = above(path).map_or("", |at| &path[..at]);
     let mut name = name;
     while let Some(rest) = name.strip_prefix("../") {
         name = rest;
-        folder = match folder.rsplit_once('/') {
-            Some((above, _)) => above,
+        folder = match above(folder) {
+            Some(at) => &folder[..at],
             None if folder.is_empty() => return None,
             None => "",
         };
     }
-    Some(if folder.is_empty() && !path.starts_with('/') {
+    Some(if folder.is_empty() && !path.starts_with(separators) {
         name.into()
     } else {
         format!("{folder}/{name}")
@@ -235,6 +242,14 @@ mod tests {
 
     #[test]
     fn paths_of_siblings() {
+        let windows = |path, name| beside_with(path, name, &['/', '\\']);
+        for (path, name, expected) in [
+            (r"C:\a/b\Install", "Segment.2", r"C:\a/b/Segment.2"),
+            (r"C:\a/b\Install", "../c/Segment.2", r"C:\a/c/Segment.2"),
+            (r"b\Install", "../Segment.2", "Segment.2"),
+        ] {
+            assert_eq!(windows(path, name).as_deref(), Some(expected));
+        }
         let path = |path, name| beside(path, name);
         assert_eq!(path("/a/b/c", "d").unwrap(), "/a/b/d");
         assert_eq!(path("/a/b/c", "../x/d").unwrap(), "/a/x/d");
