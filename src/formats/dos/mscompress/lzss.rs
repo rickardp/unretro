@@ -89,12 +89,12 @@ pub(super) fn decode(
             }
             match *input {
                 [] => break,
-                [byte, ref rest @ ..] if control >> bit & 1 != 0 => {
+                [byte, ref rest @ ..] if (control >> bit) & 1 != 0 => {
                     out.literal(byte)?;
                     input = rest;
                 }
                 [low, high, ref rest @ ..] => {
-                    let position = usize::from(low) | usize::from(high & 0xF0) << 4;
+                    let position = usize::from(low) | (usize::from(high & 0xF0) << 4);
                     let here = (start + out.data.len()) % WINDOW;
                     out.copy(
                         here + WINDOW - position,

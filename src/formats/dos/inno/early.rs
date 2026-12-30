@@ -278,14 +278,14 @@ impl<'a> Stream<'a> {
 
 // The records of the wanted sizes in the chain from `start` on, as many as the
 // header at its beginning says; a size of 0 means that there are none.
-fn streams<'a>(
-    data: &'a [u8],
+fn streams(
+    data: &[u8],
     start: usize,
     counts: usize,
     count_size: usize,
     license: usize,
     sizes: [usize; 2],
-) -> Decoded<[Vec<Cow<'a, [u8]>>; 2]> {
+) -> Decoded<[Vec<Cow<'_, [u8]>>; 2]> {
     let first = Stream::at(data, start)
         .filter(|stream| stream.size <= MAX_HEADER)
         .ok_or(DAMAGED)?;

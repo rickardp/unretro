@@ -47,7 +47,11 @@ fn manifest() -> Vec<Row> {
         .collect()
 }
 
-// Paths and data below `loader`'s source, and the diagnostics.
+fn slashes(path: &str) -> String {
+    path.replace('\\', "/")
+}
+
+// Paths (with "/" also on Windows) and data below `loader`'s source, and the diagnostics.
 fn entries(loader: Loader) -> (Vec<(String, usize, u64)>, Vec<String>) {
     let mut found = Vec::new();
     let report = loader
@@ -56,7 +60,7 @@ fn entries(loader: Loader) -> (Vec<(String, usize, u64)>, Vec<String>) {
                 .metadata
                 .and_then(|metadata| metadata.compression_method.clone());
             assert!(method.is_some() || !entry.path.ends_with('_'));
-            found.push((entry.path.to_string(), entry.data.len(), fnv1a(entry.data)));
+            found.push((slashes(entry.path), entry.data.len(), fnv1a(entry.data)));
             Ok(VisitAction::Continue)
         })
         .unwrap();
@@ -82,7 +86,7 @@ fn fixtures_opened_one_by_one() {
         let (found, diagnostics) = entries(Loader::from_path(&path));
         match row.content {
             Some((name, size, hash)) => {
-                assert_eq!(found, [(format!("{path}/{name}"), size, hash)]);
+                assert_eq!(found, [(slashes(&format!("{path}/{name}")), size, hash)]);
                 assert!(diagnostics.is_empty(), "{diagnostics:?}");
             }
             None => {
@@ -100,7 +104,8 @@ fn a_directory_lists_split_files_once() {
         .into_iter()
         .filter_map(|row| {
             let (name, size, hash) = row.content?;
-            Some((format!("{DIR}/{}/{name}", row.fixture), size, hash))
+            let path = slashes(&format!("{DIR}/{}/{name}", row.fixture));
+            Some((path, size, hash))
         })
         .collect();
     for (path, size, hash) in found {

@@ -292,7 +292,7 @@ fn written_out(text: &str) -> Text {
 
 // A number in two bytes of 7 bits.
 fn pair(low: u8, high: u8) -> u16 {
-    u16::from(high & 0x7F) << 7 | u16::from(low & 0x7F)
+    (u16::from(high & 0x7F) << 7) | u16::from(low & 0x7F)
 }
 
 const MAX_CHARS: usize = 8192;

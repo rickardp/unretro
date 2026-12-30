@@ -38,7 +38,7 @@ fn zlib(data: &[u8]) -> Vec<u8> {
 }
 
 fn packed(stream: &[u8]) -> Vec<u8> {
-    let mut out = words(&[u32::try_from(stream.len()).unwrap() | 1 << 31]);
+    let mut out = words(&[u32::try_from(stream.len()).unwrap() | (1 << 31)]);
     out.extend(stream);
     out
 }
@@ -1077,12 +1077,12 @@ fn fixed_block(data: &[u8]) -> Vec<u8> {
         } else {
             (0x190 + byte - 144, 9)
         };
-        bits.extend((0..len).rev().map(|bit| (code >> bit & 1) as u8));
+        bits.extend((0..len).rev().map(|bit| ((code >> bit) & 1) as u8));
     }
     bits.extend([0; 7]);
     bits.extend([1, 0, 0]);
     bits.chunks(8)
-        .map(|bits| bits.iter().rev().fold(0, |byte, bit| byte << 1 | bit))
+        .map(|bits| bits.iter().rev().fold(0, |byte, bit| (byte << 1) | bit))
         .collect()
 }
 

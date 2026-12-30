@@ -401,7 +401,7 @@ pub(super) struct Header<'a> {
 }
 
 // The whole first block. `None` unless it ends where this layout says.
-pub(super) fn read_first<'a>(data: &'a [u8], layout: Layout) -> Option<Header<'a>> {
+pub(super) fn read_first(data: &[u8], layout: Layout) -> Option<Header<'_>> {
     let mut reader = Reader::new(data, layout);
     let mut header = reader.record(Reader::header)?;
     for len in header.texts {
@@ -695,7 +695,7 @@ impl<'a> Reader<'a> {
         } else {
             self.flags(total)?
         };
-        if BZIP_USED.is_in(&v) && flags >> bzip & 1 != 0 {
+        if BZIP_USED.is_in(&v) && (flags >> bzip) & 1 != 0 {
             method = Method::Bzip2;
         }
         Some(Header {
@@ -708,7 +708,7 @@ impl<'a> Reader<'a> {
             files: vec![],
             counts,
             texts,
-            encryption_used: ENCRYPTION_USED.is_in(&v) && flags >> encryption & 1 != 0,
+            encryption_used: ENCRYPTION_USED.is_in(&v) && (flags >> encryption) & 1 != 0,
             has_7zip,
         })
     }
@@ -1024,7 +1024,7 @@ impl<'a> Reader<'a> {
             ]
         };
         let set = self.flags(count_of(&present))?;
-        let flag = |index: usize| present[index] && set >> count_of(&present[..index]) & 1 != 0;
+        let flag = |index: usize| present[index] && (set >> count_of(&present[..index])) & 1 != 0;
         let [bzip, utc, filtered, encrypted, compressed] = [2, 3, 5, 7, 8].map(flag);
         if v.from(6, 3, 0) && v.before(6, 4, 3) {
             self.choice(4)?;

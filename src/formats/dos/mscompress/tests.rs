@@ -268,11 +268,14 @@ fn output_stays_within_the_budget() {
 fn bits(fields: &[(u32, u32)]) -> Vec<u8> {
     let mut all: Vec<bool> = Vec::new();
     for &(value, len) in fields {
-        all.extend((0..len).rev().map(|bit| value >> bit & 1 != 0));
+        all.extend((0..len).rev().map(|bit| (value >> bit) & 1 != 0));
     }
     all.resize(all.len().next_multiple_of(8), true);
     all.chunks(8)
-        .map(|byte| byte.iter().fold(0, |byte, &bit| byte << 1 | u8::from(bit)))
+        .map(|byte| {
+            byte.iter()
+                .fold(0, |byte, &bit| (byte << 1) | u8::from(bit))
+        })
         .collect()
 }
 

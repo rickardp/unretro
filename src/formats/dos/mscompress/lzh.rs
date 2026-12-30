@@ -34,7 +34,7 @@ impl<'a> Bits<'a> {
             let Some(&byte) = self.data.get(self.pos) else {
                 break;
             };
-            self.held = self.held << 8 | u32::from(byte);
+            self.held = (self.held << 8) | u32::from(byte);
             self.count += 8;
             self.pos += 1;
         }
@@ -196,7 +196,7 @@ pub(super) fn decode(data: &[u8], size: Option<usize>, budget: usize) -> Decoded
         } else {
             let high = usize::from(distances.symbol(&mut bits)?);
             let low = usize::from(bits.take(6)?);
-            out.copy(high << 6 | low, usize::from(length) + 2)?;
+            out.copy((high << 6) | low, usize::from(length) + 2)?;
             after_run = false;
         }
     }

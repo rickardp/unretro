@@ -448,7 +448,7 @@ fn later_parts_are_known_by_name() {
 fn resource(target: u32, is_directory: bool) -> Vec<u8> {
     let mut data = vec![0; 14];
     data.extend_from_slice(&[1, 0, 10, 0, 0, 0]);
-    data.extend_from_slice(&(target | u32::from(is_directory) << 31).to_le_bytes());
+    data.extend_from_slice(&(target | (u32::from(is_directory) << 31)).to_le_bytes());
     data
 }
 

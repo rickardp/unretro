@@ -15,7 +15,7 @@ const MAX_FOLDER: usize = 32 * 1024;
 const FILETIME_UNIX_OFFSET: i64 = 11_644_473_600;
 
 fn file_time(high: u32, low: u32) -> Option<Timestamp> {
-    let ticks = u64::from(high) << 32 | u64::from(low);
+    let ticks = (u64::from(high) << 32) | u64::from(low);
     if ticks == 0 || ticks == u64::MAX {
         return None;
     }

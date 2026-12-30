@@ -68,7 +68,7 @@ fn members(loader: Loader, root: &str) -> (Vec<Row>, VisitReport) {
             );
             let path = entry.path.strip_prefix(root).unwrap();
             found.push((
-                path.trim_start_matches('/').to_string(),
+                path.replace('\\', "/").trim_start_matches('/').to_string(),
                 entry.data.len(),
                 fnv1a(entry.data),
                 metadata.compression_method.clone().unwrap(),

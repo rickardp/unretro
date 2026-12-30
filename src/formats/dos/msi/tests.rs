@@ -263,7 +263,7 @@ impl Db {
         let names = self.store(&[("", TEXT)], &names);
         let columns = [("", TEXT), ("", SHORT), ("", TEXT), ("", SHORT)];
         let described = self.store(&columns, &described);
-        let mut pool = (self.page | u32::from(self.wide) << 31)
+        let mut pool = (self.page | (u32::from(self.wide) << 31))
             .to_le_bytes()
             .to_vec();
         for text in &self.texts {

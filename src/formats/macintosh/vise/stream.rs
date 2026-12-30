@@ -157,7 +157,7 @@ impl Codes {
                     code
                 };
                 let start = (first_bits.reverse_bits() >> (64 - len)) as usize;
-                let entry = (len as u16) << 9 | symbol;
+                let entry = ((len as u16) << 9) | symbol;
                 for slot in codes.fast[start..].iter_mut().step_by(1 << len) {
                     *slot = entry;
                 }
@@ -178,8 +178,8 @@ impl Codes {
         }
         let (mut code, mut first, mut index) = (0u64, 0u64, 0u64);
         for (len, &count) in self.counts.iter().enumerate().skip(1) {
-            let bit = bits.bits >> (len - 1) & 1;
-            code = code << 1 | (bit ^ u64::from(self.inverted));
+            let bit = (bits.bits >> (len - 1)) & 1;
+            code = (code << 1) | (bit ^ u64::from(self.inverted));
             let count = u64::from(count);
             // `code` never falls behind `first`.
             if code - first < count {
