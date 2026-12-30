@@ -1,0 +1,59 @@
+//! pbzx payloads of macOS installer packages, through the public API.
+#![cfg(all(feature = "common", feature = "macintosh"))]
+
+use unretro::{ContainerFormat, EntryType, Loader, VisitAction};
+
+const PAYLOAD: &[u8] = include_bytes!("../testdata/pbzx/payload.pbzx");
+
+fn listing(data: &[u8], name: &str) -> Vec<(String, Vec<u8>)> {
+    let mut files = Vec::new();
+    let report = Loader::from_bytes(data.to_vec(), name)
+        .visit_with_report(EntryType::Leaves, |e| {
+            files.push((e.path.to_owned(), e.data.to_vec()));
+            Ok(VisitAction::Continue)
+        })
+        .unwrap();
+    assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+    files
+}
+
+fn readme() -> Vec<u8> {
+    (0..400)
+        .flat_map(|i| format!("line {i}\n").into_bytes())
+        .collect()
+}
+
+#[test]
+fn a_payload_opens_down_to_its_files() {
+    assert_eq!(
+        unretro::detect_format("Payload", Some(PAYLOAD)),
+        Some(ContainerFormat::Pbzx)
+    );
+    assert!(!ContainerFormat::Pbzx.is_multi_file());
+    let files = listing(PAYLOAD, "Payload");
+    for (path, data) in [
+        ("Payload/Payload/./App", b"app data\n".to_vec()),
+        ("Payload/Payload/./docs/readme", readme()),
+    ] {
+        assert!(files.contains(&(path.to_owned(), data)), "{path}");
+    }
+}
+
+#[cfg(feature = "edit")]
+#[test]
+fn a_package_with_such_a_payload_is_read_and_the_payload_kept() {
+    let empty = include_bytes!("../testdata/xar/none.xar");
+    let mut tx = Loader::from_bytes(empty.to_vec(), "a.pkg").edit().unwrap();
+    tx.add("part.pkg/Payload", PAYLOAD).unwrap();
+    let package = tx.commit_bytes().unwrap();
+    let path = "a.pkg/part.pkg/Payload/Payload/./docs/readme";
+    assert!(listing(&package, "a.pkg").contains(&(path.to_owned(), readme())));
+
+    let mut tx = Loader::from_bytes(package, "a.pkg").edit().unwrap();
+    // There is no writer.
+    assert!(tx.container("part.pkg/Payload").is_err());
+    assert_eq!(tx.read("part.pkg/Payload").unwrap(), PAYLOAD);
+    tx.replace("App", b"new".as_slice()).unwrap();
+    let package = tx.commit_bytes().unwrap();
+    assert!(listing(&package, "a.pkg").contains(&(path.to_owned(), readme())));
+}

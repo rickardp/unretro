@@ -1,4 +1,4 @@
-use super::{HEADER_LEN, Header, decode_measured, output_size, parse_header};
+use super::{HEADER_LEN, Header, decode_measured, output_size, parse_header, part_name};
 use crate::edit::{
     ArchiveEditor, Payload, SingleMember, WrapperCodec,
     budget::{Budget, limit_error},
@@ -17,6 +17,9 @@ pub(crate) fn open_limited(
     name: &str,
     budget: &mut Budget,
 ) -> Result<impl ArchiveEditor + use<>> {
+    if part_name(name.rsplit(['/', '\\']).next().unwrap_or(name)).is_some() {
+        return Err(Error::unsupported("editing one part of a split .Z file"));
+    }
     let header = parse_header(bytes).ok_or_else(|| Error::invalid_format("invalid .Z header"))?;
     let size = output_size(bytes, crate::MAX_DECOMPRESSED_SIZE)?;
     let derived = crate::loader::decompressed_name(name);

@@ -194,7 +194,7 @@ Design intent:
   - `compress.rs` reads Unix `compress` (`.Z`) files: header check and LZW decoder in
     one file, with the output measured before it is allocated. Written only from the
     prose specification in `docs/compress/` (clean-room; see its README).
-- `macintosh/`: hfs, apm, stuffit, compactpro, binhex, macbinary, apple_double, resource_fork, xar
+- `macintosh/`: hfs, apm, stuffit, compactpro, binhex, macbinary, apple_double, resource_fork, xar, pbzx
   - `xar/toc.rs` parses the XML table of contents and records where each value stands in
     the text. The editor (`xar/edit.rs`) patches those places, so that everything it does
     not know is kept.

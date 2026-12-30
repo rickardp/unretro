@@ -250,6 +250,8 @@ wrong against the test data, fix the specification first.
 | Unix `compress` | `src/formats/common/compress.rs` | `docs/compress/` | `testdata/compress/`, `tests/compress_fixtures.rs` |
 | cpio | `src/formats/common/cpio.rs` | [cpio(5)](https://man.freebsd.org/cgi/man.cgi?query=cpio&sektion=5) | `testdata/cpio/`, `tests/cpio_edit.rs`, unit tests |
 | xar | `src/formats/macintosh/xar.rs`, `xar/` | [xar wiki](https://github.com/mackyle/xar/wiki/xarformat) | `testdata/xar/`, `tests/xar_edit.rs`, unit tests |
+| pbzx | `src/formats/macintosh/pbzx.rs` | none; derived from the output of `pkgbuild` and `aa`, see the comments in the source | `testdata/pbzx/`, `tests/pbzx_fixtures.rs`, unit tests |
+| Installer package layouts, NeXT tar | `src/formats/common/tar.rs`, `compress.rs` | none for NeXT's 225-byte names and split `.tar.Z`; derived from packages, see the comments in the source | `testdata/pkg/`, `tests/pkg_fixtures.rs`, unit tests |
 | CUE/BIN | `src/formats/dos/cue.rs` (track-file lookup in `src/loader.rs`) | `docs/cue/` | `testdata/cue/`, `tests/cue_fixtures.rs` |
 | Nero NRG | `src/formats/dos/nrg.rs` (probe order in `detect_format`, `src/loader.rs`) | `docs/nrg/` | `testdata/nrg/` (generated from the specification alone, independently of the reader), `tests/nrg_fixtures.rs` (those fixtures, and NRG images built around `testdata/iso/`), unit tests built from the specification's test vectors |
 | Toast images, hybrid discs, XA sector framings | `src/loader.rs` (`xa_framed_volume`, probe order), `src/formats/hybrid.rs`, `src/formats/cd_sector.rs` | `docs/toast/` | `testdata/toast/`, `tests/toast_fixtures.rs`, unit tests |

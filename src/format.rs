@@ -64,6 +64,9 @@ pub enum ContainerFormat {
     /// `xar` archive, such as a macOS installer package (`.pkg`).
     #[cfg(feature = "macintosh")]
     Xar,
+    /// `pbzx` payload of a macOS installer package.
+    #[cfg(feature = "macintosh")]
+    Pbzx,
     /// `BinHex 4.0` encoded file (`.hqx`).
     #[cfg(feature = "macintosh")]
     BinHex,
@@ -200,6 +203,8 @@ impl ContainerFormat {
             #[cfg(feature = "macintosh")]
             Self::Xar => "xar Archive",
             #[cfg(feature = "macintosh")]
+            Self::Pbzx => "pbzx Compressed",
+            #[cfg(feature = "macintosh")]
             Self::BinHex => "BinHex Encoded",
             #[cfg(feature = "macintosh")]
             Self::MacBinary => "MacBinary Encoded",
@@ -311,6 +316,8 @@ impl ContainerFormat {
             #[cfg(feature = "macintosh")]
             "xar" | "pkg" => Some(Self::Xar),
             #[cfg(feature = "macintosh")]
+            "pbzx" => Some(Self::Pbzx),
+            #[cfg(feature = "macintosh")]
             "hqx" => Some(Self::BinHex),
             #[cfg(feature = "macintosh")]
             "bin" => Some(Self::MacBinary),
@@ -369,6 +376,8 @@ impl ContainerFormat {
             Self::Tar | Self::Cpio => true,
             #[cfg(feature = "xz")]
             Self::Xz => false,
+            #[cfg(feature = "macintosh")]
+            Self::Pbzx => false,
             #[cfg(feature = "amiga")]
             Self::Lha | Self::Adf => true,
             #[cfg(feature = "dos")]

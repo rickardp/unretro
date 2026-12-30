@@ -12,6 +12,8 @@ use crate::VisitAction;
 use crate::compat::{Box, String, ToString, Vec, format};
 use crate::error::{Error, Result};
 use crate::format::ContainerFormat;
+#[cfg(feature = "macintosh")]
+use crate::formats::macintosh::pbzx::{PbzxContainer, is_pbzx_file};
 #[cfg(all(feature = "macintosh", feature = "std"))]
 use crate::formats::macintosh::resource_fork;
 #[cfg(feature = "macintosh")]
@@ -25,7 +27,7 @@ use crate::{Container, ContainerInfo, DEFAULT_MAX_DEPTH, Entry, EntryType};
 #[cfg(feature = "common")]
 use crate::formats::common::bzip2_container::{Bzip2Container, is_bzip2_file};
 #[cfg(feature = "common")]
-use crate::formats::common::compress::{CompressContainer, is_compress_file};
+use crate::formats::common::compress::{self, CompressContainer, is_compress_file};
 #[cfg(feature = "common")]
 use crate::formats::common::cpio::{CpioContainer, is_cpio_archive};
 #[cfg(feature = "std")]
@@ -1827,7 +1829,7 @@ fn last_path_component(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
 
-#[cfg(any(feature = "common", feature = "xz"))]
+#[cfg(any(feature = "common", feature = "xz", feature = "macintosh"))]
 // Matches `std::path::Path::file_stem` semantics without requiring `std::path`
 // (this code compiles under `no_std`). Specifically:
 //   * "foo.ext"    -> Some("foo")
@@ -1850,8 +1852,10 @@ fn path_file_stem(path: &str) -> Option<&str> {
 }
 
 // A compressed tar or cpio shorthand keeps the inner extension.
-#[cfg(any(feature = "common", feature = "xz"))]
+#[cfg(any(feature = "common", feature = "xz", feature = "macintosh"))]
 pub(crate) fn decompressed_name(path: &str) -> String {
+    #[cfg(feature = "common")]
+    let path = compress::part_name(path).map_or(path, |(whole, _)| whole);
     let stem = path_file_stem(path).unwrap_or("unknown");
     match path_extension(path) {
         Some(ext)
@@ -1945,6 +1949,13 @@ fn open_container_internal(
         Some(ContainerFormat::Cpio) => Ok(Box::new(CpioContainer::from_bytes(
             data,
             prefix.to_string(),
+            depth,
+        )?)),
+        #[cfg(feature = "macintosh")]
+        Some(ContainerFormat::Pbzx) => Ok(Box::new(PbzxContainer::from_bytes(
+            data,
+            prefix.to_string(),
+            decompressed_name(path),
             depth,
         )?)),
         #[cfg(feature = "macintosh")]
@@ -2446,6 +2457,18 @@ fn open_file_set(
             let consumed = full_names(opened.consumed_siblings());
             (Box::new(opened), consumed)
         }
+        #[cfg(feature = "common")]
+        Some(ContainerFormat::Compress) => {
+            let (opened, parts) = CompressContainer::from_parts(
+                data,
+                prefix,
+                decompressed_name(path),
+                depth,
+                last_path_component(path),
+                &|name| named(name, |_| true),
+            )?;
+            (Box::new(opened), full_names(&parts))
+        }
         _ => return Ok(None),
     };
     Ok(Some(Box::new(MultipartContainer { inner, consumed })))
@@ -2466,6 +2489,8 @@ fn file_set_position(path: &str, data: &[u8], container: &dyn Container) -> Opti
         installshield_z::volume_position,
         installshield_cabinet::volume_position,
         installshield_exe::volume_position,
+        #[cfg(feature = "common")]
+        compress::volume_position,
     ]
     .iter()
     .find_map(|position| position(name, data, &has_file))
@@ -2775,6 +2800,8 @@ pub fn detect_format(path: &str, data: Option<&[u8]>) -> Option<ContainerFormat>
             #[cfg(feature = "macintosh")]
             ContainerFormat::Xar => try_format!(is_xar_archive, ContainerFormat::Xar),
             #[cfg(feature = "macintosh")]
+            ContainerFormat::Pbzx => try_format!(is_pbzx_file, ContainerFormat::Pbzx),
+            #[cfg(feature = "macintosh")]
             ContainerFormat::BinHex => try_format!(is_binhex_file, ContainerFormat::BinHex),
             #[cfg(feature = "macintosh")]
             ContainerFormat::MacBinary => {
@@ -2885,6 +2912,10 @@ pub fn detect_format(path: &str, data: Option<&[u8]>) -> Option<ContainerFormat>
     #[cfg(feature = "macintosh")]
     if is_xar_archive(data) {
         return Some(ContainerFormat::Xar);
+    }
+    #[cfg(feature = "macintosh")]
+    if is_pbzx_file(data) {
+        return Some(ContainerFormat::Pbzx);
     }
 
     // Volumes identified by a checked label or superblock at a fixed offset
@@ -3542,7 +3573,7 @@ mod tests {
         }
     }
 
-    #[cfg(any(feature = "common", feature = "xz"))]
+    #[cfg(any(feature = "common", feature = "xz", feature = "macintosh"))]
     #[test]
     fn decompressed_name_expands_tar_shorthand() {
         assert_eq!(decompressed_name("dir/a.txt.gz"), "a.txt");
@@ -3554,6 +3585,8 @@ mod tests {
         for short in ["a.tbz2", "a.tbz", "a.tb2", "a.TBZ2", "a.TAZ"] {
             assert_eq!(decompressed_name(short), "a.tar");
         }
+        #[cfg(feature = "common")]
+        assert_eq!(decompressed_name("dir/a.tar.Z.1"), "a.tar");
         assert_eq!(decompressed_name("noext"), "noext");
     }
 

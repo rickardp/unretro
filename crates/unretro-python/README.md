@@ -202,8 +202,9 @@ Invalid combinations raise `ValueError`:
   self-extracting installers. See the InstallShield section of the usage guide.
 - `ContainerFormat.Cpio` covers cpio archives (old binary, `odc`, `newc` and `crc`), and
   `.cpgz` files through the gzip layer. `ContainerFormat.Xar` covers xar archives,
-  including installer packages (`.pkg`), with resource forks and Finder info. See the cpio
-  and xar sections of the usage guide.
+  including installer packages (`.pkg`), with resource forks and Finder info, and
+  `ContainerFormat.Pbzx` the pbzx payloads of newer packages. See the cpio and xar sections
+  of the usage guide.
 - `ContainerFormat.CompactPro` covers CompactPro (`.cpt`) archives, both fork encodings
   (run-length, and run-length with LZH). Each file's CRC-32 is verified; files that
   fail it and encrypted files are left out. Segmented archives (`Name.cpt.#1`, `Name.cpt.#2`, ...) are read through
@@ -224,7 +225,7 @@ Invalid combinations raise `ValueError`:
   section of the usage guide.
 - `ContainerFormat.Compress` covers Unix `compress` (`.Z`) files, decoded natively: one
   payload named after the file without its extension; `.tar.Z` and `.taz` payloads open
-  as TAR. The format has no checksum; see the Unix compress section of the usage guide.
+  as TAR, also when cut into `NAME.Z.1`, `NAME.Z.2`, ... The format has no checksum; see the Unix compress section of the usage guide.
 - `ContainerFormat.CueBin` covers CUE/BIN CD images: a `.cue` sheet lists its tracks as
   `trackNN.img` (data, cooked to 2048-byte sectors) and `trackNN.pcm` (audio, raw
   little-endian PCM without a header). Track files are looked up next to the sheet, so

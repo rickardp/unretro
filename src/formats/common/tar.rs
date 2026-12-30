@@ -27,6 +27,10 @@ const PREFIX_LEN: usize = 155;
 const STAR_PREFIX_LEN: usize = 131;
 const STAR_MARK: (usize, usize) = (508, 4);
 
+// The tar in NeXT Installer packages (`Name.pkg/Name.tar.Z`) is a V7 one with
+// room for 225 bytes in the name and link fields, which moves every other field.
+const NEXT_NAME_LEN: usize = 225;
+
 // Old GNU sparse header (GNU tar manual, "Old GNU Format"): four map slots
 // in the header, 21 in each continuation block.
 const SPARSE_SLOT_LEN: usize = 24;
@@ -71,22 +75,61 @@ pub fn could_be_legacy_tar(data: &[u8]) -> bool {
         return data.len() >= 2 * BLOCK && data.len() % BLOCK == 0 && data.iter().all(|&b| b == 0);
     }
 
+    let Some(layout) = Layout::of(header) else {
+        return false;
+    };
+
     // The name is NUL-terminated or fills the field. Old archives hold names
     // in any 8-bit encoding, so only control characters rule one out.
-    let name = until_nul(field(header, NAME));
+    let name = until_nul(layout.name(header));
     if name.is_empty() || name.iter().any(|&b| b < 0x20 || b == 0x7f) {
         return false;
     }
 
     let valid_type = matches!(
-        header.get(TYPEFLAG),
+        header.get(TYPEFLAG + layout.shift()),
         Some(b'0'..=b'7' | 0 | b'L' | b'K' | b'x' | b'g')
     );
     if !valid_type {
         return false;
     }
 
-    checksum_matches(header) && parse_number(field(header, SIZE)).is_some()
+    parse_number(layout.field(header, SIZE)).is_some()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Layout {
+    Standard,
+    Next,
+}
+
+impl Layout {
+    // The layout whose checksum fits the header.
+    pub(super) fn of(header: &[u8]) -> Option<Self> {
+        [Self::Standard, Self::Next]
+            .into_iter()
+            .find(|layout| layout.checksum_matches(header))
+    }
+
+    const fn shift(self) -> usize {
+        match self {
+            Self::Standard => 0,
+            Self::Next => NEXT_NAME_LEN - NAME.1,
+        }
+    }
+
+    fn name(self, header: &[u8]) -> &[u8] {
+        field(header, (NAME.0, NAME.1 + self.shift()))
+    }
+
+    // A field after the name.
+    fn field(self, header: &[u8], (at, len): (usize, usize)) -> &[u8] {
+        field(header, (at + self.shift(), len))
+    }
+
+    fn checksum_matches(self, header: &[u8]) -> bool {
+        checksum_matches(header, CHECKSUM.0 + self.shift())
+    }
 }
 
 fn is_extension_record(flag: u8) -> bool {
@@ -212,11 +255,11 @@ fn parse_decimal(raw: &[u8]) -> Option<u64> {
 
 // The checksum is the sum of all header bytes with the checksum field read
 // as spaces. tar(5): early writers summed signed bytes, so both are accepted.
-fn checksum_matches(block: &[u8]) -> bool {
-    let Some(stored) = parse_number(field(block, CHECKSUM)) else {
+fn checksum_matches(block: &[u8], start: usize) -> bool {
+    let len = CHECKSUM.1;
+    let Some(stored) = parse_number(field(block, (start, len))) else {
         return false;
     };
-    let (start, len) = CHECKSUM;
     let mut unsigned = 0u64;
     let mut signed = 0i64;
     for (index, &byte) in block.iter().enumerate() {
@@ -522,6 +565,8 @@ enum Flow {
 struct Reader<'a> {
     data: &'a [u8],
     pos: usize,
+    // Set by the first header.
+    layout: Option<Layout>,
     after_zero_block: bool,
     // Complete members of any kind read so far.
     members: usize,
@@ -549,6 +594,7 @@ impl<'a> Reader<'a> {
         Self {
             data,
             pos: 0,
+            layout: None,
             after_zero_block: false,
             members: 0,
             pax_seen: false,
@@ -614,14 +660,19 @@ impl<'a> Reader<'a> {
         }
         self.after_zero_block = false;
 
-        if !checksum_matches(block) {
+        let layout = self
+            .layout
+            .or_else(|| Layout::of(block))
+            .filter(|layout| layout.checksum_matches(block));
+        let Some(layout) = layout else {
             return Ok(Flow::Damaged(malformed(format_args!(
                 "header checksum mismatch at offset {}",
                 self.pos
             ))));
-        }
-        let typeflag = block.get(TYPEFLAG).copied().unwrap_or(0);
-        let header_size = parse_number(field(block, SIZE));
+        };
+        self.layout = Some(layout);
+        let typeflag = block.get(TYPEFLAG + layout.shift()).copied().unwrap_or(0);
+        let header_size = parse_number(layout.field(block, SIZE));
 
         if is_extension_record(typeflag) {
             let Some(size) = header_size.filter(|&size| size <= MAX_EXTENSION_SIZE) else {
@@ -664,6 +715,10 @@ impl<'a> Reader<'a> {
         let mut data_start = header_end;
         let mut gnu_map = None;
         if typeflag == b'S' {
+            if layout == Layout::Next {
+                // The long name leaves no room for a map.
+                return Ok(Flow::Damaged(malformed("sparse file in a NeXT archive")));
+            }
             gnu_map = Some(Vec::new());
             collect_sparse_slots(block, GNU_SPARSE_MAP, GNU_SPARSE_SLOTS, &mut gnu_map);
             let mut extended = block.get(GNU_SPARSE_EXTENDED).is_some_and(|&b| b != 0);
@@ -688,7 +743,10 @@ impl<'a> Reader<'a> {
         {
             Some(path) => path,
             None => {
-                header_name = header_path(block);
+                header_name = match layout {
+                    Layout::Standard => header_path(block),
+                    Layout::Next => until_nul(layout.name(block)).to_vec(),
+                };
                 &header_name
             }
         };
@@ -765,9 +823,10 @@ impl<'a> Reader<'a> {
             }
         };
 
-        let mode = parse_number(field(block, MODE)).and_then(|mode| u32::try_from(mode).ok());
+        let mode =
+            parse_number(layout.field(block, MODE)).and_then(|mode| u32::try_from(mode).ok());
         let modified = local.mtime.or(self.global.mtime).flatten().or_else(|| {
-            let seconds = parse_number(field(block, MTIME))?;
+            let seconds = parse_number(layout.field(block, MTIME))?;
             i64::try_from(seconds).ok().map(Timestamp::utc)
         });
         let metadata = (mode.is_some() || modified.is_some()).then(|| {
@@ -942,6 +1001,79 @@ mod tests {
         let archive = tar_archive("big.bin", &data, data.len() as u64);
         let container = TarContainer::from_bytes(&archive, "a.tar".into(), 0).unwrap();
         assert_eq!(container.entries[0].data, data);
+    }
+
+    // Header as NeXT's Installer wrote it: space-padded octal, 225-byte names.
+    pub(super) fn next_member(name: &str, typeflag: u8, link: &str, data: &[u8]) -> Vec<u8> {
+        let mut header = [0u8; 512];
+        header[..name.len()].copy_from_slice(name.as_bytes());
+        let numbers = format!(
+            "{:>6} \0{:>6} \0{:>6} \0{:>11o} {:>11o} ",
+            "644",
+            "0",
+            "1",
+            data.len(),
+            757_382_400,
+        );
+        header[225..273].copy_from_slice(numbers.as_bytes());
+        header[273..281].fill(b' ');
+        header[281] = typeflag;
+        header[282..282 + link.len()].copy_from_slice(link.as_bytes());
+        let sum: u32 = header.iter().map(|&b| u32::from(b)).sum();
+        header[273..281].copy_from_slice(format!("{sum:>6o}\0 ").as_bytes());
+        let mut out = header.to_vec();
+        out.extend_from_slice(data);
+        out.resize(out.len().next_multiple_of(512), 0);
+        out
+    }
+
+    #[test]
+    fn reads_next_installer_headers() {
+        let long = format!("./{}/file", "n".repeat(200));
+        let mut data = next_member("./", 0, "", b"");
+        data.extend(next_member(&long, 0, "", b"hello"));
+        data.extend(next_member("./link", b'2', "elsewhere", b""));
+        data.extend(next_member("./empty/", 0, "", b""));
+        data.extend(next_member("./last", 0, "", &[7; 600]));
+        data.extend([0; 1024]);
+        // The Installer filled its last record with leftovers.
+        data.extend([b'x'; 512]);
+
+        assert!(could_be_legacy_tar(&data));
+        assert!(!is_tar_archive(&data));
+        let tar = TarContainer::from_bytes(&data, "a.tar".into(), 0).unwrap();
+        let mut seen = Vec::new();
+        tar.visit(&mut |entry| {
+            seen.push((
+                entry.path.to_string(),
+                entry.data.to_vec(),
+                entry.metadata.and_then(|m| m.mode.clone()),
+            ));
+            Ok(true)
+        })
+        .unwrap();
+        let mode = Some("-rw-r--r--".to_string());
+        assert_eq!(
+            seen,
+            [
+                ("a.tar/./last".to_string(), vec![7; 600], mode.clone()),
+                (format!("a.tar/{long}"), b"hello".to_vec(), mode),
+            ]
+        );
+        assert_eq!(tar.empty_directories(), ["./empty"]);
+        assert_eq!(tar.skipped_entries(), None);
+    }
+
+    #[test]
+    fn next_archives_keep_one_header_layout() {
+        let mut data = next_member("./a", 0, "", b"a");
+        data.extend(tar_archive("b", b"b", 1));
+        let tar = TarContainer::from_bytes(&data, "a.tar".into(), 0).unwrap();
+        assert_eq!(tar.entries.len(), 1);
+        assert!(tar.skipped_entries().unwrap().contains("checksum"));
+
+        let data = next_member("./a", b'S', "", b"a");
+        assert!(TarContainer::from_bytes(&data, "a.tar".into(), 0).is_err());
     }
 
     #[test]
@@ -1535,7 +1667,7 @@ mod tests {
         header[148..156].fill(b' ');
         let signed: i32 = header.iter().map(|&b| i32::from(b as i8)).sum();
         header[148..155].copy_from_slice(format!("{signed:06o}\0").as_bytes());
-        assert!(checksum_matches(&header));
+        assert!(checksum_matches(&header, CHECKSUM.0));
         assert_eq!(open(&archive(&[header.to_vec()])).entries.len(), 1);
     }
 

@@ -305,6 +305,34 @@ fn walk(data: &[u8], sink: &mut dyn Sink) -> Result<()> {
     Ok(())
 }
 
+// NeXT Installer packages on floppies cut the stream over the disks, as
+// "NAME.tar.Z.1" and up; the parts have no headers of their own.
+#[cfg(feature = "dos")]
+const MAX_PARTS: usize = 999;
+
+/// `NAME.Z.<n>` as `NAME.Z` and the number of the part.
+#[must_use]
+pub fn part_name(name: &str) -> Option<(&str, usize)> {
+    let (base, digits) = name.rsplit_once('.')?;
+    let (stem, extension) = base.rsplit_once('.')?;
+    let valid = !stem.is_empty()
+        && extension.eq_ignore_ascii_case("Z")
+        && matches!(digits.len(), 1..=3)
+        && !digits.starts_with('0')
+        && digits.bytes().all(|byte| byte.is_ascii_digit());
+    Some((base, digits.parse().ok().filter(|_| valid)?))
+}
+
+/// Position of a later part of a cut file whose first part exists.
+#[cfg(feature = "dos")]
+#[must_use]
+pub fn volume_position(name: &str, data: &[u8], has_file: &dyn Fn(&str) -> bool) -> Option<usize> {
+    let (base, number) = part_name(name)?;
+    // Numbered files may also be complete ones.
+    let is_part = number > 1 && !is_compress_file(data) && has_file(&format!("{base}.1"));
+    is_part.then(|| number - 1)
+}
+
 /// Container for `compress`-compressed files.
 ///
 /// `compress` wraps a single file, so this yields at most one entry.
@@ -335,6 +363,48 @@ impl CompressContainer {
             inner_name,
             data: decompressed,
         })
+    }
+
+    /// Open the file whose first part is `data`, called `name`; also returns
+    /// the names of the other parts. `sibling` is asked for them by name, in
+    /// the same directory as `name`. Parts that do not continue `data` are
+    /// left alone.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`from_bytes`](Self::from_bytes) does.
+    #[cfg(feature = "dos")]
+    pub fn from_parts(
+        data: &[u8],
+        prefix: String,
+        inner_name: String,
+        depth: u32,
+        name: &str,
+        sibling: &dyn Fn(&str) -> Option<Vec<u8>>,
+    ) -> Result<(Self, Vec<String>)> {
+        let mut joined = Vec::new();
+        let mut names = Vec::new();
+        if let Some((base, 1)) = part_name(name) {
+            while names.len() < MAX_PARTS {
+                let name = format!("{base}.{}", names.len() + 2);
+                let Some(part) = sibling(&name).filter(|part| !is_compress_file(part)) else {
+                    break;
+                };
+                if joined.is_empty() {
+                    joined.extend_from_slice(data);
+                }
+                joined.extend_from_slice(&part);
+                names.push(name);
+            }
+        }
+        if !names.is_empty() {
+            if let Ok(whole) = Self::from_bytes(&joined, prefix.clone(), inner_name.clone(), depth)
+            {
+                return Ok((whole, names));
+            }
+        }
+        let alone = Self::from_bytes(data, prefix, inner_name, depth)?;
+        Ok((alone, Vec::new()))
     }
 }
 
@@ -369,6 +439,49 @@ mod tests {
     use super::*;
 
     const NO_LIMIT: u64 = u64::MAX;
+
+    #[test]
+    fn part_names() {
+        assert_eq!(part_name("a.tar.Z.1"), Some(("a.tar.Z", 1)));
+        assert_eq!(part_name("A.Z.12"), Some(("A.Z", 12)));
+        for name in [
+            "a.Z", "a.1", ".Z.1", "a.Z.0", "a.Z.01", "a.Z.", "a.gz.1", "a.Z.1000",
+        ] {
+            assert_eq!(part_name(name), None, "{name}");
+        }
+    }
+
+    #[cfg(feature = "dos")]
+    #[test]
+    fn joins_only_parts_that_continue_the_stream() {
+        let whole = asc_file(0x90, &[]);
+        let open = |second: &[u8]| {
+            CompressContainer::from_parts(
+                &whole[..100],
+                "p".into(),
+                "a".into(),
+                1,
+                "a.Z.1",
+                &|name| (name == "a.Z.2").then(|| second.to_vec()),
+            )
+            .unwrap()
+        };
+        let (joined, names) = open(&whole[100..]);
+        assert_eq!(joined.data, decode(&whole, NO_LIMIT).unwrap());
+        assert_eq!(names, ["a.Z.2"]);
+        // A complete file, and bytes that do not decode.
+        for other in [&whole[..], &[0xff; 40]] {
+            let (alone, names) = open(other);
+            assert_eq!(alone.data, decode(&whole[..100], NO_LIMIT).unwrap());
+            assert!(names.is_empty());
+        }
+
+        let first = |name: &str| name == "a.Z.1";
+        assert_eq!(volume_position("a.Z.3", &whole[100..], &first), Some(2));
+        assert_eq!(volume_position("a.Z.3", &whole, &first), None);
+        assert_eq!(volume_position("b.Z.3", &whole[100..], &first), None);
+        assert_eq!(volume_position("a.Z.1", &whole, &first), None);
+    }
 
     fn hex(text: &str) -> Vec<u8> {
         text.split_whitespace()

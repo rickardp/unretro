@@ -1283,7 +1283,34 @@ extensions (`.safariextz`) and `.xar` files.
 - Resource forks and Finder info appear like those of other Mac formats. Other extended
   attributes and symbolic links are not listed. A hard link has the data of its file.
 - The `Payload` of an installer package is a compressed cpio archive, which opens with the
-  `common` feature. Payloads in Apple's `pbzx` format are listed but not opened.
+  `common` feature. Payloads in Apple's pbzx format (`ContainerFormat::Pbzx`), as
+  `pkgbuild --compression latest` writes them, are chunks of `.xz` or stored data. They are
+  detected by content and yield one file, named like that of a gzip file. All chunks must
+  decode to their declared sizes, up to 4 GiB together. `pkgbuild` writes no checksums, so
+  damage inside a chunk may go unnoticed.
+
+### Installer Packages
+
+These package layouts open down to the installed files. They need the `common` feature, and
+flat packages also `macintosh`. Older packages are folders, usually inside a disk image, tar
+or ZIP archive; a folder on disk can be opened as well.
+
+| Used by | Payload | Read as |
+|---|---|---|
+| NeXTSTEP, OPENSTEP | `Name.pkg/Name.tar.Z` | compress, tar (V7, or NeXT's own headers with 225-byte names) |
+| NeXTSTEP on several floppies | `Name.pkg/Name.tar.Z.1`, `.2`, ... | the same, [joined](#unix-compress-files) when the parts are in one folder |
+| NeXT downloads | `Name.pkg.compressed`, `Name.compressed` | compress, tar with the package folder |
+| Rhapsody, Mac OS X Server 1.x, Mac OS X 10.0 | `Name.pkg/Name.pax.gz` | gzip, cpio |
+| Mac OS X 10.1 | `Name.pkg/Contents/Resources/Name.pax.gz` | gzip, cpio |
+| Mac OS X 10.2 to 10.4 | `Name.pkg/Contents/Archive.pax.gz` or `Archive.pax` | gzip or stored, cpio or tar |
+| Metapackages | packages in a `Name.mpkg` folder | as the packages in it |
+| Mac OS X 10.5 and later, flat | `Payload` and `Scripts` in a xar archive, or in packages inside it | gzip, bzip2 or pbzx, cpio |
+| macOS 12 and later, `pkgbuild --large-payload` | `LargeSegmentedPayload` in the same places | gzip, cpio |
+
+- Files are named by their path in the payload, not by where the package installs them. The
+  `.bom`, `.info`, `.sizes`, `PackageInfo` and `Distribution` files are listed as they are.
+- A payload may decode to at most 4 GiB, so a `LargeSegmentedPayload` that really holds a
+  file of 8 GiB or more is not read.
 
 ## Bzip2 Files
 
@@ -1313,6 +1340,9 @@ extensions (`.safariextz`) and `.xar` files.
 - Yields one entry named after the file without its last extension; `.taz` yields
   `<name>.tar`, which then opens as TAR like the payload of `.tar.Z`.
   `Metadata::compression_method` is `lzw`.
+- A file cut into `NAME.Z.1`, `NAME.Z.2` and so on, as in NeXT packages on floppies, is read
+  through its first part with the `dos` feature, if the parts are in one folder. The first
+  part alone yields what it holds. A split file cannot be edited.
 - Maximum code widths 9 to 16 are decoded, in block mode (with CLEAR codes) and in the
   older format without the block-mode bit. A file of only the three header bytes yields
   an empty entry; a zero-length file has no magic and is not recognised.
@@ -1564,9 +1594,9 @@ For GZIP, BZIP2 and Unix compress (`common`), or XZ and legacy LZMA (`xz`), use 
 
 The TAR editor rejects sparse archives and unsupported global pax attributes. It copies members with set-ID bits, extended attributes, a local pax size override, or unknown payload-dependent attributes without letting their data be replaced; attributes can still be set on regular ones. A file cannot be replaced while a pax hard link to it stores its own copy of the data. The ZIP editor rejects ZIP64, split, prefixed, and aligned archives. Method 95 replacements preserve concatenated XZ streams and their per-stream settings. Encrypted, special, and set-ID members and members with unrecognized extra fields retain their original records unless explicitly deleted.
 
-The cpio editor rejects archives of mixed variants and archives with data after their end, such as an initramfs of several parts. The xar editor rejects signed archives, whose signature would become invalid, and archives with unknown references to their data. A replacement for data in a `.lzma` stream or an unknown encoding is refused. In both formats a file with several hard links in the archive, or with set-ID bits, cannot be replaced, and attributes cannot be set on a file with several links. Any link can be deleted; the data stays as long as one is left. New files have mode 644 and, in cpio, owner 0 and time 0 unless `add_with` sets a time.
+The TAR editor rejects the archives in NeXT packages (225-byte names). The cpio editor rejects archives of mixed variants and archives with data after their end, such as an initramfs of several parts. The xar editor rejects signed archives, whose signature would become invalid, and archives with unknown references to their data. A replacement for data in a `.lzma` stream or an unknown encoding is refused. In both formats a file with several hard links in the archive, or with set-ID bits, cannot be replaced, and attributes cannot be set on a file with several links. Any link can be deleted; the data stays as long as one is left. New files have mode 644 and, in cpio, owner 0 and time 0 unless `add_with` sets a time.
 
-An edit inside the `Payload` of an installer package does not update its `Bom` or the sizes in `PackageInfo`.
+A pbzx payload cannot be edited, only replaced as a whole or kept. An edit inside a gzip or bzip2 `Payload` of an installer package does not update its `Bom` or the sizes in `PackageInfo`.
 
 Use a normalized relative path with `add`. Existing spellings such as `./notes` reserve the same name as `notes`. The editor reserves implicit directories and rejects file/directory conflicts, ambiguous targets, and overlapping edits. When an unflagged ZIP name has different UTF-8 and code page 437 spellings, both are reserved. Path-addressed edits require an unambiguous stored identity. Traversal includes empty PAK files.
 

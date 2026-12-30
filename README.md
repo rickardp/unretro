@@ -77,7 +77,7 @@ with `std` and the format features you need.
 |---|---|
 | `common` | ZIP, GZIP, BZIP2, TAR, cpio, Unix compress (`.Z`) |
 | `xz` | XZ, legacy LZMA (`.lzma`) |
-| `macintosh` | HFS (incl. MFS, HFS Plus, HFSX), Apple Partition Map, StuffIt, CompactPro, BinHex, MacBinary, AppleSingle, AppleDouble, Resource Fork, xar (`.xar`, installer `.pkg`) |
+| `macintosh` | HFS (incl. MFS, HFS Plus, HFSX), Apple Partition Map, StuffIt, CompactPro, BinHex, MacBinary, AppleSingle, AppleDouble, Resource Fork, xar (`.xar`, installer `.pkg` with gzip, bzip2 or pbzx payloads) |
 | `amiga` | LHA/LZH, ADF (OFS/FFS disk images) |
 | `game` | SCUMM (incl. `MONSTER.SOU` speech bundles), iMUSE bundles, WAD, PAK, Wolf3D |
 | `dos` | FAT, MBR, GPT, ISO 9660 (Joliet, Rock Ridge, High Sierra, El Torito boot images, multi-session, raw 2352-byte and XA 2056/2336-byte sectors), UDF, RAR, ARJ, FreeArc, Microsoft CAB, InstallShield (`.Z`, cabinets, self-extractors), CUE/BIN CD images, Nero NRG disc images |
@@ -127,6 +127,10 @@ opening as ISO 9660, unless its UDF volume is a writable one (packet-written dis
 images (listed under `..eltorito/`) and multi-session images (the last session is
 presented); see [docs/USAGE.md](docs/USAGE.md#udf-disc-images) and
 [docs/USAGE.md](docs/USAGE.md#iso-9660-cd-rom-images).
+
+Installer packages of NeXTSTEP, OPENSTEP, Rhapsody and all versions of Mac OS X (`.pkg`,
+`.mpkg`; folders and flat files) open down to the installed files; see
+[docs/USAGE.md](docs/USAGE.md#installer-packages).
 
 Unix `compress` files (`.Z`, `.tar.Z`, `.taz`; maximum code widths 9 to 16, with and
 without block mode) are decoded natively wherever `common` is enabled, including `no_std`

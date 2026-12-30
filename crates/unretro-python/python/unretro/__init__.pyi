@@ -50,6 +50,7 @@ class ContainerFormat:
     InstallShieldExe: ContainerFormat
     Cpio: ContainerFormat
     Xar: ContainerFormat
+    Pbzx: ContainerFormat
     Unknown: ContainerFormat
 
     @property

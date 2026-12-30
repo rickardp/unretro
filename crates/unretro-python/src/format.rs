@@ -97,6 +97,8 @@ pub enum PyContainerFormat {
     Cpio = 49,
     /// xar archive, such as a macOS installer package (.pkg).
     Xar = 50,
+    /// pbzx payload of a macOS installer package.
+    Pbzx = 51,
     /// Unknown format.
     Unknown = 99,
 }
@@ -151,6 +153,7 @@ impl PyContainerFormat {
             Self::InstallShieldExe => "InstallShield Installer",
             Self::Cpio => "cpio Archive",
             Self::Xar => "xar Archive",
+            Self::Pbzx => "pbzx Compressed",
             Self::Unknown => "Unknown",
         }
     }
@@ -199,6 +202,7 @@ impl PyContainerFormat {
             | Self::Compress
             | Self::Bzip2
             | Self::Xz
+            | Self::Pbzx
             | Self::BinHex
             | Self::MacBinary
             | Self::AppleSingle
@@ -259,6 +263,7 @@ impl From<ContainerFormat> for PyContainerFormat {
             ContainerFormat::InstallShieldExe => Self::InstallShieldExe,
             ContainerFormat::Cpio => Self::Cpio,
             ContainerFormat::Xar => Self::Xar,
+            ContainerFormat::Pbzx => Self::Pbzx,
             ContainerFormat::Unknown => Self::Unknown,
             // `ContainerFormat` is `#[non_exhaustive]`; future variants
             // surface as `Unknown` until the Python bindings are extended.

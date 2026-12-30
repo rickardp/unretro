@@ -7,8 +7,8 @@ use std::{
 };
 
 use super::{
-    BLOCK, CHECKSUM, MAX_EXTENSION_SIZE, MODE, MTIME, NAME, PREFIX, PREFIX_LEN, PaxRecords, SIZE,
-    TYPEFLAG, block_at, body_extent, checksum_matches, field, has_member_data, header_path,
+    BLOCK, CHECKSUM, Layout, MAX_EXTENSION_SIZE, MODE, MTIME, NAME, PREFIX, PREFIX_LEN, PaxRecords,
+    SIZE, TYPEFLAG, block_at, body_extent, field, has_member_data, header_path,
     is_extension_record, malformed, parse_decimal, parse_number, pax_time, until_nul,
 };
 use crate::edit::{ArchiveEditor, MemberData, MemberName};
@@ -214,8 +214,12 @@ impl TarEditor {
                     first_pax,
                 });
             }
-            if !checksum_matches(header) {
-                return Err(malformed("invalid header checksum"));
+            match Layout::of(header) {
+                Some(Layout::Standard) => {}
+                Some(Layout::Next) if at == 0 => {
+                    return Err(Error::unsupported("editing a NeXT Installer TAR"));
+                }
+                _ => return Err(malformed("invalid header checksum")),
             }
             let flag = header[TYPEFLAG];
             let header_size = parse_number(field(header, SIZE))
@@ -966,6 +970,14 @@ mod tests {
         assert!(entries.next().is_none());
         let reopened = TarEditor::open(&result).unwrap();
         assert!(reopened.members().any(|m| m.path == new_name));
+    }
+
+    #[test]
+    fn next_installer_archives_are_read_only() {
+        let mut bytes = super::super::tests::next_member("./a", 0, "", b"a");
+        bytes.extend([0; 1024]);
+        let error = TarEditor::open(&bytes).err().unwrap();
+        assert!(error.to_string().contains("NeXT"), "{error}");
     }
 
     #[test]

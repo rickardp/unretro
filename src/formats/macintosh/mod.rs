@@ -12,6 +12,7 @@
 //! - **`AppleSingle`** - Apple's combined data+resource-fork encoding
 //! - **`AppleDouble`** - Resource-fork sidecars (paired during visitation) and standalone files
 //! - **`xar`** - Apple's archive format for installer packages (`.pkg`)
+//! - **`pbzx`** - Compressed payloads of installer packages
 //! - **`Resource Fork`** - Native Mac resource-fork parser and container
 
 pub mod apm;
@@ -29,6 +30,7 @@ pub(crate) mod image_encode;
 // HFS Plus/HFSX reader written from TN1150; opened through `hfs`.
 mod hfsplus;
 pub mod macbinary;
+pub mod pbzx;
 pub mod resource_fork;
 // StuffIt reader written from the specification in docs/stuffit/.
 mod sit;

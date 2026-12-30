@@ -437,6 +437,8 @@ fn format_name(format: &ContainerFormat) -> &'static str {
         #[cfg(feature = "macintosh")]
         ContainerFormat::Xar => "XAR",
         #[cfg(feature = "macintosh")]
+        ContainerFormat::Pbzx => "PBZX",
+        #[cfg(feature = "macintosh")]
         ContainerFormat::MacBinary => "MacBinary",
         #[cfg(feature = "macintosh")]
         ContainerFormat::AppleSingle => "AppleSingle",

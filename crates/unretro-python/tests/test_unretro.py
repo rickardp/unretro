@@ -1643,6 +1643,20 @@ def test_edit_metadata_can_be_passed_back(fixture, simple_zip_bytes):
     assert {path: attributes_of(edited[path]) for path in before} == before
 
 
+def test_pbzx_payload_is_read():
+    path = UNRETRO_TESTDATA / "pbzx" / "payload.pbzx"
+    assert unretro.detect_format(str(path)) == unretro.ContainerFormat.Pbzx
+    assert not unretro.ContainerFormat.Pbzx.is_multi_file
+    files = {e.path: e.read() for e in unretro.Loader(data=path.read_bytes(), name="Payload")}
+    assert files["Payload/Payload/./App"] == b"app data\n"
+
+
+def test_split_next_package_is_joined():
+    path = UNRETRO_TESTDATA / "pkg" / "bundles.tar.gz"
+    files = {e.path: e.read() for e in unretro.Loader(data=path.read_bytes(), name="b.tar.gz")}
+    assert files["b.tar.gz/b.tar/Split.pkg/Split.tar.Z.1/Split.tar/./App"] == b"app data\n"
+
+
 @pytest.mark.parametrize("fixture, expected", [
     ("cpio/newc.cpio", unretro.ContainerFormat.Cpio),
     ("xar/gzip.xar", unretro.ContainerFormat.Xar),
