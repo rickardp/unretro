@@ -111,6 +111,11 @@ fn empty_zip() -> Vec<u8> {
     bytes
 }
 
+fn empty_cpio() -> Vec<u8> {
+    let header = format!("070701{:088}{:08X}{:08}", 0, 11, 0);
+    [header.as_bytes(), b"TRAILER!!!\0\0\0\0"].concat()
+}
+
 fn empty_pak() -> Vec<u8> {
     [b"PACK".as_slice(), &12u32.to_le_bytes(), &[0; 4]].concat()
 }
@@ -123,6 +128,7 @@ fn foreign() -> Vec<(&'static str, Vec<u8>, Option<Timestamp>)> {
     vec![
         ("a.zip", empty_zip(), utc),
         ("a.tar", vec![0; 1024], utc),
+        ("a.cpio", empty_cpio(), utc),
         ("a.lha", vec![0], local),
         (
             "a.arj",
@@ -306,7 +312,7 @@ fn formats_without_mac_fields_use_an_apple_double_file() {
 fn dos_attributes_are_stored_and_cleared() {
     let bits = |bits| FileAttributes::new().with_dos_attributes(bits);
     for (name, original, _) in foreign() {
-        if name == "a.tar" || name == "a.pak" {
+        if matches!(name, "a.tar" | "a.cpio" | "a.pak") {
             let mut tx = edit(&original, name);
             assert_eq!(
                 kind(tx.add_with("new", b"1".as_slice(), &bits(0))),
@@ -350,7 +356,7 @@ fn dos_attributes_are_stored_and_cleared() {
 fn unix_modes_are_stored_and_reported() {
     let mode = |mode| FileAttributes::new().with_mode(mode);
     for (name, original, _) in foreign() {
-        if !matches!(name, "a.zip" | "a.tar" | "a.rar" | "b.rar") {
+        if !matches!(name, "a.zip" | "a.tar" | "a.cpio" | "a.rar" | "b.rar") {
             continue;
         }
         let out = commit(&original, name, |tx| {
@@ -370,7 +376,7 @@ fn unix_modes_are_stored_and_reported() {
             kind(edit(&out, name).set_attributes("d/new", &dos)),
             EditErrorKind::UnsupportedMetadata
         );
-        if name != "a.tar" {
+        if !matches!(name, "a.tar" | "a.cpio") {
             let mut tx = edit(&out, name);
             tx.add_with("both", b"1".as_slice(), &dos).unwrap();
             assert_eq!(
@@ -1371,10 +1377,10 @@ fn fixtures() -> Vec<(String, Vec<u8>)> {
     for (name, bytes, modified) in foreign() {
         let mut attributes = vec![FileAttributes::new(), mac()];
         attributes[1].modified = modified;
-        if matches!(name, "a.zip" | "a.tar" | "a.rar" | "b.rar") {
+        if matches!(name, "a.zip" | "a.tar" | "a.cpio" | "a.rar" | "b.rar") {
             attributes.push(FileAttributes::new().with_mode(0o640));
         }
-        if !matches!(name, "a.tar" | "a.pak") {
+        if !matches!(name, "a.tar" | "a.cpio" | "a.pak") {
             attributes.push(FileAttributes::new().with_dos_attributes(0x21));
         }
         let bytes = commit(&bytes, name, |tx| {

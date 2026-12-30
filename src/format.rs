@@ -24,6 +24,9 @@ pub enum ContainerFormat {
     /// `TAR` archive format.
     #[cfg(feature = "common")]
     Tar,
+    /// `cpio` archive format.
+    #[cfg(feature = "common")]
+    Cpio,
     /// Unix `compress` (`.Z`, LZW) single file.
     #[cfg(feature = "common")]
     Compress,
@@ -58,6 +61,9 @@ pub enum ContainerFormat {
     /// `CompactPro` archive (`.cpt`).
     #[cfg(feature = "macintosh")]
     CompactPro,
+    /// `xar` archive, such as a macOS installer package (`.pkg`).
+    #[cfg(feature = "macintosh")]
+    Xar,
     /// `BinHex 4.0` encoded file (`.hqx`).
     #[cfg(feature = "macintosh")]
     BinHex,
@@ -172,6 +178,8 @@ impl ContainerFormat {
             #[cfg(feature = "common")]
             Self::Tar => "TAR Archive",
             #[cfg(feature = "common")]
+            Self::Cpio => "cpio Archive",
+            #[cfg(feature = "common")]
             Self::Compress => "Unix Compress",
             #[cfg(feature = "xz")]
             Self::Xz => "XZ Compressed",
@@ -189,6 +197,8 @@ impl ContainerFormat {
             Self::StuffIt => "StuffIt Archive",
             #[cfg(feature = "macintosh")]
             Self::CompactPro => "CompactPro Archive",
+            #[cfg(feature = "macintosh")]
+            Self::Xar => "xar Archive",
             #[cfg(feature = "macintosh")]
             Self::BinHex => "BinHex Encoded",
             #[cfg(feature = "macintosh")]
@@ -281,6 +291,8 @@ impl ContainerFormat {
             #[cfg(feature = "common")]
             "tar" => Some(Self::Tar),
             #[cfg(feature = "common")]
+            "cpio" => Some(Self::Cpio),
+            #[cfg(feature = "common")]
             "z" => Some(Self::Compress),
             #[cfg(feature = "xz")]
             "xz" | "lzma" | "tlz" => Some(Self::Xz),
@@ -296,6 +308,8 @@ impl ContainerFormat {
             "sit" => Some(Self::StuffIt),
             #[cfg(feature = "macintosh")]
             "cpt" => Some(Self::CompactPro),
+            #[cfg(feature = "macintosh")]
+            "xar" | "pkg" => Some(Self::Xar),
             #[cfg(feature = "macintosh")]
             "hqx" => Some(Self::BinHex),
             #[cfg(feature = "macintosh")]
@@ -352,7 +366,7 @@ impl ContainerFormat {
             #[cfg(feature = "common")]
             Self::Gzip | Self::Bzip2 | Self::Compress => false,
             #[cfg(feature = "common")]
-            Self::Tar => true,
+            Self::Tar | Self::Cpio => true,
             #[cfg(feature = "xz")]
             Self::Xz => false,
             #[cfg(feature = "amiga")]
@@ -360,7 +374,7 @@ impl ContainerFormat {
             #[cfg(feature = "dos")]
             Self::Rar => true,
             #[cfg(feature = "macintosh")]
-            Self::Hfs | Self::Apm | Self::StuffIt | Self::CompactPro => true,
+            Self::Hfs | Self::Apm | Self::StuffIt | Self::CompactPro | Self::Xar => true,
             #[cfg(feature = "macintosh")]
             Self::BinHex | Self::MacBinary | Self::AppleSingle | Self::AppleDouble => false,
             #[cfg(feature = "macintosh")]

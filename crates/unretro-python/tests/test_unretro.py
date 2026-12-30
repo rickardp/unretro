@@ -1643,6 +1643,26 @@ def test_edit_metadata_can_be_passed_back(fixture, simple_zip_bytes):
     assert {path: attributes_of(edited[path]) for path in before} == before
 
 
+@pytest.mark.parametrize("fixture, expected", [
+    ("cpio/newc.cpio", unretro.ContainerFormat.Cpio),
+    ("xar/gzip.xar", unretro.ContainerFormat.Xar),
+])
+def test_cpio_and_xar_are_read_and_edited(fixture, expected):
+    data = (UNRETRO_TESTDATA / fixture).read_bytes()
+    assert unretro.detect_format(str(UNRETRO_TESTDATA / fixture)) == expected
+    assert expected.is_multi_file
+
+    tx = unretro.Loader(data=data, name="a.bin").edit()
+    assert tx.read("docs/second") == b"linked data " * 20
+    tx.replace("App", b"new")
+    tx.add("docs/added", b"1", mode=0o600)
+    tx.add_directory("new")
+    tx.delete("hollow")
+    data = tx.commit_bytes()
+    assert unretro.Loader(data=data, name="a.bin").edit().read("App") == b"new"
+    assert metadata_by_path(data, "a.bin")["docs/added"].mode == "-rw-------"
+
+
 @pytest.mark.parametrize("ext, build", [("zip", _zip_tree), ("tar", _tar_tree)])
 class TestEditFolders:
     """Empty folders in edit transactions."""

@@ -100,7 +100,7 @@ fn compress(state: &mut [u32; 4], block: &[u8]) {
     }
 }
 
-pub(super) fn md5(data: &[u8]) -> [u8; 16] {
+pub(crate) fn md5(data: &[u8]) -> [u8; 16] {
     let mut state = [0x6745_2301, 0xefcd_ab89, 0x98ba_dcfe, 0x1032_5476];
     let mut blocks = data.chunks_exact(64);
     for block in &mut blocks {

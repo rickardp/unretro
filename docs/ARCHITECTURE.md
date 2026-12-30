@@ -127,7 +127,7 @@ Two layers are used:
 - Root metadata (`root_path`, `root_container_path`, `root_format`).
 - Visitation counters.
 - Diagnostic list with machine-readable `TraversalDiagnosticCode`.
-- Empty folders of ZIP, TAR, LHA/LZH, ARJ, RAR, StuffIt, CompactPro and FAT (`empty_directories`), at most 16 MiB of paths per traversal.
+- Empty folders of ZIP, TAR, cpio, xar, LHA/LZH, ARJ, RAR, StuffIt, CompactPro and FAT (`empty_directories`), at most 16 MiB of paths per traversal.
 
 Root vs recoverable behavior:
 
@@ -151,8 +151,8 @@ What the features add:
 
 - `edit` (implies `std`): the edit transaction (`src/edit/`), the format writers and the
   third-party encoders they use. Readers never depend on it.
-- `common` alone: ZIP, GZIP, BZIP2 and TAR, with native readers (`formats/common/zip.rs`,
-  `gzip.rs`, `bzip2_container.rs`, `tar.rs`) over native inflate and bzip2 decoders
+- `common` alone: ZIP, GZIP, BZIP2, TAR and cpio, with native readers (`formats/common/zip.rs`,
+  `gzip.rs`, `bzip2_container.rs`, `tar.rs`, `cpio.rs`) over native inflate and bzip2 decoders
   (`formats/common/inflate.rs`, `bzip2.rs`) that have no dependencies and build for
   `no_std` + `alloc`. Unix `compress` files (`formats/common/compress.rs`) likewise.
 - `common` or `macintosh`: the inflate decoder, the zlib wrapper
@@ -190,11 +190,14 @@ Design intent:
 
 `src/formats/` is grouped by domain:
 
-- `common/`: directory, zip, gzip, bzip2, tar, xz, compress
+- `common/`: directory, zip, gzip, bzip2, tar, cpio, xz, compress
   - `compress.rs` reads Unix `compress` (`.Z`) files: header check and LZW decoder in
     one file, with the output measured before it is allocated. Written only from the
     prose specification in `docs/compress/` (clean-room; see its README).
-- `macintosh/`: hfs, apm, stuffit, compactpro, binhex, macbinary, apple_double, resource_fork
+- `macintosh/`: hfs, apm, stuffit, compactpro, binhex, macbinary, apple_double, resource_fork, xar
+  - `xar/toc.rs` parses the XML table of contents and records where each value stands in
+    the text. The editor (`xar/edit.rs`) patches those places, so that everything it does
+    not know is kept.
   - `apm.rs` is the Apple Partition Map container: like `dos/mbr.rs` it yields each
     partition as an entry and leaves the content to the loader's detection. It is
     probed before HFS; `hfs.rs` keeps its own map lookup for images it decodes first
@@ -356,6 +359,6 @@ File attributes are a second pass. The backend first serializes the archive as u
 
 Single-file compression wrappers share the same member indexing and transaction machinery. Wrappers derive their payload names with the traversal naming rules. Concatenated BZIP2 and XZ streams share a logical file. Their writers divide the edited bytes among the original streams and retain each stream’s encoding settings. XZ and ZIP method 95 share a block writer that reads the original filter chains and rebuilds the block checks, index and footer.
 
-TAR retains unchanged records, ZIP copies unchanged local records, streams Deflate replacements with a data descriptor, and adjusts central-directory offsets, and PAK retains original name fields. The shared Linux publisher syncs the completed root before linking and renaming it. [Publication decision](adrs/002-linux-archive-replacement.md)
+TAR and cpio retain unchanged records, xar patches its table of contents and cuts replaced data out of its heap, ZIP copies unchanged local records, streams Deflate replacements with a data descriptor, and adjusts central-directory offsets, and PAK retains original name fields. The shared Linux publisher syncs the completed root before linking and renaming it. [Publication decision](adrs/002-linux-archive-replacement.md)
 
 Linux directory transactions snapshot members of one flat directory and use the same archive nodes for nested edits. They stage each output as a complete file and exchange the directory in one operation. After exchange, a sync failure consumes the transaction and leaves the previous generation available for recovery. [Directory publication decision](adrs/003-linux-directory-exchange.md)

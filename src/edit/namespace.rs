@@ -378,7 +378,7 @@ fn file_spelling(path: &str) -> bool {
     !matches!(path.rsplit('/').next(), None | Some("" | "."))
 }
 
-pub(super) fn canonical(path: &str) -> String {
+pub(crate) fn canonical(path: &str) -> String {
     let mut parts = Vec::new();
     for part in path.split('/') {
         match part {

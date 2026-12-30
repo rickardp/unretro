@@ -1,6 +1,7 @@
 use crate::compat::{String, Vec, format};
 use crate::error::{Error, Result};
 use crate::format::ContainerFormat;
+use crate::formats::common::unix_mode::format_unix_mode;
 use crate::limits::{checked_output_size, zeroed_buffer};
 use crate::sanitize_archive_path;
 use crate::{Container, ContainerInfo, Entry, Metadata, Timestamp};
@@ -123,18 +124,18 @@ pub struct TarContainer {
 
 // Members left out of the listing.
 #[derive(Default)]
-struct Skipped {
+pub(super) struct Skipped {
     count: usize,
     first: Option<String>,
 }
 
 impl Skipped {
-    fn note(&mut self, problem: &Error) {
+    pub(super) fn note(&mut self, problem: &Error) {
         self.count += 1;
         self.first.get_or_insert_with(|| format!("{problem}"));
     }
 
-    fn into_message(self) -> Option<String> {
+    pub(super) fn into_message(self) -> Option<String> {
         let first = self.first?;
         Some(if self.count > 1 {
             format!("{first} (and {} more problems)", self.count - 1)
@@ -851,56 +852,6 @@ impl TarContainer {
     fn entry_path(&self, entry_path: &str) -> String {
         format!("{}/{}", self.prefix, sanitize_archive_path(entry_path))
     }
-}
-
-fn format_unix_mode(mode: u32) -> String {
-    let mut s = String::with_capacity(10);
-
-    // File type
-    s.push(match (mode >> 12) & 0xF {
-        0o01 => 'p', // FIFO
-        0o02 => 'c', // Character device
-        0o04 => 'd', // Directory
-        0o06 => 'b', // Block device
-        0o12 => 'l', // Symbolic link
-        0o14 => 's', // Socket
-        _ => '-',
-    });
-
-    // Owner permissions
-    s.push(if mode & 0o400 != 0 { 'r' } else { '-' });
-    s.push(if mode & 0o200 != 0 { 'w' } else { '-' });
-    s.push(if mode & 0o4000 != 0 {
-        if mode & 0o100 != 0 { 's' } else { 'S' }
-    } else if mode & 0o100 != 0 {
-        'x'
-    } else {
-        '-'
-    });
-
-    // Group permissions
-    s.push(if mode & 0o040 != 0 { 'r' } else { '-' });
-    s.push(if mode & 0o020 != 0 { 'w' } else { '-' });
-    s.push(if mode & 0o2000 != 0 {
-        if mode & 0o010 != 0 { 's' } else { 'S' }
-    } else if mode & 0o010 != 0 {
-        'x'
-    } else {
-        '-'
-    });
-
-    // Other permissions
-    s.push(if mode & 0o004 != 0 { 'r' } else { '-' });
-    s.push(if mode & 0o002 != 0 { 'w' } else { '-' });
-    s.push(if mode & 0o1000 != 0 {
-        if mode & 0o001 != 0 { 't' } else { 'T' }
-    } else if mode & 0o001 != 0 {
-        'x'
-    } else {
-        '-'
-    });
-
-    s
 }
 
 impl Container for TarContainer {

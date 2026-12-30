@@ -646,7 +646,7 @@ fn sha256_block(hash: &mut [u32; 8], block: &[u8]) {
     }
 }
 
-fn sha256(data: &[u8]) -> [u8; 32] {
+pub(crate) fn sha256(data: &[u8]) -> [u8; 32] {
     let mut hash = SHA256_INITIAL;
     let mut blocks = data.chunks_exact(SHA256_BLOCK);
     for block in &mut blocks {

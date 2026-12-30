@@ -1354,8 +1354,8 @@ fn print_usage(program: &str) {
     eprintln!("    archive.zip/inner.sit/a  extracts just file 'a'");
     eprintln!();
     eprintln!(" Supported formats:");
-    eprintln!("  ZIP, TAR, gzip, bzip2, XZ/LZMA, compress (.Z), LHA, ARJ, RAR, FreeArc,");
-    eprintln!("  Microsoft CAB, InstallShield (.Z, .cab/.hdr, setup.exe),");
+    eprintln!("  ZIP, TAR, cpio, gzip, bzip2, XZ/LZMA, compress (.Z), LHA, ARJ, RAR,");
+    eprintln!("  FreeArc, xar (.pkg), Microsoft CAB, InstallShield (.Z, .cab/.hdr, setup.exe),");
     eprintln!("  StuffIt (.sit), Compact Pro, BinHex (.hqx), MacBinary, AppleSingle,");
     eprintln!("  AppleDouble, Mac resource forks; disk and disc images: HFS/HFS+/MFS,");
     eprintln!("  Apple Partition Map, Toast, DiskCopy, Lisa, Amiga ADF, FAT, MBR, GPT,");

@@ -14,6 +14,8 @@ use crate::error::{Error, Result};
 use crate::format::ContainerFormat;
 #[cfg(all(feature = "macintosh", feature = "std"))]
 use crate::formats::macintosh::resource_fork;
+#[cfg(feature = "macintosh")]
+use crate::formats::macintosh::xar::{XarContainer, is_xar_archive};
 #[cfg(feature = "dos")]
 use crate::limits::{NESTING_FLOOR, NESTING_RATIO};
 use crate::limits::{NestingBudget, NestingCharge};
@@ -24,6 +26,8 @@ use crate::{Container, ContainerInfo, DEFAULT_MAX_DEPTH, Entry, EntryType};
 use crate::formats::common::bzip2_container::{Bzip2Container, is_bzip2_file};
 #[cfg(feature = "common")]
 use crate::formats::common::compress::{CompressContainer, is_compress_file};
+#[cfg(feature = "common")]
+use crate::formats::common::cpio::{CpioContainer, is_cpio_archive};
 #[cfg(feature = "std")]
 use crate::formats::common::directory::DirectoryContainer;
 #[cfg(all(feature = "std", feature = "dos"))]
@@ -1845,7 +1849,7 @@ fn path_file_stem(path: &str) -> Option<&str> {
     }
 }
 
-// A compressed tar shorthand keeps the inner .tar extension.
+// A compressed tar or cpio shorthand keeps the inner extension.
 #[cfg(any(feature = "common", feature = "xz"))]
 pub(crate) fn decompressed_name(path: &str) -> String {
     let stem = path_file_stem(path).unwrap_or("unknown");
@@ -1857,6 +1861,8 @@ pub(crate) fn decompressed_name(path: &str) -> String {
         {
             format!("{stem}.tar")
         }
+        // As macOS Archive Utility writes them.
+        Some(ext) if ext.eq_ignore_ascii_case("cpgz") => format!("{stem}.cpio"),
         _ => stem.to_string(),
     }
 }
@@ -1931,6 +1937,18 @@ fn open_container_internal(
         )?)),
         #[cfg(feature = "common")]
         Some(ContainerFormat::Tar) => Ok(Box::new(TarContainer::from_bytes(
+            data,
+            prefix.to_string(),
+            depth,
+        )?)),
+        #[cfg(feature = "common")]
+        Some(ContainerFormat::Cpio) => Ok(Box::new(CpioContainer::from_bytes(
+            data,
+            prefix.to_string(),
+            depth,
+        )?)),
+        #[cfg(feature = "macintosh")]
+        Some(ContainerFormat::Xar) => Ok(Box::new(XarContainer::from_bytes(
             data,
             prefix.to_string(),
             depth,
@@ -2721,6 +2739,8 @@ pub fn detect_format(path: &str, data: Option<&[u8]>) -> Option<ContainerFormat>
                     return Some(ContainerFormat::Tar);
                 }
             }
+            #[cfg(feature = "common")]
+            ContainerFormat::Cpio => try_format!(is_cpio_archive, ContainerFormat::Cpio),
             #[cfg(feature = "xz")]
             ContainerFormat::Xz => {
                 // Legacy `.lzma` has no magic, so it needs its own extension.
@@ -2752,6 +2772,8 @@ pub fn detect_format(path: &str, data: Option<&[u8]>) -> Option<ContainerFormat>
             ContainerFormat::CompactPro => {
                 try_format!(is_compactpro_archive, ContainerFormat::CompactPro);
             }
+            #[cfg(feature = "macintosh")]
+            ContainerFormat::Xar => try_format!(is_xar_archive, ContainerFormat::Xar),
             #[cfg(feature = "macintosh")]
             ContainerFormat::BinHex => try_format!(is_binhex_file, ContainerFormat::BinHex),
             #[cfg(feature = "macintosh")]
@@ -2853,6 +2875,16 @@ pub fn detect_format(path: &str, data: Option<&[u8]>) -> Option<ContainerFormat>
         if is_lha_archive(data) {
             return Some(ContainerFormat::Lha);
         }
+    }
+
+    // After LHA, whose first two bytes can equal the binary cpio magic.
+    #[cfg(feature = "common")]
+    if is_cpio_archive(data) {
+        return Some(ContainerFormat::Cpio);
+    }
+    #[cfg(feature = "macintosh")]
+    if is_xar_archive(data) {
+        return Some(ContainerFormat::Xar);
     }
 
     // Volumes identified by a checked label or superblock at a fixed offset
@@ -3517,6 +3549,7 @@ mod tests {
         assert_eq!(decompressed_name("a.tgz"), "a.tar");
         assert_eq!(decompressed_name("a.zip.TGZ"), "a.zip.tar");
         assert_eq!(decompressed_name("a.txz"), "a.tar");
+        assert_eq!(decompressed_name("a.cpgz"), "a.cpio");
         assert_eq!(decompressed_name("dir/a.txt.bz2"), "a.txt");
         for short in ["a.tbz2", "a.tbz", "a.tb2", "a.TBZ2", "a.TAZ"] {
             assert_eq!(decompressed_name(short), "a.tar");

@@ -6,7 +6,13 @@
 
 use crate::compat::Vec;
 use crate::error::{Error, Result};
-#[cfg(any(feature = "common", feature = "xz", feature = "dos", test))]
+#[cfg(any(
+    feature = "common",
+    feature = "xz",
+    feature = "dos",
+    feature = "macintosh",
+    test
+))]
 use crate::limits::prealloc_hint;
 
 const PROB_INIT: u16 = 1 << 10;
@@ -31,7 +37,13 @@ const END_MARKER: u32 = u32::MAX;
 const SCRATCH_STEP: usize = 1 << 16;
 const WIDE_COPY: usize = 16;
 
-#[cfg(any(feature = "common", feature = "xz", feature = "dos", test))]
+#[cfg(any(
+    feature = "common",
+    feature = "xz",
+    feature = "dos",
+    feature = "macintosh",
+    test
+))]
 const MIN_DICT_SIZE: u32 = 1 << 12;
 const LZMA2_MAX_DICT_BITS: u8 = 40;
 const LZMA2_MAX_LC_LP: u8 = 4;
@@ -84,7 +96,13 @@ impl LzmaProps {
 
 // Parses the 5-byte properties block shared by `.lzma` files and ZIP method
 // 14: the properties byte and the little-endian dictionary size.
-#[cfg(any(feature = "common", feature = "xz", feature = "dos", test))]
+#[cfg(any(
+    feature = "common",
+    feature = "xz",
+    feature = "dos",
+    feature = "macintosh",
+    test
+))]
 pub(crate) fn lzma_parse_props(bytes: &[u8]) -> Result<(LzmaProps, u32)> {
     let Some(&[props, d0, d1, d2, d3]) = bytes.first_chunk::<5>() else {
         return Err(malformed("lzma: properties are truncated"));
@@ -109,7 +127,13 @@ pub(crate) fn lzma2_dict_size(props: u8) -> Result<u32> {
     }
 }
 
-#[cfg(any(feature = "common", feature = "xz", feature = "dos", test))]
+#[cfg(any(
+    feature = "common",
+    feature = "xz",
+    feature = "dos",
+    feature = "macintosh",
+    test
+))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum EndMarker {
     // The stream ends at the known size, with or without a marker.
@@ -126,7 +150,13 @@ enum Marker {
     Required,
 }
 
-#[cfg(any(feature = "common", feature = "xz", feature = "dos", test))]
+#[cfg(any(
+    feature = "common",
+    feature = "xz",
+    feature = "dos",
+    feature = "macintosh",
+    test
+))]
 pub(crate) struct Unlzma {
     pub data: Vec<u8>,
     #[cfg_attr(not(test), allow(dead_code))]
@@ -695,7 +725,13 @@ fn copy_match(buf: &mut [u8], end: usize, distance: usize, len: usize) {
 // to its end marker whatever `marker` says. `size_hint` is an untrusted
 // declared output size used when `known_size` is absent. `consumed` counts
 // the bytes the range coder read; anything after them is left alone.
-#[cfg(any(feature = "common", feature = "xz", feature = "dos", test))]
+#[cfg(any(
+    feature = "common",
+    feature = "xz",
+    feature = "dos",
+    feature = "macintosh",
+    test
+))]
 pub(crate) fn lzma_decode(
     input: &[u8],
     props: LzmaProps,
@@ -882,7 +918,7 @@ impl LzmaStream {
 // Decodes a legacy `.lzma` file: the 5-byte properties, a 64-bit
 // little-endian uncompressed size (all ones: unknown, ended by a marker) and
 // the stream. `consumed` includes the 13 header bytes.
-#[cfg(any(feature = "xz", test))]
+#[cfg(any(feature = "xz", feature = "macintosh", test))]
 pub(crate) fn lzma_alone_decode(input: &[u8], max_output: u64) -> Result<Unlzma> {
     let (props, dict_size) = lzma_parse_props(input)?;
     let Some((size, stream)) = input

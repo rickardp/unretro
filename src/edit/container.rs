@@ -436,6 +436,14 @@ impl ArchiveNode {
             Some(ContainerFormat::Tar) => Box::new(
                 crate::formats::common::tar::edit::TarEditor::open_limited(bytes, &mut budget)?,
             ),
+            #[cfg(feature = "common")]
+            Some(ContainerFormat::Cpio) => Box::new(
+                crate::formats::common::cpio::edit::CpioEditor::open_limited(bytes, &mut budget)?,
+            ),
+            #[cfg(feature = "macintosh")]
+            Some(ContainerFormat::Xar) => Box::new(
+                crate::formats::macintosh::xar::edit::XarEditor::open(bytes, &mut budget)?,
+            ),
             #[cfg(feature = "macintosh")]
             Some(ContainerFormat::BinHex) => Box::new(
                 crate::formats::macintosh::binhex::edit::open(bytes, &mut budget)?,

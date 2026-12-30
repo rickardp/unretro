@@ -93,6 +93,10 @@ pub enum PyContainerFormat {
     InstallShieldCab = 40,
     /// InstallShield self-extracting installer.
     InstallShieldExe = 41,
+    /// cpio archive format.
+    Cpio = 49,
+    /// xar archive, such as a macOS installer package (.pkg).
+    Xar = 50,
     /// Unknown format.
     Unknown = 99,
 }
@@ -145,6 +149,8 @@ impl PyContainerFormat {
             Self::InstallShieldZ => "InstallShield Archive",
             Self::InstallShieldCab => "InstallShield Cabinet",
             Self::InstallShieldExe => "InstallShield Installer",
+            Self::Cpio => "cpio Archive",
+            Self::Xar => "xar Archive",
             Self::Unknown => "Unknown",
         }
     }
@@ -186,7 +192,9 @@ impl PyContainerFormat {
             | Self::Cab
             | Self::InstallShieldZ
             | Self::InstallShieldCab
-            | Self::InstallShieldExe => true,
+            | Self::InstallShieldExe
+            | Self::Cpio
+            | Self::Xar => true,
             Self::Gzip
             | Self::Compress
             | Self::Bzip2
@@ -249,6 +257,8 @@ impl From<ContainerFormat> for PyContainerFormat {
             ContainerFormat::InstallShieldZ => Self::InstallShieldZ,
             ContainerFormat::InstallShieldCab => Self::InstallShieldCab,
             ContainerFormat::InstallShieldExe => Self::InstallShieldExe,
+            ContainerFormat::Cpio => Self::Cpio,
+            ContainerFormat::Xar => Self::Xar,
             ContainerFormat::Unknown => Self::Unknown,
             // `ContainerFormat` is `#[non_exhaustive]`; future variants
             // surface as `Unknown` until the Python bindings are extended.

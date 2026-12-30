@@ -419,6 +419,8 @@ fn format_name(format: &ContainerFormat) -> &'static str {
         #[cfg(feature = "common")]
         ContainerFormat::Tar => "TAR",
         #[cfg(feature = "common")]
+        ContainerFormat::Cpio => "CPIO",
+        #[cfg(feature = "common")]
         ContainerFormat::Compress => "COMPRESS",
         #[cfg(feature = "xz")]
         ContainerFormat::Xz => "XZ",
@@ -432,6 +434,8 @@ fn format_name(format: &ContainerFormat) -> &'static str {
         ContainerFormat::StuffIt => "StuffIt",
         #[cfg(feature = "macintosh")]
         ContainerFormat::CompactPro => "CompactPro",
+        #[cfg(feature = "macintosh")]
+        ContainerFormat::Xar => "XAR",
         #[cfg(feature = "macintosh")]
         ContainerFormat::MacBinary => "MacBinary",
         #[cfg(feature = "macintosh")]

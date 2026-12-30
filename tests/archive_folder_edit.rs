@@ -83,6 +83,22 @@ fn formats() -> Vec<(&'static str, Vec<u8>)> {
             "a.cpt",
             include_bytes!("../testdata/compactpro/test-image.cpt").to_vec(),
         ),
+        (
+            "new.cpio",
+            include_bytes!("../testdata/cpio/newc.cpio").to_vec(),
+        ),
+        (
+            "odc.cpio",
+            include_bytes!("../testdata/cpio/odc.cpio").to_vec(),
+        ),
+        (
+            "bin.cpio",
+            include_bytes!("../testdata/cpio/bin.cpio").to_vec(),
+        ),
+        (
+            "a.xar",
+            include_bytes!("../testdata/xar/gzip.xar").to_vec(),
+        ),
         ("a.img", volume),
     ]
     .map(|(name, bytes)| {
@@ -95,6 +111,10 @@ fn formats() -> Vec<(&'static str, Vec<u8>)> {
             .collect();
         for path in &files {
             tx.delete(path).unwrap();
+        }
+        // A symbolic link, which is not listed.
+        if name.ends_with(".cpio") || name.ends_with(".xar") {
+            tx.delete("docs/link").unwrap();
         }
         for path in files.iter().chain(&parents.clone()) {
             for (at, _) in path.match_indices('/') {
@@ -163,6 +183,8 @@ fn independent(bytes: &[u8], name: &str) {
         "a.arj" | "a.img" => &["7zz"],
         "four.rar" | "five.rar" => &["7zz", "unar", "unrar", "bsdtar"],
         "old.rar" => &["unrar"],
+        "a.xar" => &["xar", "bsdtar"],
+        name if name.ends_with(".cpio") => &["7zz", "bsdtar"],
         _ => &["unar"],
     };
     for (i, tool) in tools.iter().enumerate() {
@@ -172,6 +194,7 @@ fn independent(bytes: &[u8], name: &str) {
         let ran = match *tool {
             "7zz" => run(tool, &["x", "-y", &format!("-o{to}"), path]),
             "unar" => run(tool, &["-D", "-nr", "-o", to, path]),
+            "xar" => run(tool, &["-xf", path, "-C", to]),
             "lha" => run(tool, &[&format!("xfw={to}"), path]),
             "unrar" => run(tool, &["x", "-y", path, &format!("{to}/")]),
             _ => run(tool, &["-xf", path, "-C", to]),
@@ -321,7 +344,10 @@ fn folder_paths_keep_to_the_limits_of_the_format() {
     }
     // Reserved for the forks of a file.
     for (name, source) in formats() {
-        if [".sit", ".cpt"].iter().any(|end| name.ends_with(end)) {
+        if [".sit", ".cpt", ".xar"]
+            .iter()
+            .any(|end| name.ends_with(end))
+        {
             let mut tx = edit(&source, name);
             tx.add("file", b"").unwrap();
             for path in ["..namedfork", "x/..namedfork/rsrc", "file/..namedfork/rsrc"] {
@@ -349,7 +375,8 @@ fn random_edits_match_a_model() {
         let mut files = Files::new();
         let mut folders = BTreeSet::<String>::new();
         // These formats create a record for every parent.
-        let records = !matches!(name, "a.lha" | "a.arj") && !name.ends_with(".rar");
+        let records = !matches!(name, "a.lha" | "a.arj")
+            && ![".rar", ".cpio"].iter().any(|end| name.ends_with(end));
         let below = |path: &str, files: &Files, folders: &BTreeSet<String>| {
             let prefix = format!("{path}/");
             files.keys().chain(folders).any(|p| p.starts_with(&prefix))
@@ -670,7 +697,7 @@ fn files_in_staged_folders_need_no_extra_members() {
             (members.unwrap(), bytes.unwrap())
         };
         let (members, names) = least(&all);
-        if name.ends_with(".sit") || name.ends_with(".cpt") || name == "a.img" {
+        if name.ends_with(".sit") || name.ends_with(".cpt") || matches!(name, "a.img" | "a.xar") {
             // The same records, whoever asks for them. A staged name ends in `/`.
             assert_eq!(least(&[]), (members, names - 2), "{name}");
             assert_eq!(least(&all[1..]), (members, names - 1), "{name}");
@@ -690,7 +717,10 @@ fn appledouble_names_mean_nothing_beside_native_forks() {
         tx.add("._x", double.clone()).unwrap();
         let bytes = tx.commit_bytes().unwrap();
         let mut tx = edit(&bytes, name);
-        if [".sit", ".cpt"].iter().any(|end| name.ends_with(end)) {
+        if [".sit", ".cpt", ".xar"]
+            .iter()
+            .any(|end| name.ends_with(end))
+        {
             tx.add_directory("x").unwrap();
             let mut tx = edit(&tx.commit_bytes().unwrap(), name);
             tx.delete("x").unwrap();

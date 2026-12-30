@@ -241,13 +241,15 @@ UNRETRO_SAMPLES=/path/to/unretro-samples/data cargo test --all-features --lib lz
 ## Compress, CUE/BIN, NRG, NeXT/UFS, BFS and Lisa Readers
 
 These readers are clean-room implementations too, each written only from the prose
-specification in its `docs/` directory. Do not consult the source of other
+specification in its `docs/` directory or, for cpio and xar, the published one below. Do not consult the source of other
 implementations of these formats when changing them; if a specification is unclear or
 wrong against the test data, fix the specification first.
 
 | Reader | Source | Specification | Fixtures and tests |
 |---|---|---|---|
 | Unix `compress` | `src/formats/common/compress.rs` | `docs/compress/` | `testdata/compress/`, `tests/compress_fixtures.rs` |
+| cpio | `src/formats/common/cpio.rs` | [cpio(5)](https://man.freebsd.org/cgi/man.cgi?query=cpio&sektion=5) | `testdata/cpio/`, `tests/cpio_edit.rs`, unit tests |
+| xar | `src/formats/macintosh/xar.rs`, `xar/` | [xar wiki](https://github.com/mackyle/xar/wiki/xarformat) | `testdata/xar/`, `tests/xar_edit.rs`, unit tests |
 | CUE/BIN | `src/formats/dos/cue.rs` (track-file lookup in `src/loader.rs`) | `docs/cue/` | `testdata/cue/`, `tests/cue_fixtures.rs` |
 | Nero NRG | `src/formats/dos/nrg.rs` (probe order in `detect_format`, `src/loader.rs`) | `docs/nrg/` | `testdata/nrg/` (generated from the specification alone, independently of the reader), `tests/nrg_fixtures.rs` (those fixtures, and NRG images built around `testdata/iso/`), unit tests built from the specification's test vectors |
 | Toast images, hybrid discs, XA sector framings | `src/loader.rs` (`xa_framed_volume`, probe order), `src/formats/hybrid.rs`, `src/formats/cd_sector.rs` | `docs/toast/` | `testdata/toast/`, `tests/toast_fixtures.rs`, unit tests |
@@ -441,6 +443,7 @@ Each writer has format-specific tests for its admitted layouts. A writer rejects
 | Compression | The [method-preservation audit](docs/COMPRESSION-ROUNDTRIPS.md#reproduce) (recorded method and recovered bytes) |
 | Concatenated streams | Per-stream settings; independent extraction of the complete logical file |
 | UDIF | Compressed run types and the recovered volume |
+| cpio and xar | `cargo test --all-features --test cpio_edit --test xar_edit` on macOS, so that `cpio`, `ditto` and `xar` read the output; `7zz` as well |
 | Dates, modes, DOS attributes and Mac metadata | `cargo test --test 'attribute_*'` on macOS with `unar` installed, so that `lsar`, `ditto` and `/usr/bin/tar` read the output |
 | New or removed folders | `cargo test --all-features --test '*folder_edit'` with `unar` and `7zz` installed; a new folder shared by several added files |
 | Filesystem writers | Changed bytes with an independent tool; the allocation map |

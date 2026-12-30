@@ -1297,7 +1297,7 @@ fn parse_blkx_from_xml(xml: &str) -> Result<Vec<MishBlock>> {
     Ok(blocks)
 }
 
-fn decode_base64(input: &str) -> Result<Vec<u8>> {
+pub(super) fn decode_base64(input: &str) -> Result<Vec<u8>> {
     const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
     let mut output = Vec::new();

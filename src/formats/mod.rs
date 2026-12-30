@@ -43,7 +43,12 @@ pub(crate) mod hybrid;
 use crate::compat::{FastMap, String, Vec};
 
 // The components of a path in the public namespace that name something.
-#[cfg(any(feature = "common", feature = "amiga", feature = "dos"))]
+#[cfg(any(
+    feature = "common",
+    feature = "amiga",
+    feature = "dos",
+    feature = "macintosh"
+))]
 fn path_key(path: &str) -> crate::compat::Cow<'_, str> {
     use crate::compat::{Cow, Vec};
     let public = crate::sanitize_archive_path(path.trim_end_matches('/'));
@@ -63,7 +68,12 @@ fn path_key(path: &str) -> crate::compat::Cow<'_, str> {
 /// The folders in `directories` in which neither `members` nor `directories`
 /// has a path, as sanitized paths without a final slash. Both hold paths as
 /// stored in the archive.
-#[cfg(any(feature = "common", feature = "amiga", feature = "dos"))]
+#[cfg(any(
+    feature = "common",
+    feature = "amiga",
+    feature = "dos",
+    feature = "macintosh"
+))]
 pub(crate) fn empty_directories<'a>(
     directories: &'a [crate::compat::String],
     members: impl Iterator<Item = &'a str>,

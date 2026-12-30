@@ -284,8 +284,8 @@ impl PyEditContainer {
         py.detach(|| self.with_container(|view| view.add_with(path, data, &attributes)))
     }
 
-    /// Stage a new empty folder in a ZIP, TAR, LHA, ARJ, RAR, StuffIt, CompactPro or
-    /// FAT archive. Files can be added below it in the same transaction.
+    /// Stage a new empty folder in a ZIP, TAR, cpio, xar, LHA, ARJ, RAR, StuffIt,
+    /// CompactPro or FAT archive. Files can be added below it in the same transaction.
     ///
     /// Raises `EditError` with kind `already_exists` if there is a file or a folder
     /// of this name, also one that only its remaining members imply, and `unsupported_member`

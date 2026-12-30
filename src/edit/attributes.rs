@@ -243,7 +243,7 @@ pub(crate) mod encode {
             .ok_or_else(range)
     }
 
-    #[cfg(feature = "common")]
+    #[cfg(any(feature = "common", feature = "macintosh"))]
     pub(crate) fn utc(time: Timestamp) -> Result<i64> {
         zone(time, false)
     }
@@ -337,7 +337,7 @@ pub(crate) mod encode {
     }
 
     /// Validate a format that only stores a modification time.
-    #[cfg(any(feature = "common", feature = "dos"))]
+    #[cfg(any(feature = "common", feature = "dos", feature = "macintosh"))]
     pub(crate) fn check_modified<T>(
         attributes: &FileAttributes,
         encode: impl FnOnce(Timestamp) -> Result<T>,
@@ -356,7 +356,12 @@ pub(crate) mod encode {
     }
 
     /// Replace the permission bits, keeping the file type.
-    #[cfg(any(feature = "common", feature = "amiga", feature = "dos"))]
+    #[cfg(any(
+        feature = "common",
+        feature = "amiga",
+        feature = "dos",
+        feature = "macintosh"
+    ))]
     pub(crate) fn permissions(old: u32, mode: u32) -> u32 {
         (old & !0o777) | mode
     }

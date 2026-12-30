@@ -6,6 +6,7 @@
 //! - **BZIP2** - Single-file compression (`common` feature)
 //! - **compress** - Unix `.Z` single-file compression (`common` feature)
 //! - **TAR** - Tape archive format (`common` feature)
+//! - **cpio** - Unix copy-in/copy-out archive format (`common` feature)
 //! - **XZ** - Single-file compression (`xz` feature)
 
 #[cfg(any(feature = "common", feature = "macintosh"))]
@@ -14,6 +15,8 @@ pub(crate) mod bzip2;
 pub mod bzip2_container;
 #[cfg(feature = "common")]
 pub mod compress;
+#[cfg(feature = "common")]
+pub mod cpio;
 #[cfg(any(
     feature = "common",
     feature = "dos",
@@ -45,8 +48,14 @@ pub(crate) mod lzh_encode;
 pub(crate) mod lzma;
 #[cfg(all(feature = "edit", any(feature = "common", feature = "macintosh")))]
 pub(crate) mod lzw_encode;
+#[cfg(any(feature = "dos", feature = "macintosh"))]
+pub(crate) mod md5;
+#[cfg(feature = "macintosh")]
+pub(crate) mod sha;
 #[cfg(feature = "common")]
 pub mod tar;
+#[cfg(any(feature = "common", feature = "macintosh"))]
+pub(crate) mod unix_mode;
 #[cfg(feature = "xz")]
 pub mod xz;
 #[cfg(any(feature = "common", feature = "xz", feature = "macintosh"))]

@@ -5,7 +5,7 @@ use crate::formats::common::inflate::inflate;
 use crate::limits::{max_decompressed_size, prealloc_hint};
 
 use super::header::{Content, VolumeHeader};
-use super::md5::md5;
+use crate::formats::common::md5::md5;
 
 const FLAG_OBFUSCATED: u16 = 2;
 pub(super) const FLAG_COMPRESSED: u16 = 4;

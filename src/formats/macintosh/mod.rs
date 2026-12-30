@@ -11,6 +11,7 @@
 //! - **`MacBinary I/II/III`** - Binary encoding for Mac files (`.bin`)
 //! - **`AppleSingle`** - Apple's combined data+resource-fork encoding
 //! - **`AppleDouble`** - Resource-fork sidecars (paired during visitation) and standalone files
+//! - **`xar`** - Apple's archive format for installer packages (`.pkg`)
 //! - **`Resource Fork`** - Native Mac resource-fork parser and container
 
 pub mod apm;
@@ -32,5 +33,6 @@ pub mod resource_fork;
 // StuffIt reader written from the specification in docs/stuffit/.
 mod sit;
 pub mod stuffit;
+pub mod xar;
 
 pub use resource_fork::ResourceForkContainer;

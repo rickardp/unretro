@@ -48,6 +48,8 @@ class ContainerFormat:
     InstallShieldZ: ContainerFormat
     InstallShieldCab: ContainerFormat
     InstallShieldExe: ContainerFormat
+    Cpio: ContainerFormat
+    Xar: ContainerFormat
     Unknown: ContainerFormat
 
     @property
@@ -310,12 +312,12 @@ class EditContainer:
 
     def add_directory(self, path: str) -> None:
         """
-        Stage a new empty folder in a ZIP, TAR, LHA, ARJ, RAR, StuffIt,
-        CompactPro or FAT archive.
+        Stage a new empty folder in a ZIP, TAR, cpio, xar, LHA, ARJ, RAR,
+        StuffIt, CompactPro or FAT archive.
 
         The path has no final slash. Files can be added below the folder in the
         same transaction. Missing parents stay implied, except that
-        StuffIt, CompactPro and FAT store them.
+        StuffIt, CompactPro, xar and FAT store them.
 
         Raises:
             EditError: Kind 'already_exists' if there is a file or a folder of

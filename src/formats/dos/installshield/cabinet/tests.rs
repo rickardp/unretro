@@ -2,8 +2,8 @@ use core::cell::RefCell;
 
 use super::data::{deobfuscate, expand_chunks, expand_flushed};
 use super::header::{decode_narrow, major_version};
-use super::md5::md5;
 use super::*;
+use crate::formats::common::md5::md5;
 
 const V5_0: u32 = 0x0100_0004;
 const V5_1: u32 = 0x0100_5100;

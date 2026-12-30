@@ -75,9 +75,9 @@ with `std` and the format features you need.
 
 | Feature | Formats |
 |---|---|
-| `common` | ZIP, GZIP, BZIP2, TAR, Unix compress (`.Z`) |
+| `common` | ZIP, GZIP, BZIP2, TAR, cpio, Unix compress (`.Z`) |
 | `xz` | XZ, legacy LZMA (`.lzma`) |
-| `macintosh` | HFS (incl. MFS, HFS Plus, HFSX), Apple Partition Map, StuffIt, CompactPro, BinHex, MacBinary, AppleSingle, AppleDouble, Resource Fork |
+| `macintosh` | HFS (incl. MFS, HFS Plus, HFSX), Apple Partition Map, StuffIt, CompactPro, BinHex, MacBinary, AppleSingle, AppleDouble, Resource Fork, xar (`.xar`, installer `.pkg`) |
 | `amiga` | LHA/LZH, ADF (OFS/FFS disk images) |
 | `game` | SCUMM (incl. `MONSTER.SOU` speech bundles), iMUSE bundles, WAD, PAK, Wolf3D |
 | `dos` | FAT, MBR, GPT, ISO 9660 (Joliet, Rock Ridge, High Sierra, El Torito boot images, multi-session, raw 2352-byte and XA 2056/2336-byte sectors), UDF, RAR, ARJ, FreeArc, Microsoft CAB, InstallShield (`.Z`, cabinets, self-extractors), CUE/BIN CD images, Nero NRG disc images |
@@ -87,7 +87,7 @@ with `std` and the format features you need.
 | `full` / `all` | `common` + `xz` + `macintosh` + `amiga` + `game` + `dos` + `next` + `beos` + `lisa` |
 
 Feature flags are described in [Cargo.toml](Cargo.toml). ZIP (stored, deflate, bzip2, LZMA
-and XZ entries), GZIP, BZIP2 and TAR are decoded natively and are available wherever `common`
+and XZ entries), GZIP, BZIP2, TAR and cpio are decoded natively and are available wherever `common`
 is enabled, including `no_std` and `wasm32` builds. XZ files (`.xz`, `.tar.xz`, `.txz`) and
 legacy LZMA files (`.lzma`, `.tar.lzma`, `.tlz`) are decoded natively wherever `xz` is
 enabled, likewise including `no_std` and `wasm32`; `.xz` files that use a BCJ filter for
@@ -206,7 +206,7 @@ standalone AppleDouble file, or a bare resource-fork file. See
 - Traversal is visitor-based (`Loader::visit`, `Loader::visit_with_report`).
 - Nested containers are discovered and recursed into automatically up to `max_depth`, within a cumulative size budget per input ([docs/USAGE.md](docs/USAGE.md#max-recursion-depth)).
 - `visit_with_report` is best-effort: root-level failures are surfaced distinctly from recoverable nested diagnostics.
-- Folders in which nothing is stored are not entries. The formats ZIP, TAR, LHA/LZH, ARJ, RAR, StuffIt, CompactPro and FAT report them: the CLI extracts them and shows them in tree and JSON listings, Python shows them in `walk` and `listdir`, and Rust lists them in `VisitReport::empty_directories`.
+- Folders in which nothing is stored are not entries. The formats ZIP, TAR, cpio, xar, LHA/LZH, ARJ, RAR, StuffIt, CompactPro and FAT report them: the CLI extracts them and shows them in tree and JSON listings, Python shows them in `walk` and `listdir`, and Rust lists them in `VisitReport::empty_directories`.
 - Python `Loader` and `walk` emit a `UserWarning` on the calling thread at exhaustion when traversal skipped damaged or unsupported files. Warning filters can turn incomplete results into errors.
 - The CLI writes files beneath the selected extraction directory.
 - Documentation in `docs/` is the source of truth for architecture and operational behavior.

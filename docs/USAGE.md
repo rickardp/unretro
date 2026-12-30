@@ -163,6 +163,8 @@ date and time of day but not as an instant. With `local` false the value is Unix
 | Format | Source | `local` |
 |:--|:--|:--|
 | tar | header `mtime`, or the pax `mtime` record (fraction dropped) | no |
+| cpio | header time | no |
+| xar | `mtime` element (fraction dropped) | no |
 | ZIP | Unix time field (`0x5455`), else NTFS (`0x000A`), else old Info-ZIP (`0x5855`), each from the central or else the local header; else the MS-DOS date and time | no / yes |
 | gzip | `MTIME` of the first member; zero is "not set" | no |
 | LHA / LZH | Unix or Windows time of an extended header, else the MS-DOS field | no / yes |
@@ -193,7 +195,7 @@ value. A date the container stores as zero or with fields out of range is not se
 
 ### Unix Permissions and DOS Attributes
 
-`Metadata::mode` is an `ls`-style string. It is set for TAR, UFS and BFS, for ZIP, ARJ and
+`Metadata::mode` is an `ls`-style string. It is set for TAR, cpio, xar, UFS and BFS, for ZIP, ARJ and
 RAR files made on Unix, and for LHA files that record permissions. The CLI shows it,
 and applies it on extraction when asked to preserve permissions.
 
@@ -213,18 +215,18 @@ table above; a sidecar's dates are UTC. FAT stores it to the odd second, unlike 
 archive has none.
 
 `Metadata::finder_flags` is the 16-bit Finder flags word (`macintosh` feature), as stored:
-HFS, MFS, HFS Plus, StuffIt, CompactPro, BinHex, MacBinary, AppleSingle and AppleDouble.
+HFS, MFS, HFS Plus, StuffIt, CompactPro, xar, BinHex, MacBinary, AppleSingle and AppleDouble.
 Flags without any bit set are `None`. MacBinary I stores only the high byte.
 
 `VisitReport::empty_directories` lists the full paths of the folders in which nothing is
-stored, for ZIP, TAR, LHA/LZH, ARJ, RAR, StuffIt, CompactPro and FAT. Files that could not
+stored, for ZIP, TAR, cpio, xar, LHA/LZH, ARJ, RAR, StuffIt, CompactPro and FAT. Files that could not
 be read, links and devices count as contents. The folders are not visited as entries. With
 a path filter, only folders equal to or below it are listed. The list may be incomplete
 when a `ContainerEntriesSkipped` diagnostic says so: a damaged archive or an incomplete
 volume set may list none, and the paths of one traversal are limited to 16 MiB.
-In LHA, ARJ and RAR, as in ZIP and TAR, folders whose names differ only in case are told
+In LHA, ARJ and RAR, as in ZIP, TAR, cpio and xar, folders whose names differ only in case are told
 apart; an edit refuses to delete either of two such folders with `Ambiguous`, except in
-ZIP and TAR.
+ZIP, TAR, cpio and xar.
 
 Empty files on FAT volumes are entries with no data.
 
@@ -1250,6 +1252,39 @@ specification in [docs/lisa/](lisa/README.md).
   valid UTF-8 (macOS and Unix writers omit the flag), otherwise CP437. A backslash is a
   path separator only in entries made on FAT, HPFS or NTFS hosts.
 
+## cpio Archives
+
+Requires the `common` feature (`ContainerFormat::Cpio`). Decoded natively, also in `no_std`
+and `wasm32` builds.
+
+- Detected by content: the old binary format in either byte order, the portable octal
+  format (`odc`), the SVR4 format (`newc`, used by RPM and initramfs) and its variant with
+  checksums (`crc`). The PWB format of 1976 is not supported.
+- Regular files are listed. Symbolic links and devices are not. Every hard link has the
+  data of its file, though `newc` and `crc` archives store it once.
+- `crc` checksums are verified; a file that fails is left out with a
+  `ContainerEntriesSkipped` diagnostic. The other variants have no checksums.
+- Archives that follow one another, as in an initramfs, are read as one. Other data after
+  the end is reported, not read.
+- Compressed archives (`.cpio.gz`, `.cpio.xz`, ...) open through the compression formats.
+  A `.cpgz` file, as Finder and `ditto` write it, yields `<name>.cpio`.
+
+## xar Archives
+
+Requires the `macintosh` feature (`ContainerFormat::Xar`). Decoded natively, also in
+`no_std` and `wasm32` builds. The format is that of macOS installer packages (`.pkg`), Safari
+extensions (`.safariextz`) and `.xar` files.
+
+- Detected by content. Data can be stored or compressed with zlib, bzip2, or LZMA (`.xz` or
+  `.lzma` streams).
+- The table of contents must match its checksum if it has one. SHA-1, SHA-256, SHA-512 and MD5
+  checksums of each file are verified; a file that fails is left out with a
+  `ContainerEntriesSkipped` diagnostic. Signatures are not checked.
+- Resource forks and Finder info appear like those of other Mac formats. Other extended
+  attributes and symbolic links are not listed. A hard link has the data of its file.
+- The `Payload` of an installer package is a compressed cpio archive, which opens with the
+  `common` feature. Payloads in Apple's `pbzx` format are listed but not opened.
+
 ## Bzip2 Files
 
 `common` feature (`ContainerFormat::Bzip2`).
@@ -1499,13 +1534,15 @@ tx.commit()?;
 
 `read` returns the current member bytes, including additions, replacements and edits inside a child archive. A deleted member is immediately absent from reads. Each existing member accepts one mutation per transaction. Conflicting edits to a whole member and its descendants are rejected before publication. A staged addition reserves its name until commit.
 
-Regular-file deletion is supported in TAR, ZIP, LHA, ARJ, RAR, StuffIt, CompactPro, PAK, WAD, iMUSE, FAT and flat Linux directory transactions, subject to each writer’s format restrictions. A Macintosh resource map supports deletion by type and ID. Single-payload wrappers keep their required payload. Fixed-layout images and externally indexed game formats retain their existing slot and extent restrictions. See the [Python transaction example](../crates/unretro-python/README.md#editing-archives).
+Regular-file deletion is supported in TAR, cpio, xar, ZIP, LHA, ARJ, RAR, StuffIt, CompactPro, PAK, WAD, iMUSE, FAT and flat Linux directory transactions, subject to each writer’s format restrictions. A Macintosh resource map supports deletion by type and ID. Single-payload wrappers keep their required payload. Fixed-layout images and externally indexed game formats retain their existing slot and extent restrictions. See the [Python transaction example](../crates/unretro-python/README.md#editing-archives).
 
-`add` accepts a path in a folder that does not exist yet. StuffIt, CompactPro and FAT store the new folders. ZIP, TAR, LHA, ARJ, RAR and PAK keep only the path. WAD, iMUSE and flat Linux directories have no folders. New names are stored as given: composed and decomposed Unicode spellings are different names. `add_directory("logs")` stores an empty folder in ZIP, TAR, LHA, ARJ, RAR, StuffIt, CompactPro and FAT (with mode 755 in ZIP and TAR), and `delete("logs")` removes a stored folder once everything in it is deleted, which can be in the same transaction. A folder that still holds something, or (with the `macintosh` feature) that an AppleDouble file (`._logs`) describes, is refused with `Conflict`. A read-only or system folder of a FAT volume, or a folder record with contents of its own, cannot be deleted. A folder without a record of its own cannot be deleted either; it disappears with its last file, unless `add_directory` stores it after the file is deleted. Other formats refuse both calls for folders, and attributes cannot be set on folders.
+`add` accepts a path in a folder that does not exist yet. StuffIt, CompactPro, xar and FAT store the new folders. ZIP, TAR, cpio, LHA, ARJ, RAR and PAK keep only the path. WAD, iMUSE and flat Linux directories have no folders. New names are stored as given: composed and decomposed Unicode spellings are different names. `add_directory("logs")` stores an empty folder in ZIP, TAR, cpio, xar, LHA, ARJ, RAR, StuffIt, CompactPro and FAT (with mode 755 in ZIP, TAR, cpio and xar), and `delete("logs")` removes a stored folder once everything in it is deleted, which can be in the same transaction. A folder that still holds something, or (with the `macintosh` feature) that an AppleDouble file (`._logs`) describes, is refused with `Conflict`. A read-only or system folder of a FAT volume, or a folder record with contents of its own, cannot be deleted. A folder without a record of its own cannot be deleted either; it disappears with its last file, unless `add_directory` stores it after the file is deleted. Other formats refuse both calls for folders, and attributes cannot be set on folders.
 
 | Format | Editable members and lookup | Output |
 | --- | --- | --- |
 | TAR | Regular files and empty folders in V7, ustar, and supported GNU/pax archives. Case-sensitive names. | Copies untouched records verbatim. Replacement updates the size, checksum, and padding. Long new paths use pax when they exceed ustar limits. |
+| cpio | Regular files and empty folders in old binary, `odc`, `newc` and `crc` archives. Case-sensitive names. | Copies untouched records verbatim. New records use the variant of the archive. Pads to 512 bytes if the archive was padded. |
+| xar | Regular files, resource forks and empty folders in unsigned archives. Case-sensitive names. | Replacements keep zlib, bzip2, `.xz` or no compression, and the checksum type. New data is stored uncompressed. Unknown elements, other extended attributes and untouched data are kept. |
 | ZIP | Regular files and empty folders in single-disk classic ZIP. Case-sensitive names. | Replacements keep Stored, Deflate, BZIP2, LZMA or XZ. New files use Stored. Untouched records retain their compressed bytes and metadata. |
 | LHA/LZH and ARJ | Regular files and empty folders in supported LHA level 0–3 headers and single-volume ARJ archives. | Replacements keep the LHA header level and method (LH0, LH1, LH4–7, LZ4, LZ5 or LZS), or ARJ method 0–4. When a size change would exceed the reader’s whole-archive expansion limit, the writer may recompress a highly compressed sibling with its original method. New entries use storage mode. New folders are `-lhd-` or type 3 entries. |
 | WAD | Unique lump names, with additions appended. | Preserves directory order, duplicate names and markers. |
@@ -1526,6 +1563,10 @@ Regular-file deletion is supported in TAR, ZIP, LHA, ARJ, RAR, StuffIt, CompactP
 For GZIP, BZIP2 and Unix compress (`common`), or XZ and legacy LZMA (`xz`), use `replace` on the sole payload or enter it with `container`. For example, `tx.container("release.tar")?.add("notes.txt", b"updated")?` edits the TAR inside `release.tgz`. Concatenated BZIP2 and XZ streams expose one logical payload. Replacements keep the stream count, each BZIP2 stream’s block-size setting, and each XZ stream’s checksum and padding. XZ retains the original filter chains and dictionary declarations when rewriting blocks. GZIP with extra fields and concatenated GZIP members remain outside the writable subset.
 
 The TAR editor rejects sparse archives and unsupported global pax attributes. It copies members with set-ID bits, extended attributes, a local pax size override, or unknown payload-dependent attributes without letting their data be replaced; attributes can still be set on regular ones. A file cannot be replaced while a pax hard link to it stores its own copy of the data. The ZIP editor rejects ZIP64, split, prefixed, and aligned archives. Method 95 replacements preserve concatenated XZ streams and their per-stream settings. Encrypted, special, and set-ID members and members with unrecognized extra fields retain their original records unless explicitly deleted.
+
+The cpio editor rejects archives of mixed variants and archives with data after their end, such as an initramfs of several parts. The xar editor rejects signed archives, whose signature would become invalid, and archives with unknown references to their data. A replacement for data in a `.lzma` stream or an unknown encoding is refused. In both formats a file with several hard links in the archive, or with set-ID bits, cannot be replaced, and attributes cannot be set on a file with several links. Any link can be deleted; the data stays as long as one is left. New files have mode 644 and, in cpio, owner 0 and time 0 unless `add_with` sets a time.
+
+An edit inside the `Payload` of an installer package does not update its `Bom` or the sizes in `PackageInfo`.
 
 Use a normalized relative path with `add`. Existing spellings such as `./notes` reserve the same name as `notes`. The editor reserves implicit directories and rejects file/directory conflicts, ambiguous targets, and overlapping edits. When an unflagged ZIP name has different UTF-8 and code page 437 spellings, both are reserved. Path-addressed edits require an unambiguous stored identity. Traversal includes empty PAK files.
 
@@ -1558,6 +1599,8 @@ tx.add("App/..namedfork/rsrc", std::fs::read("App.rsrc")?)?;
 | HFS, MFS | local | local | no | no | native; existing forks only |
 | HFS Plus, HFSX | UTC | UTC | no | no | native; existing forks only |
 | TAR | UTC | no | yes | no | AppleDouble |
+| cpio | UTC, from 0 to the largest the field holds | no | yes | no | AppleDouble |
+| xar | UTC | no | yes | no | native |
 | ZIP | UTC if the entry has a UTC time field, else local; new entries take either | no | Unix and new entries | DOS and new entries | AppleDouble |
 | gzip | UTC | no | no | no | no |
 | LHA | UTC with a Unix or Windows time, else local; new entries take either | no | entries that record it, and new ones | entries that record them, and new ones | AppleDouble |
@@ -1572,7 +1615,7 @@ Other writable formats take no attributes. An attribute that cannot be stored fa
 
 - "Local" and "UTC" are the `local` flag of `Timestamp`. The other kind is rejected, because the format records no time zone; convert with `Timestamp::to_local` or `to_utc`. MS-DOS times round down to two seconds. Setting the time that is already stored keeps its fraction.
 - ZIP and LHA entries can record a UTC time beside an MS-DOS one. Both are updated, and the MS-DOS time keeps its offset from UTC when that is a plausible time zone.
-- Writes take the permission bits `0o777`. Changing the mode of a TAR or ZIP entry keeps set-ID and sticky bits it already has, where that entry can be edited. A TAR entry with an access control list keeps its mode, which the list would contradict.
+- Writes take the permission bits `0o777`. Changing the mode of a TAR, cpio, xar or ZIP entry keeps set-ID and sticky bits it already has, where that entry can be edited. A TAR entry with an access control list keeps its mode, which the list would contradict.
 - An AppleDouble file is `._name` beside its owner, or `__MACOSX/<dir>/._name` in ZIP. An existing one is updated. It never gets dates: macOS `ditto` and `tar` ignore the whole file when it has a dates record, losing the type and fork too. A creation date is therefore rejected in formats without a field for it.
 - The AppleDouble file that changes is the one [readers apply](#classic-mac-resource-forks), such as `._app` for `App`. An `add` that would hide it or leave its owner unclear fails with `Conflict`.
 - `container("App/..namedfork/rsrc")` opens the resources of a stored file for editing, wherever the fork is kept. An AppleDouble file cannot tell an empty fork from none, so `add` and `replace` refuse empty data there; use `delete`.

@@ -4,7 +4,6 @@
 
 mod data;
 mod header;
-mod md5;
 
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
