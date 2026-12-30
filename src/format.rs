@@ -67,6 +67,12 @@ pub enum ContainerFormat {
     /// `pbzx` payload of a macOS installer package.
     #[cfg(feature = "macintosh")]
     Pbzx,
+    /// `Installer VISE` archive.
+    #[cfg(feature = "macintosh")]
+    InstallerVise,
+    /// Apple Installer tome.
+    #[cfg(feature = "macintosh")]
+    AppleTome,
     /// `BinHex 4.0` encoded file (`.hqx`).
     #[cfg(feature = "macintosh")]
     BinHex,
@@ -137,6 +143,21 @@ pub enum ContainerFormat {
     /// `InstallShield` self-extracting installer.
     #[cfg(feature = "dos")]
     InstallShieldExe,
+    /// File packed by Microsoft `COMPRESS.EXE` (`SZDD`, `KWAJ`).
+    #[cfg(feature = "dos")]
+    MsCompress,
+    /// Nullsoft (`NSIS`) installer.
+    #[cfg(feature = "dos")]
+    Nsis,
+    /// `Inno Setup` installer.
+    #[cfg(feature = "dos")]
+    InnoSetup,
+    /// Wise installer.
+    #[cfg(feature = "dos")]
+    Wise,
+    /// Windows Installer package (`.msi`, `.msm`).
+    #[cfg(feature = "dos")]
+    Msi,
     /// Nero `NRG` disc image (one entry per track).
     #[cfg(feature = "dos")]
     Nrg,
@@ -205,6 +226,10 @@ impl ContainerFormat {
             #[cfg(feature = "macintosh")]
             Self::Pbzx => "pbzx Compressed",
             #[cfg(feature = "macintosh")]
+            Self::InstallerVise => "Installer VISE Archive",
+            #[cfg(feature = "macintosh")]
+            Self::AppleTome => "Apple Installer Tome",
+            #[cfg(feature = "macintosh")]
             Self::BinHex => "BinHex Encoded",
             #[cfg(feature = "macintosh")]
             Self::MacBinary => "MacBinary Encoded",
@@ -246,6 +271,16 @@ impl ContainerFormat {
             Self::InstallShieldCab => "InstallShield Cabinet",
             #[cfg(feature = "dos")]
             Self::InstallShieldExe => "InstallShield Installer",
+            #[cfg(feature = "dos")]
+            Self::MsCompress => "Microsoft Compress",
+            #[cfg(feature = "dos")]
+            Self::Nsis => "NSIS Installer",
+            #[cfg(feature = "dos")]
+            Self::InnoSetup => "Inno Setup Installer",
+            #[cfg(feature = "dos")]
+            Self::Wise => "Wise Installer",
+            #[cfg(feature = "dos")]
+            Self::Msi => "Windows Installer Package",
             #[cfg(feature = "dos")]
             Self::CueBin => "CUE/BIN Disc Image",
             #[cfg(feature = "dos")]
@@ -342,6 +377,8 @@ impl ContainerFormat {
             #[cfg(feature = "dos")]
             "cab" => Some(Self::Cab),
             #[cfg(feature = "dos")]
+            "msi" | "msm" => Some(Self::Msi),
+            #[cfg(feature = "dos")]
             "cue" => Some(Self::CueBin),
             #[cfg(feature = "dos")]
             "nrg" => Some(Self::Nrg),
@@ -382,8 +419,16 @@ impl ContainerFormat {
             Self::Lha | Self::Adf => true,
             #[cfg(feature = "dos")]
             Self::Rar => true,
+            #[cfg(feature = "dos")]
+            Self::MsCompress => false,
             #[cfg(feature = "macintosh")]
-            Self::Hfs | Self::Apm | Self::StuffIt | Self::CompactPro | Self::Xar => true,
+            Self::Hfs
+            | Self::Apm
+            | Self::StuffIt
+            | Self::CompactPro
+            | Self::Xar
+            | Self::InstallerVise
+            | Self::AppleTome => true,
             #[cfg(feature = "macintosh")]
             Self::BinHex | Self::MacBinary | Self::AppleSingle | Self::AppleDouble => false,
             #[cfg(feature = "macintosh")]
@@ -403,6 +448,10 @@ impl ContainerFormat {
             | Self::InstallShieldZ
             | Self::InstallShieldCab
             | Self::InstallShieldExe
+            | Self::Nsis
+            | Self::InnoSetup
+            | Self::Wise
+            | Self::Msi
             | Self::CueBin
             | Self::Nrg
             | Self::Udf => true,

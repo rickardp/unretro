@@ -1791,3 +1791,22 @@ def test_empty_folders_in_other_formats(tmp_path, name, source):
     tx.delete("hollow")
     path.write_bytes(tx.commit_bytes())
     assert "hollow" not in unretro.listdir(str(path))
+
+
+@pytest.mark.parametrize("fixture, expected", [
+    ("mscompress", unretro.ContainerFormat.MsCompress),
+    ("nsis", unretro.ContainerFormat.Nsis),
+    ("inno", unretro.ContainerFormat.InnoSetup),
+    ("wise", unretro.ContainerFormat.Wise),
+    ("msi", unretro.ContainerFormat.Msi),
+    ("vise", unretro.ContainerFormat.InstallerVise),
+    ("tome", unretro.ContainerFormat.AppleTome),
+])
+def test_installers_are_read(fixture, expected):
+    assert expected.is_multi_file == (fixture != "mscompress")
+    files = [p for p in sorted((UNRETRO_TESTDATA / fixture).rglob("*")) if p.is_file()]
+    archives = [str(p) for p in files if unretro.detect_format(str(p)) == expected]
+    assert archives
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        assert any(len(list(unretro.Loader(path=p))) > 0 for p in archives)

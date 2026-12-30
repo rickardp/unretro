@@ -93,6 +93,20 @@ pub enum PyContainerFormat {
     InstallShieldCab = 40,
     /// InstallShield self-extracting installer.
     InstallShieldExe = 41,
+    /// File packed by Microsoft COMPRESS.EXE (SZDD, KWAJ).
+    MsCompress = 42,
+    /// Nullsoft (NSIS) installer.
+    Nsis = 43,
+    /// Inno Setup installer.
+    InnoSetup = 44,
+    /// Wise installer.
+    Wise = 45,
+    /// Windows Installer package (.msi, .msm).
+    Msi = 46,
+    /// Installer VISE archive.
+    InstallerVise = 47,
+    /// Apple Installer tome.
+    AppleTome = 48,
     /// cpio archive format.
     Cpio = 49,
     /// xar archive, such as a macOS installer package (.pkg).
@@ -151,6 +165,13 @@ impl PyContainerFormat {
             Self::InstallShieldZ => "InstallShield Archive",
             Self::InstallShieldCab => "InstallShield Cabinet",
             Self::InstallShieldExe => "InstallShield Installer",
+            Self::MsCompress => "Microsoft Compress",
+            Self::Nsis => "NSIS Installer",
+            Self::InnoSetup => "Inno Setup Installer",
+            Self::Wise => "Wise Installer",
+            Self::Msi => "Windows Installer Package",
+            Self::InstallerVise => "Installer VISE Archive",
+            Self::AppleTome => "Apple Installer Tome",
             Self::Cpio => "cpio Archive",
             Self::Xar => "xar Archive",
             Self::Pbzx => "pbzx Compressed",
@@ -196,9 +217,16 @@ impl PyContainerFormat {
             | Self::InstallShieldZ
             | Self::InstallShieldCab
             | Self::InstallShieldExe
+            | Self::Nsis
+            | Self::InnoSetup
+            | Self::Wise
+            | Self::Msi
+            | Self::InstallerVise
+            | Self::AppleTome
             | Self::Cpio
             | Self::Xar => true,
             Self::Gzip
+            | Self::MsCompress
             | Self::Compress
             | Self::Bzip2
             | Self::Xz
@@ -261,6 +289,13 @@ impl From<ContainerFormat> for PyContainerFormat {
             ContainerFormat::InstallShieldZ => Self::InstallShieldZ,
             ContainerFormat::InstallShieldCab => Self::InstallShieldCab,
             ContainerFormat::InstallShieldExe => Self::InstallShieldExe,
+            ContainerFormat::MsCompress => Self::MsCompress,
+            ContainerFormat::Nsis => Self::Nsis,
+            ContainerFormat::InnoSetup => Self::InnoSetup,
+            ContainerFormat::Wise => Self::Wise,
+            ContainerFormat::Msi => Self::Msi,
+            ContainerFormat::InstallerVise => Self::InstallerVise,
+            ContainerFormat::AppleTome => Self::AppleTome,
             ContainerFormat::Cpio => Self::Cpio,
             ContainerFormat::Xar => Self::Xar,
             ContainerFormat::Pbzx => Self::Pbzx,

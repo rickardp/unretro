@@ -48,6 +48,13 @@ class ContainerFormat:
     InstallShieldZ: ContainerFormat
     InstallShieldCab: ContainerFormat
     InstallShieldExe: ContainerFormat
+    MsCompress: ContainerFormat
+    Nsis: ContainerFormat
+    InnoSetup: ContainerFormat
+    Wise: ContainerFormat
+    Msi: ContainerFormat
+    InstallerVise: ContainerFormat
+    AppleTome: ContainerFormat
     Cpio: ContainerFormat
     Xar: ContainerFormat
     Pbzx: ContainerFormat

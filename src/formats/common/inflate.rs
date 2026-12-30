@@ -573,20 +573,7 @@ impl BlockInflater {
             let header = reader.take(3)?;
             let sub_block = match header >> 1 {
                 0 => short_or_stored_block(&mut reader, out, limit),
-                1 => {
-                    if self.fixed.is_none() {
-                        self.fixed = Some(Tables::fixed()?);
-                    }
-                    match self.fixed.as_ref() {
-                        Some(tables) => compressed_block(&mut reader, tables, out, limit),
-                        None => Ok(()),
-                    }
-                }
-                2 => {
-                    self.dynamic.read_dynamic(&mut reader, &mut self.codelen)?;
-                    compressed_block(&mut reader, &self.dynamic, out, limit)
-                }
-                _ => return Err(malformed("inflate: reserved block type")),
+                kind => self.compressed(&mut reader, kind, out, limit)?,
             };
             // Whatever follows the last byte wanted is not looked at.
             if out.len() == limit {
@@ -599,6 +586,128 @@ impl BlockInflater {
         }
         Ok(())
     }
+
+    // A block of type 1 or 2. The outer result is about its header, the inner
+    // one about its data.
+    fn compressed(
+        &mut self,
+        reader: &mut BitReader<'_>,
+        kind: u32,
+        out: &mut Vec<u8>,
+        limit: usize,
+    ) -> Result<Result<()>> {
+        match kind {
+            1 => {
+                if self.fixed.is_none() {
+                    self.fixed = Some(Tables::fixed()?);
+                }
+                Ok(match self.fixed.as_ref() {
+                    Some(tables) => compressed_block(reader, tables, out, limit),
+                    None => Ok(()),
+                })
+            }
+            2 => {
+                self.dynamic.read_dynamic(reader, &mut self.codelen)?;
+                Ok(compressed_block(reader, &self.dynamic, out, limit))
+            }
+            _ => Err(malformed("inflate: reserved block type")),
+        }
+    }
+}
+
+// What follows the length of a stored block in the streams of NSIS.
+#[cfg(feature = "dos")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StoredLength {
+    // Its complement, as RFC 1951 says.
+    Checked,
+    // The data: some versions leave the complement out.
+    Short,
+    // Whichever the first stored block has.
+    Unknown,
+}
+
+// Decoder for the streams of NSIS, one block at a time. They may be flushed
+// instead of finished: the input then ends behind a stored block.
+#[cfg(feature = "dos")]
+pub(crate) struct NsisInflater<'a> {
+    reader: BitReader<'a>,
+    tables: BlockInflater,
+    stored: StoredLength,
+    after_stored: bool,
+    ended: bool,
+}
+
+#[cfg(feature = "dos")]
+impl<'a> NsisInflater<'a> {
+    pub(crate) const fn new(input: &'a [u8], stored: StoredLength) -> Self {
+        Self {
+            reader: BitReader::new(input),
+            tables: BlockInflater::new(),
+            stored,
+            after_stored: false,
+            ended: false,
+        }
+    }
+
+    // `Unknown` until there was a stored block.
+    pub(crate) const fn stored(&self) -> StoredLength {
+        self.stored
+    }
+
+    pub(crate) const fn consumed(&self) -> usize {
+        self.reader.consumed()
+    }
+
+    // Appends the next block to `out`, which has to keep the last 32 KiB and
+    // may grow to `limit`. False at the end of the stream.
+    pub(crate) fn next(&mut self, out: &mut Vec<u8>, limit: usize) -> Result<bool> {
+        let reader = &mut self.reader;
+        if self.ended || (self.after_stored && reader.pos == reader.input.len()) {
+            return Ok(false);
+        }
+        let header = reader.take(3)?;
+        self.after_stored = header >> 1 == 0;
+        if self.after_stored {
+            nsis_stored_block(reader, &mut self.stored, out, limit)?;
+        } else {
+            self.tables
+                .compressed(reader, header >> 1, out, limit)
+                .and_then(|block| block)?;
+        }
+        self.ended = header & 1 != 0;
+        Ok(true)
+    }
+}
+
+#[cfg(feature = "dos")]
+fn nsis_stored_block(
+    reader: &mut BitReader<'_>,
+    stored: &mut StoredLength,
+    out: &mut Vec<u8>,
+    limit: usize,
+) -> Result<()> {
+    reader.align_to_byte();
+    if *stored == StoredLength::Unknown {
+        let rest = reader.input.get(reader.pos..).unwrap_or_default();
+        let checked = rest
+            .first_chunk::<4>()
+            .is_some_and(|&[a, b, c, d]| u16::from_le_bytes([a, b]) == !u16::from_le_bytes([c, d]));
+        *stored = if checked {
+            StoredLength::Checked
+        } else {
+            StoredLength::Short
+        };
+    }
+    if *stored == StoredLength::Checked {
+        return stored_block(reader, out, limit);
+    }
+    let len = reader.take(16)?;
+    reader.align_to_byte();
+    let bytes = reader.take_bytes(len as usize)?;
+    reserve(out, bytes.len(), limit)?;
+    out.extend_from_slice(bytes);
+    Ok(())
 }
 
 // Early MSZIP writers left out the complement of a stored length when the
@@ -759,6 +868,54 @@ mod tests {
             out.resize(out.len() + 29800, 0);
         }
         out
+    }
+
+    #[cfg(feature = "dos")]
+    fn nsis(input: &[u8], stored: StoredLength) -> Result<(Vec<u8>, usize, StoredLength)> {
+        let mut stream = NsisInflater::new(input, stored);
+        let mut out = Vec::new();
+        while stream.next(&mut out, 1 << 20)? {}
+        Ok((out, stream.consumed(), stream.stored()))
+    }
+
+    #[cfg(feature = "dos")]
+    #[test]
+    fn nsis_stored_blocks_may_lack_the_complement() {
+        use StoredLength::{Checked, Short, Unknown};
+        let long = b"\x01\x05\x00\xFA\xFFhello";
+        let short = b"\x01\x05\x00hello";
+        for (input, form) in [(&long[..], Checked), (&short[..], Short)] {
+            let (data, consumed, found) = nsis(input, Unknown).unwrap();
+            assert_eq!((data.as_slice(), consumed), (&b"hello"[..], input.len()));
+            assert_eq!(found, form);
+        }
+        assert!(nsis(short, Checked).is_err());
+        assert!(nsis(long, Short).is_ok_and(|(data, ..)| data == b"\xFA\xFFhel"));
+        // An empty last block with nothing behind its length.
+        let empty = nsis(b"\x01\x00\x00", Unknown).unwrap();
+        assert_eq!((empty.0.len(), empty.1), (0, 3));
+        // The first block settles the form.
+        let mixed = b"\x00\x01\x00a\x01\x01\x00\xFE\xFFb";
+        assert_eq!(nsis(mixed, Unknown).unwrap().0, b"a\xFE");
+    }
+
+    #[cfg(feature = "dos")]
+    #[test]
+    fn nsis_streams_may_be_flushed() {
+        let flushed = b"\x00\x05\x00\xFA\xFFhello\x00\x00\x00\xFF\xFF";
+        let checked = StoredLength::Checked;
+        assert_eq!(nsis(flushed, checked).unwrap().0, b"hello");
+        assert!(nsis(&flushed[..12], checked).is_err());
+        assert!(nsis(b"", checked).is_err());
+        // Not behind a compressed block: "a" and its end-of-block code.
+        let mut w = BitWriter::new();
+        w.bits(0, 1).bits(1, 2).fixed(97).fixed(256);
+        assert!(nsis(&w.done(), checked).is_err());
+        assert!(
+            NsisInflater::new(flushed, checked)
+                .next(&mut Vec::new(), 4)
+                .is_err()
+        );
     }
 
     #[test]

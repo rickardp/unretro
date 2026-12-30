@@ -1,0 +1,26 @@
+package	path	size	fnv1a64
+package.msi	Program Files/Some Maker/App/Read Me café.txt	2160	b9610c7ffd38c291
+package.msi	Windows/System32/helper.dll	5000	3936362466b7ab75
+package.msi	Program Files/Some Maker/App/same.txt	170	175bc4c34bc37c78
+package.msi	Program Files/Some Maker/App/same.txt	180	84d50a3bd8e9d97a
+package.msi	Program Files/Some Maker/App/empty.dat	0	cbf29ce484222325
+package.msi	Program Files/Some Maker/App/Deep Folder/lower.txt	5	8c3f70fde9f0209b
+package.msi	Program Files/Some Maker/App/Deep Folder/upper.txt	17	5e9da401802fdc73
+package.msi	Program Files/Some Maker/App/Deep Folder/extra data.txt	5100	b7a87b8bd6e1bde3
+package.msi	Program Files/Common Files/common.txt	90	6985124b8076cba1
+package.msi	Program Files/Some Maker/App/loose file.txt	119	52ac5133fcfada4d
+package.msi	_Package/Binary/New	5120	a6ef0828af1f9f25
+package.msi	_Package/Icon/app.ico	64	ac2b0b2705c8c60c
+package.msi	_Package/OtherStream	27	6e472ae29a3442bc
+module.msm	Windows/System32/lib.dll	950	c65156b52c99dbc2
+module.msm	Windows/System32/Drivers/driver file.sys	720	4855b3992ae879fd
+spanned.msi	Set/alone part.txt	300	fbf91189f7da4f66
+spanned.msi	Set/first part.txt	1200	31ff69988cf66e17
+spanned.msi	Set/split part.txt	40000	996aa21f04e7a684
+spanned.msi	Set/third part.txt	900	fa55ec002f16b88c
+spanned.msi	Set/last part.txt	400	719bae673b8278c8
+renamed.msi	Set/alone 日本.txt	300	fbf91189f7da4f66
+renamed.msi	Set/first 日本.txt	1200	31ff69988cf66e17
+renamed.msi	Set/split 日本.txt	40000	996aa21f04e7a684
+renamed.msi	Set/third 日本.txt	900	fa55ec002f16b88c
+renamed.msi	Set/last 日本.txt	400	719bae673b8278c8

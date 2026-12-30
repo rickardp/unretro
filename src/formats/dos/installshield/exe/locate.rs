@@ -2,12 +2,13 @@
 
 use crate::compat::{String, Vec};
 
+use crate::formats::dos::exe::pe_overlay;
+
 use super::super::z::{decode_name, le16, le32, le32_size, slice};
 
 // Both kinds of table header.
 pub(super) const TABLE_HEADER: usize = 46;
 
-const MAX_SECTIONS: u16 = 96;
 const MAX_RESOURCES: usize = 4096;
 const MAX_PLAIN_NAME: usize = 259;
 const MAX_DEBUG_PATH: usize = 1024;
@@ -49,7 +50,7 @@ pub(super) fn locate(data: &[u8]) -> Option<Package<'_>> {
     if !header.starts_with(b"PE\0\0") {
         return None;
     }
-    let data = skip_debug_record(overlay(data, header)?);
+    let data = skip_debug_record(pe_overlay(data)?);
     let kind = if data.starts_with(b"InstallShield\0") {
         Kind::Table
     } else if data.starts_with(b"ISSetupStream\0") {
@@ -65,40 +66,6 @@ pub(super) fn locate(data: &[u8]) -> Option<Package<'_>> {
     };
     let headed = !matches!(kind, Kind::Table | Kind::Stream) || data.len() >= TABLE_HEADER;
     headed.then_some(Package { kind, data })
-}
-
-// What follows the last section, up to the signature block if there is one.
-fn overlay<'a>(data: &'a [u8], header: &[u8]) -> Option<&'a [u8]> {
-    let sections = le16(header, 6)?;
-    if sections > MAX_SECTIONS {
-        return None;
-    }
-    let optional = slice(header, 24, usize::from(le16(header, 20)?))?;
-    let table = header.get(24 + optional.len()..)?;
-    let start = table
-        .chunks_exact(40)
-        .take(usize::from(sections))
-        .filter_map(|section| {
-            let size = le32_size(section, 16).filter(|&size| size > 0)?;
-            le32_size(section, 20)?.checked_add(size)
-        })
-        .filter(|&end| end <= data.len())
-        .max()?;
-
-    let directories = match le16(optional, 0) {
-        Some(0x010B) => 96,
-        Some(0x020B) => 112,
-        _ => return None,
-    };
-    // Entry 4, whose address is a file offset.
-    let signature = le32(optional, directories - 4)
-        .filter(|&count| count > 4)
-        .and_then(|_| {
-            let size = le32(optional, directories + 36)?;
-            le32_size(optional, directories + 32).filter(|_| size > 0)
-        })
-        .filter(|at| (start..=data.len()).contains(at));
-    data.get(start..signature.unwrap_or(data.len()))
 }
 
 fn skip_debug_record(data: &[u8]) -> &[u8] {

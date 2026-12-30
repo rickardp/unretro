@@ -1,3 +1,6 @@
+// NSIS needs only the block decoder.
+#![cfg_attr(not(any(feature = "common", feature = "macintosh")), allow(dead_code))]
+
 use crate::compat::Vec;
 use crate::error::{Error, Result};
 use crate::limits::prealloc_hint;
@@ -461,7 +464,8 @@ impl Decoder {
             match magic {
                 BLOCK_MAGIC => {
                     let start = out.len();
-                    self.block(&mut reader, block_max, out, limit)?;
+                    let randomised = reader.take(1)? != 0;
+                    self.block(&mut reader, randomised, block_max, out, limit)?;
                     if block_crc(out.get(start..).unwrap_or(&[])) != crc {
                         return Err(malformed("bzip2: block CRC mismatch"));
                     }
@@ -481,11 +485,11 @@ impl Decoder {
     fn block(
         &mut self,
         reader: &mut BitReader<'_>,
+        randomised: bool,
         block_max: usize,
         out: &mut Vec<u8>,
         limit: usize,
     ) -> Result<()> {
-        let randomised = reader.take(1)? != 0;
         let origin = reader.take(24)? as usize;
 
         // Byte values present in the block, in ascending order.
@@ -726,6 +730,50 @@ impl Decoder {
             return Err(malformed("bzip2: run count missing at end of block"));
         }
         Ok(())
+    }
+}
+
+// Decoder for the streams of NSIS, one block at a time: no stream header, one
+// byte for each signature and no checksums.
+#[cfg(feature = "dos")]
+pub(crate) struct NsisBunzip<'a> {
+    reader: BitReader<'a>,
+    decoder: Decoder,
+    // Blocks have the bit that says they are randomised.
+    random_bit: bool,
+    ended: bool,
+}
+
+#[cfg(feature = "dos")]
+impl<'a> NsisBunzip<'a> {
+    pub(crate) fn new(input: &'a [u8], random_bit: bool) -> Self {
+        Self {
+            reader: BitReader::new(input),
+            decoder: Decoder::new(),
+            random_bit,
+            ended: false,
+        }
+    }
+
+    // Appends the next block to `out`, which may grow to `limit`. False at the
+    // end of the stream.
+    pub(crate) fn next(&mut self, out: &mut Vec<u8>, limit: usize) -> Result<bool> {
+        if self.ended {
+            return Ok(false);
+        }
+        match self.reader.take(8)? {
+            0x31 => {
+                let randomised = self.random_bit && self.reader.take(1)? != 0;
+                self.decoder
+                    .block(&mut self.reader, randomised, 9 * BLOCK_UNIT, out, limit)?;
+                Ok(true)
+            }
+            0x17 => {
+                self.ended = true;
+                Ok(false)
+            }
+            _ => Err(malformed("bzip2: invalid block signature")),
+        }
     }
 }
 
@@ -1336,6 +1384,27 @@ mod tests {
         let mut copy = input.to_vec();
         copy[index] = value;
         copy
+    }
+
+    #[cfg(feature = "dos")]
+    #[test]
+    fn nsis_streams_have_no_headers_or_checksums() {
+        // From `docs/nsis/README.md`, section 12.2.
+        let new = b"\x31\x00\x00\x77\x2C\x00\x80\x00\x00\x42\x10\x00\x40\x00\x61\x9A\x68\x14\xA0\xE0\x98\x26\x89\xC2\x78\xB8";
+        let old = b"\x31\x00\x00\x3B\x96\x00\x40\x00\x00\x21\x08\x00\x20\x00\x30\xCD\x34\x0A\x50\x70\x4C\x13\x44\xE1\x3C\x5C\x00";
+        let decode = |input: &[u8], random_bit, limit| {
+            let mut stream = NsisBunzip::new(input, random_bit);
+            let mut out = Vec::new();
+            while stream.next(&mut out, limit)? {}
+            Ok::<_, Error>(out)
+        };
+        let text = b"NSIS ".repeat(40);
+        assert_eq!(decode(new, false, 200).unwrap(), text);
+        assert_eq!(decode(old, true, 200).unwrap(), text);
+        assert!(decode(new, true, 200).is_err());
+        assert!(decode(old, false, 200).is_err());
+        assert!(decode(new, false, 199).is_err());
+        assert!(decode(&new[..20], false, 200).is_err());
     }
 
     #[test]

@@ -439,6 +439,10 @@ fn format_name(format: &ContainerFormat) -> &'static str {
         #[cfg(feature = "macintosh")]
         ContainerFormat::Pbzx => "PBZX",
         #[cfg(feature = "macintosh")]
+        ContainerFormat::InstallerVise => "Installer VISE",
+        #[cfg(feature = "macintosh")]
+        ContainerFormat::AppleTome => "Tome",
+        #[cfg(feature = "macintosh")]
         ContainerFormat::MacBinary => "MacBinary",
         #[cfg(feature = "macintosh")]
         ContainerFormat::AppleSingle => "AppleSingle",
@@ -484,6 +488,16 @@ fn format_name(format: &ContainerFormat) -> &'static str {
         ContainerFormat::InstallShieldCab => "InstallShield CAB",
         #[cfg(feature = "dos")]
         ContainerFormat::InstallShieldExe => "InstallShield EXE",
+        #[cfg(feature = "dos")]
+        ContainerFormat::MsCompress => "MS Compress",
+        #[cfg(feature = "dos")]
+        ContainerFormat::Nsis => "NSIS",
+        #[cfg(feature = "dos")]
+        ContainerFormat::InnoSetup => "Inno Setup",
+        #[cfg(feature = "dos")]
+        ContainerFormat::Wise => "Wise",
+        #[cfg(feature = "dos")]
+        ContainerFormat::Msi => "MSI",
         #[cfg(feature = "dos")]
         ContainerFormat::CueBin => "CUE/BIN",
         #[cfg(feature = "dos")]

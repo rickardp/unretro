@@ -77,10 +77,10 @@ with `std` and the format features you need.
 |---|---|
 | `common` | ZIP, GZIP, BZIP2, TAR, cpio, Unix compress (`.Z`) |
 | `xz` | XZ, legacy LZMA (`.lzma`) |
-| `macintosh` | HFS (incl. MFS, HFS Plus, HFSX), Apple Partition Map, StuffIt, CompactPro, BinHex, MacBinary, AppleSingle, AppleDouble, Resource Fork, xar (`.xar`, installer `.pkg` with gzip, bzip2 or pbzx payloads) |
+| `macintosh` | HFS (incl. MFS, HFS Plus, HFSX), Apple Partition Map, StuffIt, CompactPro, BinHex, MacBinary, AppleSingle, AppleDouble, Resource Fork, xar (`.xar`, installer `.pkg` with gzip, bzip2 or pbzx payloads), Installer VISE, Apple Installer tomes |
 | `amiga` | LHA/LZH, ADF (OFS/FFS disk images) |
 | `game` | SCUMM (incl. `MONSTER.SOU` speech bundles), iMUSE bundles, WAD, PAK, Wolf3D |
-| `dos` | FAT, MBR, GPT, ISO 9660 (Joliet, Rock Ridge, High Sierra, El Torito boot images, multi-session, raw 2352-byte and XA 2056/2336-byte sectors), UDF, RAR, ARJ, FreeArc, Microsoft CAB, InstallShield (`.Z`, cabinets, self-extractors), CUE/BIN CD images, Nero NRG disc images |
+| `dos` | FAT, MBR, GPT, ISO 9660 (Joliet, Rock Ridge, High Sierra, El Torito boot images, multi-session, raw 2352-byte and XA 2056/2336-byte sectors), UDF, RAR, ARJ, FreeArc, Microsoft CAB, InstallShield (`.Z`, cabinets, self-extractors), NSIS, Inno Setup, Wise and Windows Installer (`.msi`, `.msm`) installers, Microsoft COMPRESS (`SZDD`, `KWAJ`), CUE/BIN CD images, Nero NRG disc images |
 | `next` | NeXT disk labels, UFS (UFS1: NeXTSTEP, OPENSTEP, Rhapsody, BSD) |
 | `beos` | Be File System (BFS) |
 | `lisa` | Apple Lisa file system (DiskCopy 4.2 with tags, DART, raw ProFile dumps) |
@@ -110,6 +110,15 @@ libraries of versions 1 to 3, cabinets of version 5 and later, self-extracting i
 are read natively wherever `dos` is enabled, including `no_std` and `wasm32`, from the
 specifications in [docs/cab/](docs/cab/README.md) and
 [docs/installshield/](docs/installshield/).
+
+NSIS, Inno Setup, Wise and Windows Installer packages, and files packed by Microsoft
+COMPRESS (`dos`), and Installer VISE archives and Apple Installer tomes (`macintosh`) are read
+natively as well, including `no_std` and `wasm32`, from the specifications in
+[docs/nsis/](docs/nsis/README.md), [docs/inno/](docs/inno/README.md),
+[docs/wise/](docs/wise/README.md), [docs/msi/](docs/msi/README.md),
+[docs/mscompress/](docs/mscompress/README.md), [docs/vise/](docs/vise/README.md) and
+[docs/tome/](docs/tome/README.md). Installers are never run. See
+[docs/USAGE.md](docs/USAGE.md#nsis-installers) for versions and limits.
 
 HFS Plus and HFSX volumes are read natively wherever `macintosh` is enabled, including
 `no_std` and `wasm32`, through the same `ContainerFormat::Hfs` as HFS and MFS: bare
@@ -210,7 +219,7 @@ standalone AppleDouble file, or a bare resource-fork file. See
 - Traversal is visitor-based (`Loader::visit`, `Loader::visit_with_report`).
 - Nested containers are discovered and recursed into automatically up to `max_depth`, within a cumulative size budget per input ([docs/USAGE.md](docs/USAGE.md#max-recursion-depth)).
 - `visit_with_report` is best-effort: root-level failures are surfaced distinctly from recoverable nested diagnostics.
-- Folders in which nothing is stored are not entries. The formats ZIP, TAR, cpio, xar, LHA/LZH, ARJ, RAR, StuffIt, CompactPro and FAT report them: the CLI extracts them and shows them in tree and JSON listings, Python shows them in `walk` and `listdir`, and Rust lists them in `VisitReport::empty_directories`.
+- Folders in which nothing is stored are not entries. The formats ZIP, TAR, cpio, xar, LHA/LZH, ARJ, RAR, StuffIt, CompactPro, Installer VISE and FAT report them: the CLI extracts them and shows them in tree and JSON listings, Python shows them in `walk` and `listdir`, and Rust lists them in `VisitReport::empty_directories`.
 - Python `Loader` and `walk` emit a `UserWarning` on the calling thread at exhaustion when traversal skipped damaged or unsupported files. Warning filters can turn incomplete results into errors.
 - The CLI writes files beneath the selected extraction directory.
 - Documentation in `docs/` is the source of truth for architecture and operational behavior.

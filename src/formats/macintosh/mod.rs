@@ -35,6 +35,8 @@ pub mod resource_fork;
 // StuffIt reader written from the specification in docs/stuffit/.
 mod sit;
 pub mod stuffit;
+pub mod tome;
+pub mod vise;
 pub mod xar;
 
 pub use resource_fork::ResourceForkContainer;

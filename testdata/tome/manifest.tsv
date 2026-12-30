@@ -1,0 +1,18 @@
+archive	path	size	fnv1a64
+files.tome	Read Me	40000	3b068e2259058ba6
+files.tome	Read Me/..namedfork/rsrc	3349	524a8ed1679ec7e8
+files.tome	Boundary	98000	ddefad16a66d657e
+files.tome	A_B_ Mañana_	0	cbf29ce484222325
+files.tome	A_B_ Mañana_/..namedfork/rsrc	3349	524a8ed1679ec7e8
+files.tome	Mixed	136000	8618d90db5250cca
+files.tome	Empty	0	cbf29ce484222325
+flags5.tome	Lisez-moi	3000	cf4849ef5209b3d0
+flags5.tome	Lisez-moi/..namedfork/rsrc	3349	524a8ed1679ec7e8
+split-1.tome	Big File	5000	ebfb15301a15c055
+split-2.tome	Big File	4000	9587c5df72f6b35d
+resources.rsrc	..namedfork/rsrc/part/#200/sfnt/Synthetica	9004	5405d3f7911956d0
+resources.rsrc	..namedfork/rsrc/part/#201/temp/#-16000	5600	6ecc4fb8174be1a5
+resources.rsrc	..namedfork/rsrc/part/#201/CODE/#1	1100	e80eefc6cd6109be
+resources.rsrc	..namedfork/rsrc/part/#201/STR#/A_B	1000	55bb19501db476de
+resources.rsrc	..namedfork/rsrc/part/#202/sfnt/Synthetica	5600	6ecc4fb8174be1a5
+resources.rsrc	..namedfork/rsrc/iFND/#5	14	9ec8d16ccd6d0b83

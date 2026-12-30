@@ -9,7 +9,7 @@
 //! - **cpio** - Unix copy-in/copy-out archive format (`common` feature)
 //! - **XZ** - Single-file compression (`xz` feature)
 
-#[cfg(any(feature = "common", feature = "macintosh"))]
+#[cfg(any(feature = "common", feature = "macintosh", feature = "dos"))]
 pub(crate) mod bzip2;
 #[cfg(feature = "common")]
 pub mod bzip2_container;
@@ -62,7 +62,7 @@ pub mod xz;
 pub(crate) mod xz_decode;
 #[cfg(feature = "common")]
 pub mod zip;
-#[cfg(any(feature = "common", feature = "macintosh"))]
+#[cfg(any(feature = "common", feature = "macintosh", feature = "dos"))]
 pub(crate) mod zlib;
 
 #[cfg(all(feature = "edit", any(feature = "common", feature = "xz")))]

@@ -108,7 +108,7 @@ It differs from `os.walk` in these points:
 
 - A root that is missing or cannot be read raises `RuntimeError`.
 - Empty folders are known only for ZIP, TAR, cpio, xar, LHA/LZH, ARJ, RAR, StuffIt,
-  CompactPro and FAT. Other formats and directories on disk show the folders that hold something.
+  CompactPro, Installer VISE and FAT. Other formats and directories on disk show the folders that hold something.
 - A nested container that is not opened (damaged, or below `max_depth`) is in `dirnames`
   but gets no tuple.
 - A file with a resource fork is in `filenames` only; walk the file's own path to see its
@@ -200,6 +200,10 @@ Invalid combinations raise `ValueError`:
 - `ContainerFormat.InstallShieldZ`, `InstallShieldCab` and `InstallShieldExe` cover the
   compressed libraries of InstallShield 1 to 3, cabinets of version 5 and later, and
   self-extracting installers. See the InstallShield section of the usage guide.
+- `ContainerFormat.Nsis`, `InnoSetup`, `Wise`, `Msi`, `InstallerVise` and `AppleTome` cover
+  other installers, which are read without running them. `ContainerFormat.MsCompress` covers
+  single files packed by Microsoft COMPRESS (`SETUP.EX_`). See their sections of the usage
+  guide.
 - `ContainerFormat.Cpio` covers cpio archives (old binary, `odc`, `newc` and `crc`), and
   `.cpgz` files through the gzip layer. `ContainerFormat.Xar` covers xar archives,
   including installer packages (`.pkg`), with resource forks and Finder info, and

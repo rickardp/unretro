@@ -12,12 +12,8 @@ use crate::VisitAction;
 use crate::compat::{Box, String, ToString, Vec, format};
 use crate::error::{Error, Result};
 use crate::format::ContainerFormat;
-#[cfg(feature = "macintosh")]
-use crate::formats::macintosh::pbzx::{PbzxContainer, is_pbzx_file};
 #[cfg(all(feature = "macintosh", feature = "std"))]
 use crate::formats::macintosh::resource_fork;
-#[cfg(feature = "macintosh")]
-use crate::formats::macintosh::xar::{XarContainer, is_xar_archive};
 #[cfg(feature = "dos")]
 use crate::limits::{NESTING_FLOOR, NESTING_RATIO};
 use crate::limits::{NestingBudget, NestingCharge};
@@ -52,6 +48,8 @@ use crate::formats::amiga::lha::{LhaContainer, is_lha_archive};
 use crate::compat::Cow;
 #[cfg(feature = "macintosh")]
 use crate::formats::macintosh::binhex::{BinHexContainer, is_binhex_file};
+#[cfg(feature = "macintosh")]
+use crate::formats::macintosh::pbzx::{PbzxContainer, is_pbzx_file};
 #[cfg(feature = "macintosh")]
 use crate::formats::macintosh::stuffit::{StuffItContainer, is_stuffit_archive};
 #[cfg(feature = "macintosh")]
@@ -104,6 +102,23 @@ use crate::formats::dos::installshield::exe::{
 #[cfg(feature = "dos")]
 use crate::formats::dos::installshield::z::{
     self as installshield_z, InstallShieldZContainer, is_installshield_z,
+};
+
+#[cfg(feature = "dos")]
+use crate::formats::dos::inno::{self, InnoSetupContainer, is_inno_setup};
+#[cfg(feature = "dos")]
+use crate::formats::dos::mscompress::{self, MsCompressContainer, is_mscompress_file};
+#[cfg(feature = "dos")]
+use crate::formats::dos::msi::{self, MsiContainer, is_msi_package};
+#[cfg(feature = "dos")]
+use crate::formats::dos::nsis::{self, NsisContainer, is_nsis_installer};
+#[cfg(feature = "dos")]
+use crate::formats::dos::wise::{self, WiseContainer, is_wise_installer};
+#[cfg(feature = "macintosh")]
+use crate::formats::macintosh::{
+    tome::{AppleTomeContainer, is_apple_tome},
+    vise::{self, InstallerViseContainer, is_installer_vise},
+    xar::{XarContainer, is_xar_archive},
 };
 
 #[cfg(feature = "dos")]
@@ -808,6 +823,23 @@ impl Loader {
                             name.unwrap_or_default(),
                             &|name| fs::read(path.with_file_name(name)).ok(),
                         )?);
+                        return Ok((Some(source), container));
+                    }
+
+                    #[cfg(all(feature = "macintosh", feature = "std"))]
+                    if matches!(
+                        format,
+                        Some(ContainerFormat::InstallerVise | ContainerFormat::AppleTome)
+                    ) {
+                        let container = open_mac_installer(
+                            source.as_slice(),
+                            &path_str,
+                            &path_str,
+                            self.max_depth,
+                            format,
+                            options.numeric_identifiers,
+                            &|name| fs::read(path.with_file_name(name)).ok(),
+                        )?;
                         return Ok((Some(source), container));
                     }
 
@@ -1516,6 +1548,20 @@ where
                             // Siblings named by full path, such as ARJ volumes.
                             #[cfg(any(feature = "macintosh", feature = "dos"))]
                             if let Some(rel) = extract_relative_path(sibling_path, &prefix) {
+                                // Many small archives can name one large file.
+                                #[cfg(all(feature = "macintosh", feature = "dos"))]
+                                if matches!(
+                                    detected_format,
+                                    Some(
+                                        ContainerFormat::InstallerVise | ContainerFormat::AppleTome
+                                    )
+                                ) {
+                                    let key = container.sibling_key(&rel);
+                                    let limit = reloads.borrow().limit(&key);
+                                    let data = container.read_sibling(&rel, limit, |_| true)?;
+                                    reloads.borrow_mut().record(key, data.len());
+                                    return Some(data.into_owned());
+                                }
                                 return container.read_file(&rel).map(Cow::into_owned);
                             }
                             None
@@ -2034,6 +2080,16 @@ fn open_container_internal(
             depth,
         )?)),
         #[cfg(feature = "macintosh")]
+        Some(ContainerFormat::InstallerVise | ContainerFormat::AppleTome) => open_mac_installer(
+            data,
+            path,
+            prefix,
+            depth,
+            format,
+            options.numeric_identifiers,
+            &|_| None,
+        ),
+        #[cfg(feature = "macintosh")]
         Some(ContainerFormat::BinHex) => Ok(Box::new(BinHexContainer::from_bytes(
             data,
             prefix.to_string(),
@@ -2145,7 +2201,12 @@ fn open_container_internal(
             ContainerFormat::Cab
             | ContainerFormat::InstallShieldZ
             | ContainerFormat::InstallShieldCab
-            | ContainerFormat::InstallShieldExe,
+            | ContainerFormat::InstallShieldExe
+            | ContainerFormat::MsCompress
+            | ContainerFormat::Nsis
+            | ContainerFormat::InnoSetup
+            | ContainerFormat::Wise
+            | ContainerFormat::Msi,
         ) => open_file_set(data, path, prefix.to_string(), depth, format, &|_, _, _| {
             None
         })?
@@ -2209,6 +2270,33 @@ fn open_container_internal(
     }
 }
 
+// `sibling` finds the other files of a set by name.
+#[cfg(feature = "macintosh")]
+fn open_mac_installer(
+    data: &[u8],
+    path: &str,
+    prefix: &str,
+    depth: u32,
+    format: Option<ContainerFormat>,
+    numeric_identifiers: bool,
+    sibling: &dyn Fn(&str) -> Option<Vec<u8>>,
+) -> Result<Box<dyn Container>> {
+    let name = last_path_component(path);
+    let prefix = prefix.to_string();
+    Ok(if format == Some(ContainerFormat::AppleTome) {
+        Box::new(
+            AppleTomeContainer::from_bytes_with_siblings(data, prefix, depth, name, &|name| {
+                sibling(last_path_component(name))
+            })?
+            .with_numeric_identifiers(numeric_identifiers),
+        )
+    } else {
+        Box::new(InstallerViseContainer::from_bytes_with_siblings(
+            data, prefix, depth, name, sibling,
+        )?)
+    })
+}
+
 /// Open a container with sibling file lookup capability.
 ///
 /// This is used when recursing into nested containers, allowing formats like
@@ -2270,6 +2358,25 @@ where
                 path,
                 &|name| get_sibling(name),
             )?));
+        }
+    }
+
+    #[cfg(feature = "macintosh")]
+    {
+        let format = pre_detected_format.or_else(|| detect_format(path, Some(data)));
+        if matches!(
+            format,
+            Some(ContainerFormat::InstallerVise | ContainerFormat::AppleTome)
+        ) {
+            return open_mac_installer(
+                data,
+                path,
+                prefix,
+                depth,
+                format,
+                options.numeric_identifiers,
+                &|name| get_sibling(&vise::beside(path, name)?),
+            );
         }
     }
 
@@ -2457,6 +2564,61 @@ fn open_file_set(
             let consumed = full_names(opened.consumed_siblings());
             (Box::new(opened), consumed)
         }
+        Some(ContainerFormat::MsCompress) => {
+            let opened = MsCompressContainer::from_bytes_with_siblings(
+                data,
+                prefix,
+                depth,
+                last_path_component(path),
+                &|name| named(name, |_| true),
+            )?;
+            let consumed = full_names(opened.consumed_siblings());
+            (Box::new(opened), consumed)
+        }
+        Some(ContainerFormat::Nsis) => {
+            let opened = NsisContainer::from_bytes_with_siblings(
+                data,
+                prefix,
+                depth,
+                last_path_component(path),
+                &|name| named(name, |_| true),
+            )?;
+            let consumed = full_names(opened.consumed_siblings());
+            (Box::new(opened), consumed)
+        }
+        Some(ContainerFormat::InnoSetup) => {
+            let opened = InnoSetupContainer::from_bytes_with_siblings(
+                data,
+                prefix,
+                depth,
+                last_path_component(path),
+                &|name| named(name, |_| true),
+            )?;
+            let consumed = full_names(opened.consumed_siblings());
+            (Box::new(opened), consumed)
+        }
+        Some(ContainerFormat::Wise) => {
+            let opened = WiseContainer::from_bytes_with_siblings(
+                data,
+                prefix,
+                depth,
+                last_path_component(path),
+                &|name| named(name, |_| true),
+            )?;
+            let consumed = full_names(opened.consumed_siblings());
+            (Box::new(opened), consumed)
+        }
+        Some(ContainerFormat::Msi) => {
+            let opened = MsiContainer::from_bytes_with_siblings(
+                data,
+                prefix,
+                depth,
+                last_path_component(path),
+                &|name| named(name, |_| true),
+            )?;
+            let consumed = full_names(opened.consumed_siblings());
+            (Box::new(opened), consumed)
+        }
         #[cfg(feature = "common")]
         Some(ContainerFormat::Compress) => {
             let (opened, parts) = CompressContainer::from_parts(
@@ -2489,8 +2651,15 @@ fn file_set_position(path: &str, data: &[u8], container: &dyn Container) -> Opti
         installshield_z::volume_position,
         installshield_cabinet::volume_position,
         installshield_exe::volume_position,
+        mscompress::volume_position,
         #[cfg(feature = "common")]
         compress::volume_position,
+        nsis::volume_position,
+        inno::volume_position,
+        wise::volume_position,
+        msi::volume_position,
+        #[cfg(feature = "macintosh")]
+        vise::volume_position,
     ]
     .iter()
     .find_map(|position| position(name, data, &has_file))
@@ -2839,6 +3008,8 @@ pub fn detect_format(path: &str, data: Option<&[u8]>) -> Option<ContainerFormat>
             #[cfg(feature = "dos")]
             ContainerFormat::Cab => try_format!(is_cab_archive, ContainerFormat::Cab),
             #[cfg(feature = "dos")]
+            ContainerFormat::Msi => try_format!(is_msi_package, ContainerFormat::Msi),
+            #[cfg(feature = "dos")]
             ContainerFormat::FreeArc => {
                 try_format!(is_freearc_archive, ContainerFormat::FreeArc)
             }
@@ -2957,6 +3128,12 @@ pub fn detect_format(path: &str, data: Option<&[u8]>) -> Option<ContainerFormat>
         if is_compactpro_archive(data) {
             return Some(ContainerFormat::CompactPro);
         }
+        if is_installer_vise(data) {
+            return Some(ContainerFormat::InstallerVise);
+        }
+        if is_apple_tome(data) {
+            return Some(ContainerFormat::AppleTome);
+        }
         if is_binhex_file(data) {
             return Some(ContainerFormat::BinHex);
         }
@@ -3016,9 +3193,24 @@ pub fn detect_format(path: &str, data: Option<&[u8]>) -> Option<ContainerFormat>
         if let Some(format) = optical_disc_format(data) {
             return Some(format);
         }
+        if is_mscompress_file(data) {
+            return Some(ContainerFormat::MsCompress);
+        }
+        if is_msi_package(data) {
+            return Some(ContainerFormat::Msi);
+        }
         // Before the archives that an installer may carry unpacked.
         if is_installshield_exe(data) {
             return Some(ContainerFormat::InstallShieldExe);
+        }
+        if is_inno_setup(data) {
+            return Some(ContainerFormat::InnoSetup);
+        }
+        if is_nsis_installer(data) {
+            return Some(ContainerFormat::Nsis);
+        }
+        if is_wise_installer(data) {
+            return Some(ContainerFormat::Wise);
         }
         if is_rar_archive(data) {
             return Some(ContainerFormat::Rar);

@@ -23,11 +23,19 @@ pub mod cue;
 pub mod fat;
 pub mod freearc;
 pub mod gpt;
+pub mod inno;
 pub mod installshield;
 pub mod iso9660;
 pub mod mbr;
+pub mod mscompress;
+pub mod msi;
 pub mod nrg;
+pub mod nsis;
 pub mod udf;
+pub mod wise;
+
+pub(crate) mod exe;
+pub(crate) mod listing;
 
 pub mod rar;
 

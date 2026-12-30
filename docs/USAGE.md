@@ -172,6 +172,10 @@ date and time of day but not as an instant. With `local` false the value is Unix
 | FreeArc | file time | no |
 | Microsoft CAB | MS-DOS date and time | yes |
 | InstallShield (`.Z`, cabinets) | MS-DOS date and time | yes |
+| NSIS | file time in the script | no |
+| Inno Setup | file time; UTC where the installer says so (from 4.0.10) | no / yes |
+| Wise | MS-DOS date and time | yes |
+| Windows Installer | MS-DOS date and time of the cabinet member | yes |
 | RAR 1.5 to 4.x | file time | yes |
 | RAR 5 | modification time of the file header or its time record | no |
 | FAT | last write date and time | yes |
@@ -180,14 +184,14 @@ date and time of day but not as an instant. With `local` false the value is Unix
 | UDF | modification time of the file entry; with a stored UTC offset it is applied | no / yes |
 | HFS, MFS | modification date | yes |
 | HFS Plus, HFSX | content modification date (a hard link has its target's) | no |
-| StuffIt, CompactPro, MacBinary | modification date | yes |
+| StuffIt, CompactPro, MacBinary, Installer VISE, Apple tomes | modification date | yes |
 | AppleSingle, standalone AppleDouble | modification time of the File Dates entry | no |
 | ADF | last change of the file header | yes |
 | UFS | i-node modification time | no |
 | BFS | i-node modification time | no |
 | Lisa FS | modification date of the file's hint entry; zero is "never" | yes |
 
-Not set for: RAR 1.3/1.4 archives, bzip2, XZ/LZMA and Unix compress files, BinHex,
+Not set for: RAR 1.3/1.4 archives, bzip2, XZ/LZMA, Unix and Microsoft compress files, BinHex,
 native resource fork entries, partitions and tracks of
 partition tables and disc images (MBR, GPT, APM, NeXT labels, CUE/BIN, NRG), El Torito
 boot images and the game formats. Rock Ridge and Joliet do not change the ISO 9660
@@ -209,17 +213,17 @@ Neither value is derived from the other.
 ### Creation Times, Finder Flags and Empty Folders
 
 `Metadata::created` is an `Option<Timestamp>` like `modified`. It is set for FAT, HFS, MFS,
-HFS Plus and HFSX, StuffIt, CompactPro, MacBinary, AppleSingle and files with an
+HFS Plus and HFSX, StuffIt, CompactPro, Installer VISE, Apple tomes, MacBinary, AppleSingle and files with an
 AppleDouble sidecar that holds dates. It has the same `local` flag as `modified` in the
 table above; a sidecar's dates are UTC. FAT stores it to the odd second, unlike `modified`. A sidecar's modification time is used only when the
 archive has none.
 
 `Metadata::finder_flags` is the 16-bit Finder flags word (`macintosh` feature), as stored:
-HFS, MFS, HFS Plus, StuffIt, CompactPro, xar, BinHex, MacBinary, AppleSingle and AppleDouble.
+HFS, MFS, HFS Plus, StuffIt, CompactPro, Installer VISE, Apple tomes, xar, BinHex, MacBinary, AppleSingle and AppleDouble.
 Flags without any bit set are `None`. MacBinary I stores only the high byte.
 
 `VisitReport::empty_directories` lists the full paths of the folders in which nothing is
-stored, for ZIP, TAR, cpio, xar, LHA/LZH, ARJ, RAR, StuffIt, CompactPro and FAT. Files that could not
+stored, for ZIP, TAR, cpio, xar, LHA/LZH, ARJ, RAR, StuffIt, CompactPro, Installer VISE and FAT. Files that could not
 be read, links and devices count as contents. The folders are not visited as entries. With
 a path filter, only folders equal to or below it are listed. The list may be incomplete
 when a `ContainerEntriesSkipped` diagnostic says so: a damaged archive or an incomplete
@@ -348,6 +352,87 @@ in `no_std` and `wasm32` builds.
 - Limits: all forks of one archive together may unpack to at most 2048 times the
   archive length (of all its segments), and to at least 16 MiB; forks beyond that are
   left out the same way.
+
+## Installer VISE Archives
+
+Requires the `macintosh` feature (`ContainerFormat::InstallerVise`), decoded natively (also in
+`no_std` and `wasm32` builds). It covers the archives inside installers made with MindVision's
+Installer VISE for the Macintosh, 1992 to about 2008. The formats are specified in
+[vise/](vise/).
+
+| Container | Found in | Versions |
+|---|---|---|
+| `SVCT` | installer applications, `Segment.2` and other extra disks, `Installer.data` in Mac OS X bundles | 0001 to 030E, 0A00, 0A50, 0B00 |
+| `VISE` | `.vct` files next to an installer, small self-extractors | 4 and 2 |
+
+These are the versions of the format, not of the product. Files of versions 0203, 0204, 0205
+and 0309, and of any later one, are left as plain files.
+
+- Detection is by content, in the data fork. Names and Finder types do not matter.
+- Paths are those of the folders the author packed: `Docs/Read Me`, with the resource fork as
+  `Docs/Read Me/..namedfork/rsrc`. Where an installer would put a file is not interpreted.
+  Alternatives for different systems can share a path; each is listed.
+- Names are decoded as MacRoman, also in Japanese installers, where they come out garbled.
+  Long names of Mac OS X installers are UTF-8.
+- Steps of an installer other than files (messages, scripts, aliases) are not listed.
+- Files that an installer takes from its disc or the network have no data in the archive. They
+  are counted in the report, not listed. An archive that has no other files (a web installer or
+  a project file, `in.as`) is not opened but left as a plain file.
+- Type, creator, Finder flags, and creation and modification times without a time zone are
+  kept. The compression method is `deflate` or, in `VISE` files, `lz77+huff`.
+- `SVCT` archives store a CRC-32 over both forks of a file. A file that fails it is left out.
+  `VISE` archives have no checksum, so damage there can go unnoticed.
+- An archive in several parts opens through part 1, which has the file table. Later parts are
+  searched for next to it, by the usual names (`Segment.2`, `Segment2`, `Disk2.dat`,
+  `<name> Part 2`, `<name>.2`, or the number 1 in the name replaced), and by these names and
+  the installer's own in the folder `Disk 2` beside its folder, or in one whose name differs
+  only in the number (`Tools Disk 1`, `Tools Disk 2`). A missing part leaves out only the
+  files that need it. A later part
+  without its part 1 is a plain file.
+- The application in a Mac OS X bundle (`Contents/MacOSClassic/<name>`) reads its data from
+  `Contents/InstallerData/Installer.data`.
+- The search for parts ends after eight in a row that are missing.
+- In-memory input has no neighbors, so only the part given is read.
+- Files are decoded while the archive is visited and are not kept.
+- Limits: the files of one archive together may unpack to at most 2048 times its length (of all
+  its parts), at least 16 MiB and at most 4 GiB; what lies beyond is left out. All parts are
+  held in memory. The archive is read-only.
+- Updater VISE patches hold differences between versions of a program, not files. They are
+  plain files here.
+- Encryption was never seen and is not detected; an encrypted file would fail its CRC check.
+- Installer VISE for Windows is a different format and is not supported.
+
+## Apple Installer Tomes
+
+Requires the `macintosh` feature (`ContainerFormat::AppleTome`). Decoded natively, also in
+`no_std` and `wasm32` builds. The format is specified in [tome/README.md](tome/README.md).
+
+- The archives of Apple's Installer 4 (InstaCompOne archives), used by System 7.5 to Mac
+  OS 9.1 and by Apple and third-party installers of 1993 to 2001. They are called `Tome`,
+  `Installation Tome`, `<name>.cmp` or `<name> Archive`. Detected by the first 36 bytes and
+  the first catalog record, not by name or Finder type. Version 1, the only one known, is
+  read.
+- File archives, in the data fork of a tome, list each file as `<tome>/<name>` with Finder
+  type, creator, flags and both dates, followed by `<file>/..namedfork/rsrc` when it has a
+  resource fork. The format stores no folders; only the installer script knows them.
+- Resource archives, in `part` resources of a tome's resource fork, list each resource as
+  `<tome>/..namedfork/rsrc/part/#<n>/<TYPE>/<name>`, or `#<id>` without a name or with
+  `--numeric`. The outer resource stays in the path because fonts often share type and ID.
+- All three segment types are read: raw, general and text. `compression_method` is
+  `stored` or `instacompone`, or `data:<m>, rsrc:<m>` when the two forks differ.
+- Each tome of a numbered set is complete by itself. Pieces of files that were split before
+  packing (type `splt`, creator `heyu`) are listed under the name of the whole file in each
+  tome and reported, but not joined: their order is only in the installer script. A piece of
+  a resource fork is the plain file `<name>.rsrc`.
+- Checksums of all forks and of the catalog are verified. A damaged or truncated fork is
+  left out alone; a wrong catalog checksum is only reported. Both appear in the recoverable
+  `ContainerEntriesSkipped` diagnostic.
+- Names are decoded as Mac Roman, as the character set is not recorded; Japanese, Cyrillic
+  and Central European names come out garbled. `/`, `:` and control characters become `_`,
+  so the invisible icon file is `Icon_`.
+- Files are decoded one at a time while the tome is visited and are not kept; the tome
+  itself is held in memory. All forks together may unpack to 1024 times the size of the tome
+  (minimum 16 MiB), and lookups by name to as much again. Tomes are read-only.
 
 ## HFS Plus and HFSX Volumes
 
@@ -848,6 +933,174 @@ formats are specified in [installshield/](installshield/).
   symbolic links.
 - Missing volumes and damaged files leave out only what they affect. Password-protected
   installers are reported as encrypted. All of these are read-only.
+
+## Microsoft COMPRESS.EXE Files
+
+Requires the `dos` feature (`ContainerFormat::MsCompress`), decoded natively (also in
+`no_std` and `wasm32` builds). The formats are specified in
+[mscompress/README.md](mscompress/README.md).
+
+- Detected by the 8-byte signature and a complete header, whatever the file is called:
+  `SZDD` files, the older `SZ` files of QuickC and QuickBASIC, and `KWAJ` files.
+- All methods are read: `SZDD` modes `A` and `B`, `SZ`, and `KWAJ` stored, XOR, LZSS,
+  LZ with Huffman codes and MSZIP. `Metadata::compression_method` is `stored`, `xor`,
+  `lzss`, `lz+huffman` or `mszip`. The formats record no dates.
+- Yields one entry. Its name is the outer one with the final `_` or `$` replaced by the
+  recorded last character, in the case of the letters before it: `SETUP.EX_` gives
+  `SETUP.EXE`. Most files record no character, which gives `SETUP.EX`. A name stored in a
+  `KWAJ` file is used instead; if only its extension is missing, that comes from the outer
+  name.
+- Split `SZ` files (`QC.HL$`, `QC.HL2`, ... up to 9 parts) are read through the first one.
+  The others are looked up next to it, without regard to case, and are not listed again.
+- A file that ends early, is damaged, lacks a part or uses an unknown method yields no
+  entry but a diagnostic, never partial output. There are no checksums, so damage that still
+  decodes is not noticed, nor is the lost end of a stored, XOR or LZSS `KWAJ` file that
+  records no size.
+- Output is limited to 1032 times the size of the file (at least 16 MiB, at most 4 GiB)
+  and is held in memory. The files are read-only.
+
+## NSIS Installers
+
+Requires the `dos` feature (`ContainerFormat::Nsis`), decoded natively (also in `no_std`
+and `wasm32` builds) and without running anything. The format is specified in
+[nsis/](nsis/).
+
+- **Detection:** a file that begins with `MZ` and has the first header of NSIS at a multiple
+  of 512 bytes within the first 16 MiB. The file name does not matter. Data after the
+  installer, such as a digital signature, is ignored.
+- **Versions:** 1.1 to 3.x, 8-bit and Unicode, for x86 and x86-64, and the Unicode fork of 2.46
+  that Firefox and many others used. The versions before 2.0 beta 4 do not name their
+  structure; the reader takes the one that explains the most files.
+- **Compression:** deflate, bzip2, LZMA and stored data, file by file or as one solid stream.
+- **Paths** are what the script extracts, with `$INSTDIR` as the root of the archive. Other
+  variables stay as folders with their name: `$PLUGINSDIR/System.dll`,
+  `$SMPROGRAMS/Vector/a.txt`, `$TEMP/setup.ini`. Variables of the author of the script have
+  no names in the file and appear as `$V32`. `$PLUGINSDIR` holds plug-ins and pictures that the
+  installer itself uses.
+- The script is not executed: files of all sections are listed, whatever their conditions.
+  Two files for the same path, as for two versions of Windows, are both listed.
+- **Uninstaller:** it is put together from the program and the data in the installer, as the
+  installer would do it, and listed under its name like any other file. An uninstaller is
+  itself not opened as an archive: most hold no files, and the others only pictures and
+  plug-ins of their own.
+- **Metadata:** the modification time in UTC, where the script keeps it, and the compression
+  method. Names in 8-bit installers are read as Windows-1252, as their code page is not
+  recorded.
+- **Checksums:** NSIS has one for the whole installer and none for single files. A wrong one is
+  reported in the diagnostics; the files are listed all the same. Programs changed after they
+  were built, for example by an icon editor, are common.
+- **Damage:** a file that cannot be read is left out and reported, and the others are still
+  listed. In a solid stream nothing after the damage can be read. If the script itself cannot be
+  understood, the files are listed as `data/0001.bin` and so on, with a diagnostic.
+- Files are decoded while the installer is visited and are not kept; looking one up by name
+  in a solid installer decodes everything in front of it again.
+- **Limits:** a script of 64 MiB, an LZMA dictionary of 1 GiB, and decoded data of 256 times
+  the size of the installer (at least 16 MiB, at most 4 GiB). NSISBI, x86-filtered LZMA and
+  other forks that change the format are not supported. Read-only.
+
+## Inno Setup Installers
+
+Requires the `dos` feature (`ContainerFormat::InnoSetup`), decoded natively (also in
+`no_std` and `wasm32` builds). The format is specified in
+[inno/README.md](inno/README.md).
+
+- Detected by the offset table inside the program and the identifier it leads to, whatever
+  the file is called. A setup header in a file of its own (`setup.0`, `setup-0.bin`) is
+  detected by its identifier. Uninstallers and the compiler itself are ordinary programs.
+- All versions from 1.0 to 7.1 are read, and the layout of the 7.2.0 preview: ANSI and
+  Unicode installers, 16-bit ones, and those made with the ISX extensions. Versions 1.10 and
+  1.11 were never found. Newer versions are tried with the 7.2.0 layout, and refused if the
+  header does not fit it exactly.
+- Lists the stored files, with the constants of their destination in lower case and without
+  braces: `{app}\readme.txt` becomes `app/readme.txt`, `{sys}\x.dll` becomes `sys/x.dll`.
+  In other constants the characters that paths do not allow become `_`: `{code:GetDir|none}`
+  gives `code_GetDir_none`. One path can occur several times, for example with one file for
+  each version of Windows. The uninstaller, which installers before 5.0 store, is
+  `app/unins000.exe`. The setup program, texts, images, icons, registry entries and
+  directories are not listed.
+- `Metadata::compression_method` is `stored`, `zlib`, `bzip2`, `lzma` or `lzma2`. The
+  changes made to x86 call instructions before compression are undone. Dates are UTC where
+  the installer says so (from 4.0.10), otherwise local time.
+- Data files (`setup-1.bin`, `setup-1a.bin`, `setup.1`, ...) are read through the installer,
+  or through the setup header if that is a separate file. They are looked up next to it,
+  without regard to case, and are not listed again. If one is missing, only the files in it
+  are left out.
+- The checksum of every file is verified. A file that is damaged, encrypted, in a missing
+  data file or compressed with Zstandard (from 7.2) is left out and reported in a
+  diagnostic; all others are still delivered. An installer whose header is encrypted as well
+  is refused. Nothing is decrypted.
+- Names in ANSI installers are decoded by the language of the installer for the code pages
+  1250, 1251, 1253, 1254 and 1257, and as Windows-1252 otherwise, also in East Asian
+  installers.
+- Files compressed together are decoded one group at a time and dropped again; groups
+  compressed with zlib, bzip2 or LZMA2 are held whole meanwhile, which for a solid installer
+  is all of its files. The output is limited to 256 times the size of the installer
+  with its data files (at least 16 MiB, at most 4 GiB). The files are read-only.
+
+## Wise Installers
+
+Requires the `dos` feature (`ContainerFormat::Wise`), decoded natively (also in `no_std`
+and `wasm32` builds). The format is specified in [wise/README.md](wise/README.md).
+
+- Detected by content: a 16-bit (NE) or 32-bit (PE) program followed by an installer header
+  whose script unpacks to the stated length with the right checksum. Installers inside a
+  signed program are found too.
+- WiseScript installers of about 1994 to 2005 are read, all nine forms of the header and 15
+  layouts of the script, also those in ZIP mode. Of Wise for Windows Installer, the form that
+  stores an MSI database in a `.WISE` section is read; it lists that database as
+  `<program>.msi`.
+- Paths are the destinations in the script. Variables stay as they are, as in
+  `%MAINDIR%/sub/name.ext` or `%SYS%/name.dll`. Conditions are not evaluated: files for every
+  language and Windows version are listed, so a path can occur more than once. Dialogs,
+  bitmaps and the installer's own programs are not listed.
+- A set (`SETUP.EXE`, `SETUP.W02`, `SETUP.W03`, ...) is read through its program and listed
+  once. A missing part leaves out only the files that need it. The parts may total 4 GiB and
+  on disk must be regular files, not symbolic links.
+- `Metadata::compression_method` is `deflate` or `stored`; `modified` is the MS-DOS date and
+  time in the script, in local time.
+- CRC-32s are verified; the oldest installers have none. Damaged files are left out and
+  reported.
+- Files that the installer downloads are reported, not listed. Files that lie beside it on
+  the medium are neither.
+- A patch for an older version of a file is listed under the path with `.wisepatch` appended,
+  unless it holds the whole new file. Patches are not applied.
+- If the script cannot be read, the members are listed as `unnamed-00001` and so on, with
+  dialogs and bitmaps among them, and this is reported.
+- Password-protected installers are read like others; their data is not encrypted.
+- Names are read as Windows-1252, so those in other code pages come out garbled.
+- Files are decoded while the installer is visited and are not kept; the packed data is held
+  in memory. The installer is read-only.
+
+## Windows Installer Packages
+
+Requires the `dos` feature (`ContainerFormat::Msi`), decoded natively (also in `no_std`
+and `wasm32` builds). The format is specified in [msi/README.md](msi/README.md).
+
+- Reads packages (`.msi`) and merge modules (`.msm`), including the beta databases of 1997
+  and 1998. Detection goes by the class identifier and the tables of the compound file, not
+  by name. Office documents, patches (`.msp`) and transforms (`.mst`) are not detected.
+- Files are listed under their installed long names, by the `Directory` table:
+  `Program Files/Maker/App/app.exe`. System folders have fixed English names, such as
+  `Windows/System32`, `Program Files/Common Files` and `Start Menu/Programs`. Folders that
+  an installer only sets at run time are not known; such files appear at the top.
+- Several files can have the same path, for example for different versions of Windows. All
+  of them are listed.
+- Other streams are listed under `_Package`: `_Package/Binary/New` and
+  `_Package/Icon/app.ico` for bitmaps, icons and helper programs. Cabinet members that no
+  table names are under `_Package/Cabinet`.
+- Cabinets are read from the package, or from the files next to it that the `Media` table
+  names, without regard to case. Files stored without a cabinet are found if they are in the
+  same directory with the recorded name and size, up to 64 MiB together. Companions are not
+  listed again after the package; a cabinet or file that is visited before the package is
+  also listed by itself.
+- Missing cabinets, and files stored elsewhere on the medium, are reported and leave out only
+  what they affect. Embedded packages and transforms are not opened.
+- Methods and block checksums are those of [Microsoft cabinets](#microsoft-cabinets). Sizes
+  and, where stored, MD5 sums of the database are compared, and differences are reported.
+- Names use the code page of the database: UTF-8, 874 and 1250 to 1258. Others, such as
+  Shift-JIS, come out garbled and are reported.
+- Files are decoded while the package is visited and are not kept. The cabinets and the
+  streams under `_Package` are held in memory. The archive is read-only.
 
 ## ARJ Archives
 

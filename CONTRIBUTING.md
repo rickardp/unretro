@@ -254,6 +254,13 @@ wrong against the test data, fix the specification first.
 | Installer package layouts, NeXT tar | `src/formats/common/tar.rs`, `compress.rs` | none for NeXT's 225-byte names and split `.tar.Z`; derived from packages, see the comments in the source | `testdata/pkg/`, `tests/pkg_fixtures.rs`, unit tests |
 | CUE/BIN | `src/formats/dos/cue.rs` (track-file lookup in `src/loader.rs`) | `docs/cue/` | `testdata/cue/`, `tests/cue_fixtures.rs` |
 | Nero NRG | `src/formats/dos/nrg.rs` (probe order in `detect_format`, `src/loader.rs`) | `docs/nrg/` | `testdata/nrg/` (generated from the specification alone, independently of the reader), `tests/nrg_fixtures.rs` (those fixtures, and NRG images built around `testdata/iso/`), unit tests built from the specification's test vectors |
+| Microsoft COMPRESS | `src/formats/dos/mscompress.rs`, `mscompress/` | `docs/mscompress/` | `testdata/mscompress/`, `tests/mscompress_fixtures.rs`, unit tests |
+| NSIS (variant deflate and bzip2 streams in `src/formats/common/inflate.rs` and `bzip2.rs`) | `src/formats/dos/nsis.rs`, `nsis/` | `docs/nsis/` | `testdata/nsis/`, `tests/nsis_fixtures.rs`, unit tests |
+| Inno Setup | `src/formats/dos/inno.rs`, `inno/` | `docs/inno/` | `testdata/inno/`, `tests/inno_fixtures.rs`, unit tests |
+| Wise | `src/formats/dos/wise.rs`, `wise/` | `docs/wise/` | `testdata/wise/`, `tests/wise_fixtures.rs`, unit tests |
+| Windows Installer | `src/formats/dos/msi.rs`, `msi/` | `docs/msi/` | `testdata/msi/`, `tests/msi_fixtures.rs`, unit tests |
+| Installer VISE (part names looked up from `src/loader.rs`) | `src/formats/macintosh/vise.rs`, `vise/` | `docs/vise/` | `testdata/vise/`, `tests/vise_fixtures.rs`, unit tests |
+| Apple Installer tome | `src/formats/macintosh/tome.rs`, `tome/` | `docs/tome/` | `testdata/tome/`, `tests/tome_fixtures.rs`, unit tests |
 | Toast images, hybrid discs, XA sector framings | `src/loader.rs` (`xa_framed_volume`, probe order), `src/formats/hybrid.rs`, `src/formats/cd_sector.rs` | `docs/toast/` | `testdata/toast/`, `tests/toast_fixtures.rs`, unit tests |
 | NeXT disk label, UFS1 | `src/formats/next/` | `docs/ufs/` | `testdata/ufs/`, `tests/ufs_fixtures.rs` |
 | Be File System | `src/formats/beos/bfs.rs` | `docs/bfs/` | `testdata/bfs/`, `tests/bfs_fixtures.rs` |

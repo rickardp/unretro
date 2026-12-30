@@ -127,7 +127,7 @@ Two layers are used:
 - Root metadata (`root_path`, `root_container_path`, `root_format`).
 - Visitation counters.
 - Diagnostic list with machine-readable `TraversalDiagnosticCode`.
-- Empty folders of ZIP, TAR, cpio, xar, LHA/LZH, ARJ, RAR, StuffIt, CompactPro and FAT (`empty_directories`), at most 16 MiB of paths per traversal.
+- Empty folders of ZIP, TAR, cpio, xar, LHA/LZH, ARJ, RAR, StuffIt, CompactPro, Installer VISE and FAT (`empty_directories`), at most 16 MiB of paths per traversal.
 
 Root vs recoverable behavior:
 
@@ -194,7 +194,10 @@ Design intent:
   - `compress.rs` reads Unix `compress` (`.Z`) files: header check and LZW decoder in
     one file, with the output measured before it is allocated. Written only from the
     prose specification in `docs/compress/` (clean-room; see its README).
-- `macintosh/`: hfs, apm, stuffit, compactpro, binhex, macbinary, apple_double, resource_fork, xar, pbzx
+- `macintosh/`: hfs, apm, stuffit, compactpro, binhex, macbinary, apple_double, resource_fork, xar, pbzx, vise, tome
+  - `vise.rs` looks for the other parts of a set also in folders beside its own;
+    `open_mac_installer` in `src/loader.rs` resolves those names. `tome.rs` lists the files of a
+    data fork, or the resources of the `part` resource it was opened from. Both are clean-room.
   - `xar/toc.rs` parses the XML table of contents and records where each value stands in
     the text. The editor (`xar/edit.rs`) patches those places, so that everything it does
     not know is kept.
@@ -222,10 +225,15 @@ Design intent:
     method family. `lzh/` is written only from the prose specification in `docs/lha/`
     (clean-room; see its README).
 - `game/`: scumm, wad, pak, wolf3d
-- `dos/`: fat, mbr, gpt, iso9660, udf, rar, arj, freearc, cab, installshield, cue, nrg
+- `dos/`: fat, mbr, gpt, iso9660, udf, rar, arj, freearc, cab, installshield, mscompress, nsis, inno, wise, msi, cue, nrg
   - `cab.rs` and `installshield/cabinet.rs` decode members during `visit` and again on
     demand for sibling lookups. `installshield/z.rs` and `installshield/exe.rs` decode when
     opened. All are written only from `docs/cab/` and `docs/installshield/` (clean-room).
+  - `nsis.rs`, `inno.rs`, `wise.rs` and `msi.rs` parse the script or tables of an installer
+    when opened and decode members during `visit`. `msi.rs` reads its cabinets through
+    `cab.rs`. `exe.rs` (data behind a program) and `listing.rs` (fields, names, decoded
+    members) are shared by the installer readers. `detect_format` probes installers before
+    the archives they may carry unpacked. All, and `mscompress.rs`, are clean-room.
     `loader.rs` opens their sets through `open_file_set`; each module's `volume_position`
     says which files are read through another one.
   - `freearc.rs` keeps the archive's bytes (the loader hands over the mapping) and decodes
