@@ -78,7 +78,6 @@ edit = [
     "std",
     "dep:tempfile",
     "dep:flate2",
-    "dep:fatfs",
     "dep:bzip2",
     "dep:lzma-rust2",
     "dep:rustix",
@@ -107,7 +106,6 @@ all = ["full"]
 wasm = ["common", "xz", "amiga", "macintosh", "dos", "next", "beos", "lisa"]
 
 [dependencies]
-fatfs = { version = "0.3.6", default-features = false, features = ["std", "alloc"], optional = true }
 flate2 = { version = "1.0", optional = true }
 bzip2 = { version = "0.6.1", optional = true }
 lzma-rust2 = { version = "0.13", default-features = false, features = ["std", "encoder", "xz"], optional = true }
@@ -138,6 +136,8 @@ strip = true
 opt-level = 1
 
 [dev-dependencies]
+# Independent check of edited FAT volumes in tests only.
+fatfs = { version = "0.3.6", default-features = false, features = ["std", "alloc"] }
 tempfile = "3.24"
 serde_json = "1"
 criterion = { version = "0.5", features = ["html_reports"] }

@@ -46,6 +46,7 @@ impl Payload<'_> {
         feature = "game",
         feature = "xz",
         feature = "common",
+        feature = "dos",
         feature = "macintosh"
     ))]
     pub(crate) fn part(&self, local: Range<usize>) -> Self {

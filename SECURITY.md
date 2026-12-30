@@ -68,7 +68,7 @@ traversal. See [Archive Editing](#archive-editing) for what editing adds.
 
 Details: [docs/USAGE.md](docs/USAGE.md#editing-archives), [ADR-002](docs/adrs/002-linux-archive-replacement.md), [ADR-003](docs/adrs/003-linux-directory-exchange.md).
 
-- **Third-party code**: Editing decodes some input with third-party code: `flate2` for GZIP payloads and to verify StuffIt method 14 forks, and `fatfs` to modify FAT volumes. `flate2`, `bzip2` and `lzma-rust2` also encode output.
+- **Third-party code**: Editing decodes some input with third-party code: `flate2` for GZIP payloads and to verify StuffIt method 14 forks. `flate2`, `bzip2` and `lzma-rust2` also encode output.
 - **Rejection**: Writers accept a subset of what the readers accept and reject layouts or metadata they cannot preserve.
 - **Limits**: `EditLimits` bounds a whole transaction: input snapshot (default 4 GiB), retained decoded and staged data (512 MiB), members (1,000,000), member names (64 MiB) and emitted bytes including nested intermediates (4 GiB). Lower them for untrusted input.
 - **Temporary storage**: Writers can place archive contents in temporary files in the system temporary directory.

@@ -1298,3 +1298,71 @@ fn a_full_disk_takes_no_empty_folder() {
     tx.add_directory("more").unwrap();
     check(&tx.commit_bytes().unwrap(), &[]);
 }
+
+#[test]
+fn thousands_of_files_are_deleted_and_replaced_at_once() {
+    // Slow if each file is looked up by its path.
+    let path = |i: usize| format!("Many/a long file name with number {i:04}.text");
+    let mut tx = edit(&large());
+    for i in 0..5000 {
+        tx.add(&path(i), format!("{i} ").repeat(i % 300)).unwrap();
+        tx.add_directory(&format!("Many/empty folder {i:04}"))
+            .unwrap();
+    }
+    let image = tx.commit_bytes().unwrap();
+    let before = Raw::new(&image).free().len();
+
+    let mut tx = edit(&image);
+    let mut files = BTreeMap::new();
+    for i in 0..5000 {
+        tx.delete(&format!("Many/empty folder {i:04}")).unwrap();
+        if i % 2 == 0 {
+            tx.delete(&path(i)).unwrap();
+        } else {
+            let data = format!("{i}!").repeat((i + 150) % 300).into_bytes();
+            tx.replace(&path(i), data.clone()).unwrap();
+            files.insert(path(i), data);
+        }
+    }
+    let out = tx.commit_bytes().unwrap();
+    assert!(Raw::new(&out).audit() == files);
+    assert!(empty_folders(&out).is_empty());
+    assert!(Raw::new(&out).free().len() > before + 5000);
+    let files: Vec<_> = files.iter().map(|(k, v)| (k.as_str(), &v[..])).collect();
+    check(&out, &files);
+}
+
+#[test]
+fn deleting_marks_every_slot_of_a_name_in_scattered_clusters() {
+    for original in volumes() {
+        // The folder and the file take turns, so the folder is fragmented.
+        let path = |i: usize| format!("Split/{i:0>255}");
+        let mut image = original;
+        for i in 0..12 {
+            let mut tx = edit(&image);
+            tx.add(&path(i), vec![i as u8; 5000]).unwrap();
+            image = tx.commit_bytes().unwrap();
+        }
+        let raw = Raw::new(&image);
+        let chain = raw.chain(raw.find("Split").first);
+        assert!(chain.windows(2).any(|pair| pair[1] != pair[0] + 1));
+        let slots = raw.slots(raw.find("Split").first);
+        let mut tx = edit(&image);
+        for i in (0..12).filter(|i| i % 3 != 0) {
+            tx.delete(&path(i)).unwrap();
+        }
+        let out = tx.commit_bytes().unwrap();
+        // Two dot entries, then 21 slots for each file.
+        for (n, &at) in slots.iter().enumerate() {
+            let gone = (2..2 + 12 * 21).contains(&n) && (n - 2) / 21 % 3 != 0;
+            assert_eq!(out[at], if gone { 0xe5 } else { image[at] }, "slot {n}");
+            assert!(out[at + 1..at + 32] == image[at + 1..at + 32]);
+        }
+        let kept: Vec<_> = (0..12)
+            .step_by(3)
+            .map(|i| (path(i), vec![i as u8; 5000]))
+            .collect();
+        let kept: Vec<_> = kept.iter().map(|(k, v)| (k.as_str(), &v[..])).collect();
+        check(&out, &kept);
+    }
+}

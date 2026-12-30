@@ -25,6 +25,8 @@ struct Record {
     unlockable: bool,
     first: u32,
     size: usize,
+    // Its slots, from the first one of the long name to the short one.
+    start: usize,
     slot: usize,
 }
 struct Directory {
@@ -42,28 +44,6 @@ pub(crate) struct FatEditor {
 }
 // Edits must not depend on the clock. New entries get the earliest FAT date.
 const FIRST_DATE: u16 = 0x21;
-#[derive(Debug)]
-struct FixedDate;
-impl fatfs::TimeProvider for FixedDate {
-    fn get_current_date(&self) -> fatfs::Date {
-        self.get_current_date_time().date
-    }
-    fn get_current_date_time(&self) -> fatfs::DateTime {
-        fatfs::DateTime {
-            date: fatfs::Date {
-                year: 1980,
-                month: 1,
-                day: 1,
-            },
-            time: fatfs::Time {
-                hour: 0,
-                min: 0,
-                sec: 0,
-                millis: 0,
-            },
-        }
-    }
-}
 fn invalid(reason: &str) -> Error {
     Error::invalid_format(format!("FAT: {reason}"))
 }
@@ -221,9 +201,7 @@ struct Slots {
 // More would exceed the 2 MiB that FAT allows a directory.
 const MAX_DIR_SLOTS: usize = 65_536;
 
-// A volume on disk that gets new entries. `fatfs` cannot write them: it gives
-// `.` and `..` long names, `.x` a blank short one, and does not clear the
-// clusters it adds to a FAT32 root. It also reads a directory again for each file.
+// The allocation tables of a volume on disk that is being edited.
 struct Tables<'a> {
     disk: &'a mut File,
     geometry: VolumeGeometry,
@@ -288,6 +266,24 @@ impl<'a> Tables<'a> {
             }
         }
     }
+    fn fat_entry(&self, cluster: u32) -> Result<u32> {
+        Ok(FatVolume::parse(&self.head)?.read_fat_entry(cluster))
+    }
+    // Free the chain that starts at `cluster`; zero is the empty one.
+    fn release(&mut self, mut cluster: u32) -> Result<()> {
+        while cluster != 0 && !self.geometry.fat_type.is_eof(cluster) {
+            let next = self.fat_entry(cluster)?;
+            self.set_fat_entry(cluster, 0);
+            if let Some(at) = self.fsinfo {
+                let free = long(&self.head, at);
+                if free != u32::MAX {
+                    self.head[at..at + 4].copy_from_slice(&(free + 1).to_le_bytes());
+                }
+            }
+            cluster = next;
+        }
+        Ok(())
+    }
     // Take a free cluster and append it to the chain that ends at `last`, if any.
     fn allocate(&mut self, last: Option<u32>) -> Result<u32> {
         let volume = FatVolume::parse(&self.head)?;
@@ -317,17 +313,25 @@ impl<'a> Tables<'a> {
         Ok(write_at(self.disk, at, data)?)
     }
     // Store the contents of a file and return its first cluster.
-    fn store(&mut self, data: &[u8]) -> Result<u32> {
+    fn store(&mut self, data: &Payload<'_>) -> Result<u32> {
         let mut first = 0;
         let mut last = None;
-        for part in data.chunks(self.geometry.cluster_size) {
+        let size = self.geometry.cluster_size;
+        for at in (0..data.len()).step_by(size) {
+            let part = data.part(at..data.len().min(at + size));
             let cluster = self.allocate(last)?;
-            self.write_cluster(cluster, part)?;
+            self.write_cluster(cluster, &part.bytes()?)?;
             if last.replace(cluster).is_none() {
                 first = cluster;
             }
         }
         Ok(first)
+    }
+    // Store the contents of the file whose short slot is at `at`.
+    fn store_file(&mut self, at: usize, mut slot: [u8; 32], data: &Payload<'_>) -> Result<()> {
+        set_cluster(&mut slot, self.store(data)?);
+        slot[28..].copy_from_slice(&(data.len() as u32).to_le_bytes());
+        Ok(write_at(self.disk, at, &slot)?)
     }
     fn load(&mut self, first: u32) -> Result<Slots> {
         let g = &self.geometry;
@@ -402,6 +406,24 @@ impl<'a> Tables<'a> {
         })
     }
 }
+impl FatVolume<'_> {
+    // Where the slots of an entry are. They can continue in another cluster.
+    fn entry_slots(&self, r: &Record) -> impl Iterator<Item = usize> {
+        let (base, size) = (self.geometry.data_region_offset, self.geometry.cluster_size);
+        std::iter::successors(Some(r.start), move |&at| {
+            let next = at + 32;
+            if at == r.slot {
+                None
+            } else if next > base && (next - base) % size == 0 {
+                let cluster = ((at - base) / size) as u32 + 2;
+                self.geometry
+                    .cluster_to_offset(self.read_fat_entry(cluster))
+            } else {
+                Some(next)
+            }
+        })
+    }
+}
 // Lowercase long and short names in a directory.
 fn used_names(slots: &[u8]) -> Result<BTreeSet<String>> {
     let mut names = BTreeSet::new();
@@ -428,6 +450,37 @@ fn used_names(slots: &[u8]) -> Result<BTreeSet<String>> {
 }
 
 impl FatEditor {
+    // Delete and replace files by where their slots are in `bytes`, the volume
+    // before the edit. Looking up paths would read a folder again for each one.
+    fn change_entries(
+        &self,
+        disk: &mut File,
+        bytes: &[u8],
+        changes: &BTreeMap<usize, Payload<'_>>,
+        deleted: &BTreeSet<usize>,
+    ) -> Result<()> {
+        let volume = FatVolume::parse(bytes)?;
+        let mut tables = Tables::new(disk, bytes)?;
+        for &i in deleted {
+            let r = &self.entries[i];
+            for at in volume.entry_slots(r) {
+                write_at(tables.disk, at, &[0xe5])?;
+            }
+            tables.release(r.first)?;
+        }
+        // Release the old chains before any replacement needs to grow.
+        for (&i, data) in changes {
+            self.validate_size(i, data.len())?;
+            tables.release(self.entries[i].first)?;
+        }
+        for (&i, data) in changes {
+            // Replacements keep the stored times.
+            let at = self.entries[i].slot;
+            let slot = bytes[at..at + 32].try_into().unwrap();
+            tables.store_file(at, slot, data)?;
+        }
+        tables.finish()
+    }
     // The deepest stored directory above `path`, and the rest of the path.
     fn split_stored<'p>(&self, path: &'p str) -> (&'p str, &'p str) {
         path.rmatch_indices('/')
@@ -509,11 +562,9 @@ impl FatEditor {
             }
             tables.save(&slots)?;
         }
-        for ((_, data), (at, mut slot)) in adds.iter().zip(files) {
+        for ((_, data), (at, slot)) in adds.iter().zip(files) {
             if !data.is_empty() {
-                set_cluster(&mut slot, tables.store(data)?);
-                slot[28..].copy_from_slice(&(data.len() as u32).to_le_bytes());
-                write_at(tables.disk, at, &slot)?;
+                tables.store_file(at, slot, &Payload::Slice(data))?;
             }
         }
         tables.finish()
@@ -530,6 +581,10 @@ impl FatEditor {
             || bpb.sectors_per_fat() == 0
         {
             return Err(invalid("inconsistent volume length"));
+        }
+        if bpb.total_sectors_16 != 0 && (bpb.total_sectors_32 != 0 || g.fat_type == FatType::Fat32)
+        {
+            return Err(invalid("ambiguous volume length"));
         }
         let fat_size = bpb.sectors_per_fat() as usize * sec;
         let bits = match g.fat_type {
@@ -696,6 +751,7 @@ impl<'a> Scan<'a, '_> {
         parts: impl Iterator<Item = &'a [u8]>,
     ) -> Result<()> {
         let mut lfn = Vec::<&[u8]>::new();
+        let mut start = 0;
         let mut dots = [false; 2];
         'parts: for part in parts {
             let base = part.as_ptr() as usize - self.vol.data.as_ptr() as usize;
@@ -714,8 +770,14 @@ impl<'a> Scan<'a, '_> {
                     if lfn.len() >= 20 {
                         return Err(invalid("long filename exceeds 255 units"));
                     }
+                    if lfn.is_empty() {
+                        start = slot;
+                    }
                     lfn.push(s);
                     continue;
+                }
+                if lfn.is_empty() {
+                    start = slot;
                 }
                 let cluster = (u32::from(word(s, 20)) << 16) | u32::from(word(s, 26));
                 let size = long(s, 28) as usize;
@@ -786,6 +848,7 @@ impl<'a> Scan<'a, '_> {
                     unlockable: !protected && !directory,
                     first: cluster,
                     size,
+                    start,
                     slot,
                 })?;
                 if !short.eq_ignore_ascii_case(&name) {
@@ -797,6 +860,7 @@ impl<'a> Scan<'a, '_> {
                         unlockable: false,
                         first: 0,
                         size: 0,
+                        start,
                         slot,
                     })?;
                 }
@@ -1014,40 +1078,16 @@ impl ArchiveEditor for FatEditor {
         bytes: &[u8],
         changes: &BTreeMap<usize, Payload<'_>>,
         adds: &[(String, Vec<u8>)],
-        deleted: &std::collections::BTreeSet<usize>,
+        deleted: &BTreeSet<usize>,
         out: &mut dyn Write,
     ) -> Result<()> {
         let mut disk = tempfile::tempfile()?;
         disk.write_all(bytes)?;
-        let options = fatfs::FsOptions::new().time_provider(&FixedDate);
-        disk.rewind()?;
-        let fs = fatfs::FileSystem::new(&mut disk, options)?;
-        {
-            let root = fs.root_dir();
-            // Contents come after their folder.
-            for &index in deleted.iter().rev() {
-                root.remove(&self.entries[index].name)?;
-            }
-            // Release the old chains before any replacement needs to grow.
-            for (&i, data) in changes {
-                self.validate_size(i, data.len())?;
-                root.open_file(&self.entries[i].name)?.truncate()?;
-            }
-            for (&i, data) in changes {
-                let mut file = root.open_file(&self.entries[i].name)?;
-                data.write_to(&mut file)?;
-                file.flush()?;
-            }
+        if !changes.is_empty() || !deleted.is_empty() {
+            self.change_entries(&mut disk, bytes, changes, deleted)?;
         }
-        fs.unmount()?;
         if !adds.is_empty() {
             self.add_entries(&mut disk, bytes, adds)?;
-        }
-        // Replacements keep the stored modification time and date.
-        for &i in changes.keys() {
-            let at = self.entries[i].slot + 22;
-            disk.seek(SeekFrom::Start(at as u64))?;
-            disk.write_all(&bytes[at..at + 4])?;
         }
         if let Some((source, backup)) = self.fsinfo_backup {
             let mut hints = [0u8; 8];
