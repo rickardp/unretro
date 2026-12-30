@@ -28,6 +28,96 @@ pub fn is_lha_archive(data: &[u8]) -> bool {
     lzh::detect(data)
 }
 
+/// Check for a self-extracting program of `LHarc` or `LHA` (DOS) or `LhA`
+/// (Amiga) with its archive.
+#[must_use]
+pub fn is_lha_self_extractor(data: &[u8]) -> bool {
+    lzh::detect_self_extractor(data)
+}
+
+#[cfg(feature = "dos")]
+const MAX_PARTS: usize = 999;
+
+// Larger than any header a real archive has; one that is still unreadable
+// with this much behind it is no header cut by the end of a part.
+#[cfg(feature = "dos")]
+const MAX_CUT_HEADER: usize = 128 * 1024;
+
+// "NAME.1" or "NAME.001": the base name, the number and its width.
+#[cfg(feature = "dos")]
+fn part_name(name: &str) -> Option<(&str, usize, usize)> {
+    let (base, digits) = name.rsplit_once('.')?;
+    let valid = !base.is_empty()
+        && matches!(digits.len(), 1..=3)
+        && digits.bytes().all(|byte| byte.is_ascii_digit());
+    let number = valid.then(|| digits.parse().ok())??;
+    Some((base, number, digits.len()))
+}
+
+/// Whether `name` can be the first part of an archive cut into pieces.
+#[cfg(feature = "dos")]
+#[must_use]
+pub fn is_first_part(name: &str) -> bool {
+    part_name(name).is_some_and(|(_, number, _)| number == 1)
+}
+
+/// Position of a later piece of a cut archive whose first piece exists.
+#[cfg(feature = "dos")]
+#[must_use]
+pub fn volume_position(name: &str, data: &[u8], has_file: &dyn Fn(&str) -> bool) -> Option<usize> {
+    let (base, number, width) = part_name(name)?;
+    // A piece has no signature; compressed data at least is not text.
+    let binary = data.iter().take(64).any(|&byte| byte >= 0x80);
+    let is_part = number > 1 && binary && has_file(&format!("{base}.{:0width$}", 1));
+    is_part.then(|| number - 1)
+}
+
+// The whole archive that `data`, the part called `name`, begins, and the names
+// of the other parts. `None` unless the parts end where the archive does, so
+// that files which only have a fitting name are left alone.
+#[cfg(feature = "dos")]
+fn join_parts(
+    data: &[u8],
+    name: &str,
+    sibling: &dyn Fn(&str) -> Option<Vec<u8>>,
+) -> Option<(Vec<u8>, Vec<String>)> {
+    let (base, 1, width) = part_name(name)? else {
+        return None;
+    };
+    let start = lzh::parse(data).ok()?.start;
+    let (mut pos, mut end) = lzh::walk(data, start);
+    let mut joined = Vec::new();
+    let mut names = Vec::new();
+    let mut whole = None;
+    while end != lzh::ChainEnd::Marker && names.len() < MAX_PARTS {
+        let name = format!("{base}.{:0width$}", names.len() + 2);
+        let Some(part) = sibling(&name).filter(|part| !part.is_empty()) else {
+            break;
+        };
+        if joined.is_empty() {
+            joined.extend_from_slice(data);
+        }
+        joined.extend_from_slice(&part);
+        names.push(name);
+        (pos, end) = lzh::walk(&joined, pos);
+        let rest = joined.get(pos..).unwrap_or(&[]);
+        match end {
+            lzh::ChainEnd::Unfinished => {
+                let readable = lzh::has_header(rest);
+                if !readable && rest.len() > MAX_CUT_HEADER {
+                    break;
+                }
+            }
+            lzh::ChainEnd::Marker if rest.iter().any(|&byte| byte != 0) => break,
+            _ => whole = Some((joined.len(), names.len())),
+        }
+    }
+    let (len, count) = whole?;
+    joined.truncate(len);
+    names.truncate(count);
+    Some((joined, names))
+}
+
 struct LhaEntry {
     path: String,
     data: Vec<u8>,
@@ -45,6 +135,27 @@ pub struct LhaContainer {
 }
 
 impl LhaContainer {
+    /// Open the archive whose first part is `data`, called `name`; also returns
+    /// the names of the other parts. `sibling` is asked for them by name, in
+    /// the same directory as `name`. Without all parts, `data` is read alone.
+    ///
+    /// # Errors
+    ///
+    /// Fails if `data` does not begin an LHA archive.
+    #[cfg(feature = "dos")]
+    pub fn from_parts(
+        data: &[u8],
+        prefix: String,
+        depth: u32,
+        name: &str,
+        sibling: &dyn Fn(&str) -> Option<Vec<u8>>,
+    ) -> Result<(Self, Vec<String>)> {
+        match join_parts(data, name, sibling) {
+            Some((joined, names)) => Ok((Self::from_bytes(&joined, prefix, depth)?, names)),
+            None => Ok((Self::from_bytes(data, prefix, depth)?, Vec::new())),
+        }
+    }
+
     /// Open an LHA archive from bytes.
     pub fn from_bytes(data: &[u8], prefix: String, _depth: u32) -> Result<Self> {
         let mut archive = lzh::parse(data)?;
@@ -356,6 +467,154 @@ mod tests {
         assert_eq!(container.entries.len(), 1);
         let message = container.skipped_entries().unwrap();
         assert!(message.contains("incomplete"), "{message}");
+    }
+
+    // An MZ program whose load image is `len` bytes.
+    fn dos_program(len: usize, text: &[u8]) -> Vec<u8> {
+        let mut program = vec![0x90; len];
+        program[..2].copy_from_slice(b"MZ");
+        program[2..4].copy_from_slice(&((len % 512) as u16).to_le_bytes());
+        program[4..6].copy_from_slice(&(len.div_ceil(512) as u16).to_le_bytes());
+        program[36..36 + text.len()].copy_from_slice(text);
+        program
+    }
+
+    fn assert_opens(program: &[u8], gap: usize) {
+        let archive = stored_archive(b"a.txt", b"data", 4);
+        let whole = [program, &vec![0; gap], &archive].concat();
+        assert!(is_lha_self_extractor(&whole));
+        assert_eq!(paths(&open(&whole)), ["a.txt"]);
+    }
+
+    #[test]
+    fn self_extractors_are_detected() {
+        // LHA 2.x and LHarc 1.13L: behind the load image.
+        for len in [1024, 1636, 1945] {
+            assert_opens(&dos_program(len, b""), 0);
+        }
+        assert_opens(&dos_program(1869, b""), 6);
+
+        // Small LHarc programs: no usable image size, known by their name.
+        let mut small = vec![0x90; 1263];
+        small[..6].copy_from_slice(b"\xEB\x60\x01\x06 $");
+        for name in [
+            &b"LHarc's SFX 1.13S"[..],
+            b"LHARC SFX  v1.14",
+            b"LH's SFX 2.05 S",
+        ] {
+            small[6..6 + name.len()].copy_from_slice(name);
+            assert_opens(&small, 0);
+        }
+        // The same inside an MZ whose image covers the archive as well.
+        let mut wrapped = dos_program(1295, b"  LHarc's SFX 1.13S");
+        wrapped[4] = 0xFF;
+        assert_opens(&wrapped, 0);
+
+        // Amiga LhA.
+        let mut hunk = vec![0; 5352];
+        hunk[2..4].copy_from_slice(&[3, 0xF3]);
+        hunk[44..48].copy_from_slice(b"SFX!");
+        assert_opens(&hunk, 0);
+    }
+
+    #[test]
+    fn programs_with_an_archive_elsewhere_are_not_claimed() {
+        let archive = stored_archive(b"a.txt", b"data", 4);
+        let far = [&dos_program(1636, b"")[..], &[0x55; 17], &archive].concat();
+        assert!(!is_lha_self_extractor(&far));
+        let mut inside = dos_program(1636, b"");
+        inside[600..600 + archive.len()].copy_from_slice(&archive);
+        assert!(!is_lha_self_extractor(&inside));
+        let named = dos_program(1636, b"LHA's SFX 2.13S");
+        assert!(!is_lha_self_extractor(&named));
+        for len in 0..64 {
+            assert!(!is_lha_self_extractor(&named[..len]));
+        }
+        let mut hunk = vec![0, 0, 3, 0xF3];
+        hunk.extend_from_slice(&[0; 2000]);
+        hunk.extend_from_slice(&archive);
+        assert!(!is_lha_self_extractor(&hunk));
+    }
+
+    #[test]
+    fn truncated_first_file_is_reported() {
+        let archive = stored_archive(b"a.txt", b"0123456789", 10);
+        let mut whole = dos_program(1636, b"LHA's SFX 2.13S");
+        whole.extend_from_slice(&archive[..archive.len() - 5]);
+        assert!(is_lha_self_extractor(&whole));
+        let container = open(&whole);
+        assert!(container.entries.is_empty());
+        assert!(container.skipped_entries().unwrap().contains("incomplete"));
+    }
+
+    #[cfg(feature = "dos")]
+    mod parts {
+        use super::*;
+
+        fn read(parts: &[Vec<u8>], first: &str) -> (LhaContainer, Vec<String>) {
+            let (base, _, width) = part_name(first).unwrap();
+            LhaContainer::from_parts(&parts[0], "set".into(), 1, first, &|name| {
+                let (other, number, w) = part_name(name).unwrap();
+                assert_eq!((other, w.max(width)), (base, w));
+                parts.get(number - 1).cloned()
+            })
+            .unwrap()
+        }
+
+        fn sample() -> Vec<u8> {
+            let mut one = stored_archive(b"a.bin", &[0xA5; 90], 90);
+            one.pop();
+            let two = stored_archive(b"b.bin", &[0x5A; 70], 70);
+            [&dos_program(1636, b"LHA's SFX 2.13L")[..], &one, &two].concat()
+        }
+
+        #[test]
+        fn cut_anywhere() {
+            let whole = sample();
+            for size in [1700, 1753, 1760, 1800, whole.len() - 1] {
+                let mut parts = vec![whole[..size].to_vec()];
+                parts.extend(whole[size..].chunks(40).map(<[u8]>::to_vec));
+                let (container, names) = read(&parts, "SET.1");
+                assert_eq!(paths(&container), ["a.bin", "b.bin"], "{size}");
+                assert!(container.skipped_entries().is_none());
+                assert_eq!(names.len(), parts.len() - 1, "{size}");
+                assert_eq!(names[0], "SET.2");
+            }
+            let parts = [whole[..1700].to_vec(), whole[1700..].to_vec()];
+            assert_eq!(read(&parts, "SET.001").1, ["SET.002"]);
+        }
+
+        #[test]
+        fn unrelated_or_missing_parts_are_left_alone() {
+            let whole = sample();
+            // Complete: nothing else is asked for.
+            let (container, names) = read(&[whole.clone(), vec![0xFF; 50]], "SET.1");
+            assert_eq!((container.entries.len(), names.len()), (2, 0));
+            // Cut, but the next file does not end the archive.
+            for next in [vec![], vec![0xFF; 20], vec![0; 200], vec![0xFF; 200]] {
+                let mut next = next;
+                next.extend_from_slice(b"text");
+                let (container, names) = read(&[whole[..1800].to_vec(), next], "SET.1");
+                assert_eq!(paths(&container), ["a.bin"]);
+                assert!(container.skipped_entries().unwrap().contains("incomplete"));
+                assert!(names.is_empty());
+            }
+        }
+
+        #[test]
+        fn names() {
+            assert!(is_first_part("A.1") && is_first_part("a.b.001"));
+            for name in ["1", ".1", "a.2", "a.0001", "a.+1", "a.", "a.10"] {
+                assert!(!is_first_part(name), "{name}");
+            }
+            let exists = |name: &str| name == "a.1" || name == "b.001";
+            assert_eq!(volume_position("a.3", &[0x80], &exists), Some(2));
+            assert_eq!(volume_position("b.012", &[0x80], &exists), Some(11));
+            assert_eq!(volume_position("a.3", b"text", &exists), None);
+            assert_eq!(volume_position("a.0", &[0x80], &exists), None);
+            assert_eq!(volume_position("a.1", &[0x80], &exists), None);
+            assert_eq!(volume_position("c.2", &[0x80], &exists), None);
+        }
     }
 
     #[test]

@@ -18,6 +18,14 @@ const SEARCH_LIMIT: usize = 262_144;
 // specification states no such limit). The entry walk needs none: its
 // headers do not overlap.
 const SEARCH_WORK: u64 = 4 * SEARCH_LIMIT as u64;
+
+// Self-extractors (container.md 9.3): bytes seen between the program image and
+// the first header (at most 6), the part searched for the banner, the largest
+// stub (5596 bytes known) and the headers tried in it.
+const IMAGE_GAP: usize = 16;
+const BANNER_LIMIT: usize = 96;
+const STUB_LIMIT: usize = 16_384;
+const STUB_CANDIDATES: usize = 16;
 // Charged per strict test for the fixed part and the level 0/1 checksum.
 const BASE_COST: u64 = 256;
 // Longest stored path accepted (container.md 10 item 12).
@@ -590,6 +598,11 @@ pub(super) fn starts_archive(data: &[u8]) -> bool {
     quick_test(data, 0, false) && parse_header(data, &mut 0).is_some()
 }
 
+#[cfg(feature = "dos")]
+pub(super) fn has_header(data: &[u8]) -> bool {
+    parse_header(data, &mut 0).is_some()
+}
+
 // Prefix search of container.md 9.2: the first candidate that passes the
 // strict test, and the work spent. At most `SEARCH_LIMIT` quick tests; the
 // strict tests end once they have cost `SEARCH_WORK`, the last one being
@@ -614,11 +627,115 @@ fn search(data: &[u8]) -> (Option<usize>, u64) {
     (None, work)
 }
 
+// End of the load image of an MZ program, if the input goes on behind it.
+fn mz_image_end(data: &[u8]) -> Option<usize> {
+    let head = data.first_chunk::<6>()?;
+    if !head.starts_with(b"MZ") {
+        return None;
+    }
+    let last = usize::from(u16::from_le_bytes([head[2], head[3]]));
+    let pages = usize::from(u16::from_le_bytes([head[4], head[5]]));
+    let end = match last {
+        0 => pages * 512,
+        1..=511 => pages.checked_sub(1)? * 512 + last,
+        _ => return None,
+    };
+    (end >= 28 && end < data.len()).then_some(end)
+}
+
+// The names by which the small self-extractors of LHarc and LHA (DOS) and
+// LhA (Amiga) show themselves.
+fn has_banner(data: &[u8]) -> bool {
+    let head = data.get(..BANNER_LIMIT).unwrap_or(data);
+    if head.starts_with(&[0, 0, 3, 0xF3]) {
+        return head.windows(4).any(|text| text == b"SFX!");
+    }
+    head.windows(2)
+        .enumerate()
+        .filter(|(_, text)| text.eq_ignore_ascii_case(b"LH"))
+        .any(|(at, _)| {
+            let name = head.get(at + 2..).unwrap_or(&[]);
+            name.get(..10)
+                .unwrap_or(name)
+                .windows(4)
+                .any(|text| text == b" SFX")
+        })
+}
+
+// First header behind a known kind of self-extractor (container.md 9.3).
+pub(super) fn self_extractor(data: &[u8]) -> Option<usize> {
+    let rest = |offset: usize| data.get(offset..).unwrap_or(&[]);
+    let head = |offset: usize| {
+        let rest = rest(offset);
+        rest.get(..SEARCH_LIMIT).unwrap_or(rest)
+    };
+    let mut work = 0u64;
+    if let Some(end) = mz_image_end(data) {
+        let found = (end..=end + IMAGE_GAP).find(|&offset| {
+            quick_test(data, offset, false) && strict_test(rest(offset), SEARCH_LIMIT, &mut work)
+        });
+        if found.is_some() {
+            return found;
+        }
+    }
+    if !has_banner(data) {
+        return None;
+    }
+    let candidates = || (1..STUB_LIMIT).filter(|&offset| quick_test(data, offset, false));
+    candidates()
+        .take(STUB_CANDIDATES)
+        .find(|&offset| strict_test(rest(offset), SEARCH_LIMIT, &mut work))
+        .or_else(|| {
+            // The first file of a truncated or split archive.
+            candidates()
+                .take(STUB_CANDIDATES)
+                .find(|&offset| parse_header(head(offset), &mut work).is_some())
+        })
+}
+
+// Where a walk over the entries stopped.
+#[cfg(feature = "dos")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ChainEnd {
+    Marker,
+    // Directly behind an entry, without a marker.
+    Input,
+    // At a header or data that the input does not hold as a whole.
+    Unfinished,
+}
+
+// Follows the entries from the header at `pos` and returns the offset where
+// the walk stopped, from which it can be resumed on a longer input.
+#[cfg(feature = "dos")]
+pub(crate) fn walk(data: &[u8], mut pos: usize) -> (usize, ChainEnd) {
+    loop {
+        let rest = data.get(pos..).unwrap_or(&[]);
+        match rest.first() {
+            None => return (pos, ChainEnd::Input),
+            Some(0) => return (pos, ChainEnd::Marker),
+            Some(_) => {}
+        }
+        let next = parse_header(rest, &mut 0).and_then(|raw| {
+            let packed = usize::try_from(raw.packed_len).ok()?;
+            let len = raw.header_len.checked_add(packed)?;
+            (len <= rest.len()).then_some(len)
+        });
+        match next {
+            Some(len) => pos += len,
+            None => return (pos, ChainEnd::Unfinished),
+        }
+    }
+}
+
 // Offset of the first entry header: 0 when a valid header starts the input,
-// else the result of the prefix search. An error means "not an LHA archive".
+// else behind a known self-extractor, else the result of the prefix search.
+// An error means "not an LHA archive".
 pub(super) fn locate(data: &[u8]) -> Result<usize> {
     if starts_archive(data) {
         return Ok(0);
+    }
+    if let Some(start) = self_extractor(data) {
+        return Ok(start);
     }
     search(data)
         .0

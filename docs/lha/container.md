@@ -878,6 +878,10 @@ identifier (for example the string "-lh5-" in a message, or a decoy header
 in two known stubs). The strict test rejects these because their checksum
 or their sizes do not fit; no stub-specific knowledge is needed.
 
+This search is not used to recognise files of unknown format: a program can
+carry an LHA archive among its data without being a self-extractor. Section
+9.3 gives the test for that.
+
 The limit of 262,144 bytes is larger than every known self-extractor stub
 (PUBLISHED: the largest known is below that size).
 
@@ -889,6 +893,49 @@ reject an archive preceded by 302 bytes); the search is PUBLISHED behaviour
 of two other LHA tools, which use a quick test only, plus special cases for
 two stubs. The strict test is this specification's replacement for those
 special cases.
+
+### 9.3 Recognising a self-extractor
+
+Input that fails section 9.1 is recognised as a self-extracting archive in
+these cases (**DECISION 34**). "Strict test" is that of section 9.2.
+
+1. **Behind an MZ program.** The input starts with `4D 5A`. With the 16-bit
+   little-endian words B (offset 2) and N (offset 4), the load image ends at
+   E = 512 N if B = 0, else E = 512 (N - 1) + B; B above 511 is invalid. E
+   lies inside the input, and a header at E + g, 0 <= g <= 16, passes the
+   strict test.
+2. **By name, DOS.** The first 96 bytes hold the letters "LH" in any case,
+   followed within ten bytes by " SFX". The first header below offset 16,384
+   that passes the strict test starts the archive. If none does, the first
+   valid header does, whatever follows it: its file is truncated.
+3. **By name, Amiga.** The input starts with `00 00 03 F3` (a load file) and
+   its first 96 bytes hold "SFX!". Then as in case 2.
+
+Observed (EXPERIMENT, 139 real files):
+
+| Program | Name in the program | First header |
+|---|---|---|
+| LHA 2.05 to 2.54, MZ | "LH's SFX 2.05 S", "LHa's SFX 2.10L", "LHA's SFX 2.13S" ... at offset 36 | E exactly (1635 to 2010) |
+| LHarc 1.13 large, MZ | "LHarc's SFX 1.13L" at offset 37 | E + 1, once E + 6 (E = 1869) |
+| LHarc 1.12 to 1.14 small, `.COM` | "LHarc's SFX 1.13S", "LHARC SFX  v1.14" at offset 6 | 1260 or 1263 |
+| the same with a 32-byte MZ header | at offset 38 | 1295; E is the end of the file |
+| Amiga LhA, load file | "SFX!" at offset 44 | 5352 or 5596, behind an overlay block (`00 00 03 F5`) |
+
+The byte or bytes between E and the header in the LHarc 1.13 large form are
+a stored command name and its terminator.
+
+Windows self-extractors (NE, PE) are not recognised; no specimen was found.
+
+### 9.4 Archives cut into numbered files
+
+An archive, usually a self-extracting one, can be cut into `NAME.1`,
+`NAME.2`, ... to fit disks (one set was seen, with an installer that joins the
+files before running them). The pieces have no header of their own; their
+concatenation is the archive. A reader may join them (**DECISION 35**) when
+the first piece does not reach the end marker, and only if the entries of the
+joined input then lead exactly to an end marker with nothing but `00` bytes
+behind it, or to the end of the last piece. Otherwise the first piece is read
+alone and the other files are left as they are.
 
 ## 10. Safety requirements for untrusted input
 

@@ -223,8 +223,8 @@ Invalid combinations raise `ValueError`:
   Files with an unreadable data fork (encrypted, corrupt, unsupported method) are left
   out with a warning; see the StuffIt section of the usage guide.
 - `ContainerFormat.Lha` covers LHA/LZH archives (header levels 0-3; methods `-lh0-`,
-  `-lh1-`, `-lh4-` to `-lh7-`, `-lz4-`, `-lzs-`, `-lz5-`), decoded natively (written
-  from the specification in [docs/lha/](../../docs/lha/README.md)). Entries that are
+  `-lh1-`, `-lh4-` to `-lh7-`, `-lz4-`, `-lzs-`, `-lz5-`) and self-extracting DOS and
+  Amiga programs, also cut into `NAME.1`, `NAME.2`, ..., decoded natively (written from the specification in [docs/lha/](../../docs/lha/README.md)). Entries that are
   corrupt or use an unsupported method are left out with a warning; see the LHA
   section of the usage guide.
 - `ContainerFormat.Compress` covers Unix `compress` (`.Z`) files, decoded natively: one

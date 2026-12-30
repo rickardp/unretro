@@ -41,8 +41,10 @@ use crate::formats::common::zip::{ZipContainer, is_embedded_zip_archive, is_zip_
 
 #[cfg(feature = "amiga")]
 use crate::formats::amiga::adf::{AdfContainer, is_adf_image};
+#[cfg(all(feature = "amiga", feature = "dos"))]
+use crate::formats::amiga::lha;
 #[cfg(feature = "amiga")]
-use crate::formats::amiga::lha::{LhaContainer, is_lha_archive};
+use crate::formats::amiga::lha::{LhaContainer, is_lha_archive, is_lha_self_extractor};
 
 #[cfg(any(feature = "macintosh", feature = "dos"))]
 use crate::compat::Cow;
@@ -2631,6 +2633,13 @@ fn open_file_set(
             )?;
             (Box::new(opened), full_names(&parts))
         }
+        #[cfg(feature = "amiga")]
+        Some(ContainerFormat::Lha) if lha::is_first_part(last_path_component(path)) => {
+            let name = last_path_component(path);
+            let (opened, parts) =
+                LhaContainer::from_parts(data, prefix, depth, name, &|name| named(name, |_| true))?;
+            (Box::new(opened), full_names(&parts))
+        }
         _ => return Ok(None),
     };
     Ok(Some(Box::new(MultipartContainer { inner, consumed })))
@@ -2660,6 +2669,8 @@ fn file_set_position(path: &str, data: &[u8], container: &dyn Container) -> Opti
         msi::volume_position,
         #[cfg(feature = "macintosh")]
         vise::volume_position,
+        #[cfg(feature = "amiga")]
+        lha::volume_position,
     ]
     .iter()
     .find_map(|position| position(name, data, &has_file))
@@ -3230,6 +3241,12 @@ pub fn detect_format(path: &str, data: Option<&[u8]>) -> Option<ContainerFormat>
         if is_installshield_cabinet(data) {
             return Some(ContainerFormat::InstallShieldCab);
         }
+    }
+
+    // After the installers, which are more specific programs.
+    #[cfg(feature = "amiga")]
+    if is_lha_self_extractor(data) {
+        return Some(ContainerFormat::Lha);
     }
 
     // After the magic-number formats: needs the DOS signature plus a

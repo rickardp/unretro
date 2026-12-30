@@ -226,6 +226,7 @@ against the test data, fix the specification first.
   `tests/lha_fixtures.rs` checks them through the public API, and the unit tests under
   `lzh/` check the header parser and each decoder. Forms the specification describes
   that no fixture holds (and hostile inputs) are built byte by byte in those tests.
+  Self-extractors are built there too, with a dummy program of the documented shape.
 - The same tests also check `corpus/lha` of the samples repository when
   `UNRETRO_SAMPLES` is set (a manifest of what other tools found in the samples' LHA
   archives). Unset, they print a skip notice and pass:

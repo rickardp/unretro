@@ -23,6 +23,8 @@ pub(crate) use {
     header::{WINDOWS_EPOCH, edit_header},
 };
 
+#[cfg(feature = "dos")]
+pub(crate) use header::{ChainEnd, walk};
 use window::Window;
 
 // What the five-byte method identifier selects (container.md 3.3).
@@ -140,6 +142,17 @@ pub(crate) struct LzhArchive {
 // for format sniffing.
 pub(crate) fn detect(data: &[u8]) -> bool {
     header::starts_archive(data)
+}
+
+// True for the known self-extractors (container.md 9.3).
+pub(crate) fn detect_self_extractor(data: &[u8]) -> bool {
+    header::self_extractor(data).is_some()
+}
+
+// True when a valid header starts `data`, whose contents may be cut off.
+#[cfg(feature = "dos")]
+pub(crate) fn has_header(data: &[u8]) -> bool {
+    header::has_header(data)
 }
 
 pub(crate) fn parse(data: &[u8]) -> Result<LzhArchive> {

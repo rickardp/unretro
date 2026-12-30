@@ -78,7 +78,7 @@ with `std` and the format features you need.
 | `common` | ZIP, GZIP, BZIP2, TAR, cpio, Unix compress (`.Z`) |
 | `xz` | XZ, legacy LZMA (`.lzma`) |
 | `macintosh` | HFS (incl. MFS, HFS Plus, HFSX), Apple Partition Map, StuffIt, CompactPro, BinHex, MacBinary, AppleSingle, AppleDouble, Resource Fork, xar (`.xar`, installer `.pkg` with gzip, bzip2 or pbzx payloads), Installer VISE, Apple Installer tomes |
-| `amiga` | LHA/LZH, ADF (OFS/FFS disk images) |
+| `amiga` | LHA/LZH (also self-extracting), ADF (OFS/FFS disk images) |
 | `game` | SCUMM (incl. `MONSTER.SOU` speech bundles), iMUSE bundles, WAD, PAK, Wolf3D |
 | `dos` | FAT, MBR, GPT, ISO 9660 (Joliet, Rock Ridge, High Sierra, El Torito boot images, multi-session, raw 2352-byte and XA 2056/2336-byte sectors), UDF, RAR, ARJ, FreeArc, Microsoft CAB, InstallShield (`.Z`, cabinets, self-extractors), NSIS, Inno Setup, Wise and Windows Installer (`.msi`, `.msm`) installers, Microsoft COMPRESS (`SZDD`, `KWAJ`), CUE/BIN CD images, Nero NRG disc images |
 | `next` | NeXT disk labels, UFS (UFS1: NeXTSTEP, OPENSTEP, Rhapsody, BSD) |
@@ -101,7 +101,7 @@ existing feature lists. ARJ (methods 0-4) is decoded natively wherever `dos` is 
 including `no_std` and `wasm32`, and so is FreeArc (every built-in method of
 versions 0.24 to 0.67, and self-extractors; not encryption or external programs), from the
 specification in [docs/freearc/](docs/freearc/README.md). LHA/LZH (header levels 0-3; methods `-lh0-`, `-lh1-`,
-`-lh4-` to `-lh7-`, `-lz4-`, `-lzs-`, `-lz5-`) is decoded natively wherever `amiga` is
+`-lh4-` to `-lh7-`, `-lz4-`, `-lzs-`, `-lz5-`; also self-extracting DOS and Amiga programs) is decoded natively wherever `amiga` is
 enabled, including `no_std` and `wasm32`; the reader was written from the format
 specification in [docs/lha/](docs/lha/README.md).
 

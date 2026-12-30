@@ -1224,9 +1224,16 @@ and `wasm32` builds; the reader was written from the format specification in
 
 - Header levels 0, 1, 2 and 3, including extended headers and 64-bit sizes. Detected by
   a valid entry header at offset 0 (signature, header level and header checksum or
-  CRC), not by the `-lh` / `-lz` signature alone. Self-extracting archives and files
-  with other data before the first header are not detected, nor are archives whose
-  first entry uses a `-pm` method.
+  CRC), not by the `-lh` / `-lz` signature alone. Files with other data before the first
+  header are not detected, except self-extractors, nor are archives whose first entry
+  uses a `-pm` method.
+- Self-extracting archives of LHarc and LHA for DOS (`.exe`, `.com`) and of LhA for the
+  Amiga (`.run`) are read like the archive they carry; the program itself is not listed.
+  They cannot be edited. Windows (NE, PE) self-extractors are not detected.
+- An archive cut into `NAME.1`, `NAME.2`, ... (or `NAME.001`, ...) opens as one archive
+  from its first file when all parts are there (with the `dos` feature as well). If a part
+  is missing, the first file yields what it holds and reports the rest, and the other
+  parts stay plain files. As with other sets, data passed as bytes has no siblings.
 - Compression methods `-lh0-` and `-lz4-` (stored), `-lh1-`, `-lh4-`, `-lh5-`, `-lh6-`,
   `-lh7-`, `-lzs-` and `-lz5-`. The method is reported as `compression_method`
   (`lh5`, `lzs`, ...); stored entries report none.

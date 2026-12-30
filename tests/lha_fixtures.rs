@@ -645,3 +645,66 @@ mod built {
         );
     }
 }
+
+// Self-extractors cut into numbered files, read through the loader.
+mod split {
+    use unretro::{EntryType, Loader, VisitAction};
+
+    fn self_extractor() -> Vec<u8> {
+        let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/lha/m-lh5-l0.lha");
+        let mut program = vec![0x90u8; 1636];
+        program[..6].copy_from_slice(&[b'M', b'Z', 100, 0, 4, 0]);
+        program.extend(std::fs::read(fixture).unwrap());
+        program
+    }
+
+    fn list(dir: &std::path::Path) -> Vec<String> {
+        let mut paths = Vec::new();
+        let report = Loader::from_path(dir)
+            .visit_with_report(EntryType::All, |entry| {
+                let path = std::path::Path::new(entry.path).strip_prefix(dir).unwrap();
+                paths.push(path.to_str().unwrap().replace('\\', "/"));
+                Ok(VisitAction::Continue)
+            })
+            .unwrap();
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        paths.sort();
+        paths
+    }
+
+    #[test]
+    fn parts_open_as_one_archive() {
+        let dir = tempfile::tempdir().unwrap();
+        let whole = self_extractor();
+        for (number, part) in whole.chunks(2000).enumerate() {
+            std::fs::write(dir.path().join(format!("SET.{}", number + 1)), part).unwrap();
+        }
+        std::fs::write(dir.path().join("SET.99"), b"\xFFother").unwrap();
+        let paths = list(dir.path());
+        assert!(paths.contains(&"SET.99".to_string()));
+        assert!(paths.contains(&"SET.1/TEXT.TXT".to_string()), "{paths:?}");
+        assert!(
+            !paths.iter().any(|path| path.starts_with("SET.2")),
+            "{paths:?}"
+        );
+        assert!(
+            !paths.iter().any(|path| path.starts_with("SET.3")),
+            "{paths:?}"
+        );
+    }
+
+    #[cfg(feature = "edit")]
+    #[test]
+    fn editing_a_self_extractor_is_refused() {
+        let whole = self_extractor();
+        for bytes in [whole.clone(), whole[..4000].to_vec()] {
+            let edited = Loader::from_bytes(bytes, "set.exe")
+                .edit()
+                .and_then(|mut edit| {
+                    edit.replace("TEXT.TXT", b"new")?;
+                    edit.commit_bytes()
+                });
+            assert!(edited.is_err());
+        }
+    }
+}
