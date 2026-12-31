@@ -153,6 +153,13 @@ another decoder. Keep it that way, and extend the specification first. `testdata
 and `testdata/freearc-codecs/` hold synthetic archives and streams (see their `README.md`);
 `tests/freearc_fixtures.rs` checks archives through the public API.
 
+The 7z reader and writer (`src/formats/dos/sevenzip.rs`, `sevenzip/edit.rs`,
+`sevenzip/encode.rs`) are clean-room as well: they are written only from the specifications in
+`docs/7z/`, without consulting 7-Zip's source or another implementation.
+Keep it that way, and extend the specification first. `testdata/7z/` holds synthetic
+archives and what they contain (see its `README.md`); `tests/sevenzip_fixtures.rs` checks
+them through the public API.
+
 The Microsoft CAB (`src/formats/dos/cab.rs`) and InstallShield
 (`src/formats/dos/installshield/`) readers are clean-room implementations of the
 specifications in `docs/cab/` and `docs/installshield/`, written like the StuffIt reader's.
@@ -169,7 +176,10 @@ UNRETRO_SAMPLES=/path/to/unretro-samples/data cargo test --all-features --test c
 The HFS Plus/HFSX reader (`src/formats/macintosh/hfsplus.rs`) is clean-room as well: it
 is written from Apple Technical Note TN1150 "HFS Plus Volume Format" and from black-box
 experiments with `hdiutil` and mounted volumes, without consulting the source of any
-HFS Plus implementation. Keep it that way. `testdata/hfsplus/` holds images made by
+HFS Plus implementation. Keep it that way. Transparent compression (`hfsplus/decmpfs.rs`)
+follows `docs/hfsplus/decmpfs.md`, which rests on black-box experiments alone. The LZFSE
+and LZVN decoders (`src/formats/common/lzfse.rs`) are written only from the prose
+specification in `docs/lzfse/`. `testdata/hfsplus/` holds images made by
 macOS with `manifest.tsv` (expected paths, sizes and FNV-1a 64 hashes; see its
 `README.md`); `tests/hfsplus_fixtures.rs` checks them through the public API, and the
 unit tests in `hfsplus.rs` and `hfs.rs` cover synthetic and hostile volumes.
@@ -201,7 +211,8 @@ fixture: use tools that write to and read from regular files.
 
 The whole RAR reader is clean-room: the container readers and decoders in
 `src/formats/dos/rar_native/` (`container4.rs`, `container5.rs`, `rar15.rs`, `rar20.rs`,
-`rar29.rs` with its PPMd model `ppmd.rs` and its filters `filters.rs`, `rar5.rs`) and
+`rar29.rs` with its PPMd blocks `ppmd.rs`, whose model is `src/formats/common/ppmd.rs`,
+and its filters `filters.rs`, `rar5.rs`) and
 the glue in `src/formats/dos/rar.rs` (the RAR 1.3/1.4 container, volume sets, limits,
 diagnostics) are written only from the prose specifications in `docs/rar/` (see its
 `README.md`). Do not consult the source of any RAR implementation when changing them;
@@ -265,10 +276,10 @@ wrong against the test data, fix the specification first.
 | xar | `src/formats/macintosh/xar.rs`, `xar/` | [xar wiki](https://github.com/mackyle/xar/wiki/xarformat) | `testdata/xar/`, `tests/xar_edit.rs`, unit tests |
 | pbzx | `src/formats/macintosh/pbzx.rs` | none; derived from the output of `pkgbuild` and `aa`, see the comments in the source | `testdata/pbzx/`, `tests/pbzx_fixtures.rs`, unit tests |
 | Installer package layouts, NeXT tar | `src/formats/common/tar.rs`, `compress.rs` | none for NeXT's 225-byte names and split `.tar.Z`; derived from packages, see the comments in the source | `testdata/pkg/`, `tests/pkg_fixtures.rs`, unit tests |
-| Long-filename ADF volumes (`DOS\6`, `DOS\7`) and the ADF editor | `src/formats/amiga/adf.rs`, `adf/edit.rs`, `adf/edit/` | `docs/adf/` | `testdata/adf/`, `tests/adf_folder_edit.rs` (with a volume checker of its own; also runs `xdftool` of amitools where installed), `tests/floppy_edit.rs`, unit tests |
 | WAD2/WAD3 | `src/formats/game/wad2.rs`, `flat.rs` | [Quake Specs 3.4, chapter 7](https://www.gamers.org/dEngine/quake/spec/quake-spec34/qkspec_7.htm), [WAD3 at TWHL](https://twhl.info/wiki/page/Specification:_WAD3), [Unofficial WAD3 specification](https://yuraj.ucoz.com/half-life-formats.pdf) | `tests/game_archive_fixtures.rs`, unit tests, `unretro-samples` `data/game/` |
 | Build GRP | `src/formats/game/grp.rs`, `flat.rs` | [Ken Silverman's Build page](https://advsys.net/ken/build.htm), [ModdingWiki](https://moddingwiki.shikadi.net/wiki/GRP_Format) | as WAD2/WAD3 |
 | Descent HOG | `src/formats/game/hog.rs`, `flat.rs` | Descent Developer Network for [Descent 1 and 2](https://web.archive.org/web/20041205130651/http://www.descent2.com/ddn/specs/hog/) and [Descent 3](https://web.archive.org/web/2005/http://www.descent-3.com/ddn/specs/hog/), [ModdingWiki](https://moddingwiki.shikadi.net/wiki/HOG_Format) | as WAD2/WAD3 |
+| Long-filename ADF volumes (`DOS\6`, `DOS\7`) and the ADF editor | `src/formats/amiga/adf.rs`, `adf/edit.rs`, `adf/edit/` | `docs/adf/` | `testdata/adf/`, `tests/adf_folder_edit.rs` (with a volume checker of its own; also runs `xdftool` of amitools where installed), `tests/floppy_edit.rs`, unit tests |
 | CUE/BIN | `src/formats/dos/cue.rs` (track-file lookup in `src/loader.rs`) | `docs/cue/` | `testdata/cue/`, `tests/cue_fixtures.rs` |
 | CD-TEXT and WAVE audio tracks | `src/formats/dos/cdtext.rs`, `src/formats/dos/wav.rs` | `docs/cdtext/` | `tests/cd_audio.rs`, `tests/optical_track_edit.rs`, unit tests |
 | Nero NRG | `src/formats/dos/nrg.rs` (probe order in `detect_format`, `src/loader.rs`) | `docs/nrg/` | `testdata/nrg/` (generated from the specification alone, independently of the reader), `tests/nrg_fixtures.rs` (those fixtures, and NRG images built around `testdata/iso/`), unit tests built from the specification's test vectors |
@@ -404,7 +415,7 @@ cargo release patch --execute
 
 Substitute `minor` or `major` as appropriate, or pass an explicit `X.Y.Z`. What happens:
 
-1. Workspace version in `Cargo.toml` is bumped — both the `unretro` crate and the `unretro-python` wheel inherit it (via `version.workspace = true` and `pyproject.toml`'s `dynamic = ["version"]`), so crates.io, PyPI, and the `--version` output stay in lockstep automatically.
+1. Workspace version in `Cargo.toml` is bumped — both the `unretro` crate and the `unretro-python` wheel inherit it (via `version.workspace = true` and `pyproject.toml`'s `dynamic = ["version"]`), so crates.io, PyPI, and Python's `__version__` stay in lockstep automatically.
 2. `cargo publish --dry-run` runs locally to catch packaging regressions before the tag lands.
 3. A single bump commit is created with message `chore: release v{version}`.
 4. An annotated `v{version}` tag is created.
@@ -475,6 +486,7 @@ Each writer has format-specific tests for its admitted layouts. A writer rejects
 | Concatenated streams | Per-stream settings; independent extraction of the complete logical file |
 | UDIF | Compressed run types and the recovered volume |
 | cpio and xar | `cargo test --all-features --test cpio_edit --test xar_edit` on macOS, so that `cpio`, `ditto` and `xar` read the output; `7zz` as well |
+| 7z | `cargo test --all-features --test sevenzip_edit` with `7zz` installed, which tests and lists the output; blocks without changes stay the same bytes |
 | Dates, modes, DOS attributes and Mac metadata | `cargo test --test 'attribute_*'` on macOS with `unar` installed, so that `lsar`, `ditto` and `/usr/bin/tar` read the output |
 | New or removed folders | `cargo test --all-features --test '*folder_edit'` with `unar` and `7zz` installed; a new folder shared by several added files |
 | Filesystem writers | Changed bytes with an independent tool; the allocation map |

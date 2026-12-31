@@ -249,7 +249,7 @@ impl PathIndex {
     }
 
     // Whether `path` finds an entry that no other one shares its path with.
-    #[cfg(all(feature = "dos", any(feature = "macintosh", feature = "common")))]
+    #[cfg(feature = "dos")]
     pub(crate) fn is_alone(&self, path: &str) -> bool {
         self.find(path)
             .is_some_and(|index| !self.repeated.contains_key(&index))

@@ -121,6 +121,8 @@ pub enum PyContainerFormat {
     Hog = 54,
     /// Zstandard-compressed single file.
     Zstd = 55,
+    /// 7z archive.
+    SevenZip = 56,
     /// Amiga hard disk image with a Rigid Disk Block (partitions listed as entries).
     Rdb = 57,
     /// Disk Masher System (DMS) archive of a floppy disk, or of files (FMS).
@@ -193,6 +195,7 @@ impl PyContainerFormat {
             Self::Wad2 => "Quake WAD2/WAD3 File",
             Self::Grp => "Build GRP File",
             Self::Hog => "Descent HOG File",
+            Self::SevenZip => "7z Archive",
             Self::Unknown => "Unknown",
         }
     }
@@ -233,6 +236,7 @@ impl PyContainerFormat {
             | Self::Apm
             | Self::Nrg
             | Self::FreeArc
+            | Self::SevenZip
             | Self::Cab
             | Self::InstallShieldZ
             | Self::InstallShieldCab
@@ -329,6 +333,7 @@ impl From<ContainerFormat> for PyContainerFormat {
             ContainerFormat::Wad2 => Self::Wad2,
             ContainerFormat::Grp => Self::Grp,
             ContainerFormat::Hog => Self::Hog,
+            ContainerFormat::SevenZip => Self::SevenZip,
             ContainerFormat::Unknown => Self::Unknown,
             // `ContainerFormat` is `#[non_exhaustive]`; future variants
             // surface as `Unknown` until the Python bindings are extended.

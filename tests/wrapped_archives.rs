@@ -114,6 +114,91 @@ fn damage_rejects_a_large_file_in_every_mode() {
     }
 }
 
+// A 7z archive with one stored file.
+#[cfg(feature = "dos")]
+fn seven(name: &str, data: &[u8]) -> Vec<u8> {
+    let crc = |data: &[u8]| {
+        let mut crc = flate2::Crc::new();
+        crc.update(data);
+        crc.sum().to_le_bytes()
+    };
+    let size = [&[0xFF][..], &(data.len() as u64).to_le_bytes()].concat();
+    let name: Vec<u8> = format!("{name}\0")
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let header = [
+        &[1, 4, 6, 0, 1, 9][..],
+        &size,
+        &[0, 7, 0x0B, 1, 0, 1, 1, 0, 0x0C],
+        &size,
+        &[0x0A, 1],
+        &crc(data),
+        &[0, 0, 5, 1, 0x11, name.len() as u8 + 1, 0],
+        &name,
+        &[0, 0],
+    ]
+    .concat();
+    let next = [
+        &(data.len() as u64).to_le_bytes()[..],
+        &(header.len() as u64).to_le_bytes(),
+        &crc(&header),
+    ]
+    .concat();
+    let mut out = b"7z\xBC\xAF\x27\x1C\0\x04".to_vec();
+    out.extend(crc(&next));
+    out.extend([&next[..], data, &header].concat());
+    out
+}
+
+#[cfg(feature = "dos")]
+#[test]
+fn a_large_archive_in_a_7z_archive() {
+    let mut plain = Vec::new();
+    std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(&tgz()[..]), &mut plain).unwrap();
+    let packed = seven("d/a.tar", &plain);
+    let load = |data: &[u8]| Loader::from_bytes(data.to_vec(), "a.7z");
+    let visit = |loader: Loader, types| {
+        let (mut files, mut archives) = (Files::new(), Vec::new());
+        let report = loader
+            .visit_with_report(types, |entry| {
+                if entry.container_format == Some(ContainerFormat::Tar) {
+                    let method = entry.metadata.unwrap().compression_method.clone();
+                    assert_eq!(method.as_deref(), Some("stored"));
+                    archives.push((entry.size(), entry.data.len()));
+                } else {
+                    files.insert(entry.path.to_owned(), entry.data.to_vec());
+                }
+                Ok(VisitAction::Continue)
+            })
+            .unwrap();
+        (files, archives, report)
+    };
+
+    let (files, whole, report) = visit(load(&packed), EntryType::All);
+    assert_eq!(files.len(), FILES);
+    assert!(files["a.7z/d/a.tar/d/6"] == data(0));
+    assert_eq!(whole, [(plain.len() as u64, plain.len())]);
+    assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+    // No data shows that it is read in pieces.
+    let announced = visit(load(&packed).announcing_wrapped_archives(), EntryType::All);
+    assert!(announced.0 == files);
+    assert_eq!(announced.1, [(plain.len() as u64, 0)]);
+    assert_eq!(format!("{:?}", announced.2), format!("{report:?}"));
+    let (leaves, none, _) = visit(load(&packed), EntryType::Leaves);
+    assert!(leaves == files && none.is_empty());
+
+    let mut damaged = packed;
+    damaged[32 + plain.len() / 2] ^= 1;
+    for types in [EntryType::All, EntryType::Leaves] {
+        let loader = load(&damaged).announcing_wrapped_archives();
+        let (files, archives, report) = visit(loader, types);
+        assert!(files.is_empty() && archives.is_empty());
+        let message = &report.diagnostics[0].message;
+        assert!(message.contains("fails its CRC check"), "{message}");
+    }
+}
+
 // The sidecars are read by name while their files are visited.
 #[cfg(feature = "macintosh")]
 #[test]

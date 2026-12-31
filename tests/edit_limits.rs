@@ -120,6 +120,40 @@ fn nested_encoding_consumes_the_commit_wide_allowance() {
     );
 }
 
+#[cfg(feature = "dos")]
+#[test]
+fn a_nested_solid_archive_shares_the_allowances() {
+    let source = include_bytes!("../testdata/7z/solid-on.7z");
+    let mut paths = Vec::new();
+    Loader::from_bytes(source.to_vec(), "solid.7z")
+        .with_max_depth(1)
+        .visit(unretro::EntryType::All, |entry| {
+            paths.push(entry.path["solid.7z/".len()..].to_owned());
+            Ok(unretro::VisitAction::Handled)
+        })
+        .unwrap();
+    let root = zip(&[("solid.7z", source), ("beside", b"")]);
+    let stage = |limits| {
+        let mut tx = Loader::from_bytes(root.clone(), "root.zip").edit_with_limits(limits)?;
+        let mut child = tx.container("solid.7z")?;
+        child.replace(&paths[0], [7; 2000])?;
+        tx.commit_bytes()
+    };
+    let length = stage(EditLimits::default()).unwrap().len();
+    let mut limits = EditLimits::default();
+    limits.max_output_bytes = length as u64;
+    limited(stage(limits));
+    let mut limits = EditLimits::default();
+    limits.max_members = 2 + paths.len();
+    limits.max_name_bytes = 1 << 10;
+    stage(limits).unwrap();
+    limits.max_members -= 1;
+    limited(stage(limits));
+    let mut limits = EditLimits::default();
+    limits.max_retained_bytes = source.len() as u64 + 1000;
+    limited(stage(limits));
+}
+
 #[test]
 fn spilled_siblings_reopen_with_distinct_payloads_and_valid_checksums() {
     use std::io::Read;

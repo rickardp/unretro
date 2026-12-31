@@ -11,7 +11,7 @@ Rust and Python transactions also edit existing archives:
 - Replacements retain the original compression method on supported entries.
 - Linux publishes a changed file or flat directory atomically; elsewhere, `commit_bytes()` returns the edited file.
 
-Rust and Python can replace a Zstandard payload or edit the archive inside it.
+Rust and Python can edit 7z archives, and replace a Zstandard payload or edit the archive inside it.
 The CLI only lists and extracts. See [writable formats and limits](docs/USAGE.md#editing-archives).
 
 ## Documentation Map
@@ -81,7 +81,7 @@ with `std` and the format features you need.
 | `macintosh` | HFS (incl. MFS, HFS Plus, HFSX), Apple Partition Map, StuffIt, CompactPro, BinHex, MacBinary, AppleSingle, AppleDouble, Resource Fork, xar (`.xar`, installer `.pkg` with gzip, bzip2 or pbzx payloads), Installer VISE, Apple Installer tomes |
 | `amiga` | LHA/LZH (also self-extracting), ADF (OFS/FFS disk images, incl. long filenames), DMS (`.dms`, `.fms`), hard disk images (RDB partition tables, OFS/FFS volumes of any block size; `.hdf`, `.hdz`) |
 | `game` | SCUMM (incl. `MONSTER.SOU` speech bundles), iMUSE bundles, Doom WAD, Quake WAD2, Half-Life WAD3, Quake PAK, Build GRP, Descent HOG (Descent 1 to 3, `.mn3`), Wolf3D |
-| `dos` | FAT, MBR (with logical drives), GPT, ISO 9660 (Joliet, Rock Ridge, High Sierra, El Torito boot images, multi-session, raw 2352-byte and XA 2056/2336-byte sectors), UDF, RAR, ARJ (also self-extracting), FreeArc, Microsoft CAB, InstallShield (`.Z`, cabinets, self-extractors), NSIS, Inno Setup, Wise and Windows Installer (`.msi`, `.msm`) installers, Microsoft COMPRESS (`SZDD`, `KWAJ`), CUE/BIN CD images, Nero NRG disc images |
+| `dos` | FAT, MBR (with logical drives), GPT, ISO 9660 (Joliet, Rock Ridge, High Sierra, El Torito boot images, multi-session, raw 2352-byte and XA 2056/2336-byte sectors), UDF, RAR, 7z, ARJ (also self-extracting), FreeArc, Microsoft CAB, InstallShield (`.Z`, cabinets, self-extractors), NSIS, Inno Setup, Wise and Windows Installer (`.msi`, `.msm`) installers, Microsoft COMPRESS (`SZDD`, `KWAJ`), CUE/BIN CD images, Nero NRG disc images |
 | `next` | NeXT disk labels, UFS (UFS1: NeXTSTEP, OPENSTEP, Rhapsody, BSD) |
 | `beos` | Be File System (BFS) |
 | `lisa` | Apple Lisa file system (DiskCopy 4.2 with tags, DART, raw ProFile dumps) |
@@ -102,7 +102,9 @@ is likewise decoded natively wherever `macintosh` is enabled, including `no_std`
 existing feature lists. ARJ (methods 0-4) is decoded natively wherever `dos` is enabled,
 including `no_std` and `wasm32`, and so is FreeArc (every built-in method of
 versions 0.24 to 0.67, and self-extractors; not encryption or external programs), from the
-specification in [docs/freearc/](docs/freearc/README.md). LHA/LZH (header levels 0-3; methods `-lh0-`, `-lh1-`,
+specification in [docs/freearc/](docs/freearc/README.md). 7z archives, volumes and
+self-extractors (every method of 7-Zip, and Zstandard; not encrypted files) are decoded natively there too, from the specification in
+[docs/7z/](docs/7z/README.md); see [docs/USAGE.md](docs/USAGE.md#7z-archives). LHA/LZH (header levels 0-3; methods `-lh0-`, `-lh1-`,
 `-lh4-` to `-lh7-`, `-lz4-`, `-lzs-`, `-lz5-`; also self-extracting DOS, Windows and Amiga programs) is decoded natively wherever `amiga` is
 enabled, including `no_std` and `wasm32`; the reader was written from the format
 specification in [docs/lha/](docs/lha/README.md).
@@ -141,8 +143,8 @@ HFS Plus and HFSX volumes are read natively wherever `macintosh` is enabled, inc
 images, DiskCopy 4.2, DART (with `lisa` also enabled), UDIF/NDIF
 disk images, raw CD sector dumps and HFS wrappers. A disk image with an Apple Partition
 Map opens as `ContainerFormat::Apm`, which lists its partitions as entries; the volumes
-(HFS, HFS Plus, BFS, ...) are found inside them. Hard links resolve to their content. The journal is not replayed and files
-using transparent compression (decmpfs) are not decoded; see
+(HFS, HFS Plus, BFS, ...) are found inside them. Hard links resolve to their content. Files using
+transparent compression (decmpfs: zlib, LZVN, LZFSE) are unpacked. The journal is not replayed; see
 [docs/USAGE.md](docs/USAGE.md#hfs-plus-and-hfsx-volumes) for the full list.
 
 UDF disc images (revisions 1.02 to 2.60; physical, virtual/VAT, sparable and metadata
@@ -238,7 +240,7 @@ standalone AppleDouble file, or a bare resource-fork file. See
 - Traversal is visitor-based (`Loader::visit`, `Loader::visit_with_report`).
 - Nested containers are discovered and recursed into automatically up to `max_depth`, within a cumulative size budget per input ([docs/USAGE.md](docs/USAGE.md#max-recursion-depth)).
 - `visit_with_report` is best-effort: root-level failures are surfaced distinctly from recoverable nested diagnostics.
-- Folders in which nothing is stored are not entries. The formats ZIP, TAR, cpio, xar, LHA/LZH, ARJ, RAR, StuffIt, CompactPro, Installer VISE and FAT report them: the CLI extracts them and shows them in tree and JSON listings, Python shows them in `walk` and `listdir`, and Rust lists them in `VisitReport::empty_directories`.
+- Folders in which nothing is stored are not entries. The formats ZIP, TAR, cpio, xar, LHA/LZH, ARJ, RAR, 7z, StuffIt, CompactPro, Installer VISE and FAT report them: the CLI extracts them and shows them in tree and JSON listings, Python shows them in `walk` and `listdir`, and Rust lists them in `VisitReport::empty_directories`.
 - Python `Loader` and `walk` emit a `UserWarning` on the calling thread at exhaustion when traversal skipped damaged or unsupported files. Warning filters can turn incomplete results into errors.
 - The CLI writes files beneath the selected extraction directory.
 - Documentation in `docs/` is the source of truth for architecture and operational behavior.
@@ -248,4 +250,4 @@ standalone AppleDouble file, or a bare resource-fork file. See
 Licensed under either:
 
 - MIT license ([LICENSE](LICENSE))
-- Apache-2.0 license ([LICENSE](LICENSE))
+- Apache-2.0 license ([LICENSE-APACHE](LICENSE-APACHE))

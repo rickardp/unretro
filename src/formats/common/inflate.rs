@@ -23,11 +23,30 @@ const CODELEN_PRIMARY_BITS: u32 = 7;
 // Decode table entry layout:
 //   bits 0..8    code length in bits; 0 marks a bit pattern with no valid symbol
 //   bits 8..12   extra-bit count (index width for a subtable link)
-//   bits 12..15  flags
+//   bits 12..16  flags
 //   bits 16..32  literal, length/distance base, code-length symbol or subtable offset
 const FLAG_LITERAL: u32 = 1 << 12;
 const FLAG_END: u32 = 1 << 13;
 const FLAG_SUBTABLE: u32 = 1 << 14;
+// Length symbol 285 of Deflate64: 16 extra bits.
+const FLAG_LONG: u32 = 1 << 15;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Variant {
+    Deflate,
+    // docs/7z/codecs.md, section 6.
+    #[cfg_attr(not(feature = "dos"), allow(dead_code))]
+    Deflate64,
+}
+
+impl Variant {
+    const fn dist_symbols(self) -> usize {
+        match self {
+            Self::Deflate => 30,
+            Self::Deflate64 => 32,
+        }
+    }
+}
 
 const LENGTH_BASE: [u16; 29] = [
     3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131,
@@ -36,13 +55,14 @@ const LENGTH_BASE: [u16; 29] = [
 const LENGTH_EXTRA: [u8; 29] = [
     0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
 ];
-const DIST_BASE: [u16; 30] = [
+// The last two only in Deflate64.
+const DIST_BASE: [u16; MAX_DIST_CODES] = [
     1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537,
-    2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
+    2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577, 32769, 49153,
 ];
-const DIST_EXTRA: [u8; 30] = [
+const DIST_EXTRA: [u8; MAX_DIST_CODES] = [
     0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13,
-    13,
+    13, 14, 14,
 ];
 const CODELEN_ORDER: [u8; 19] = [
     16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
@@ -161,7 +181,13 @@ impl<'a> BitReader<'a> {
         Ok(bytes)
     }
 
-    #[cfg(feature = "common")]
+    // Bytes of the input that are not in `bits` yet.
+    #[inline(always)]
+    const fn unloaded(&self) -> usize {
+        self.input.len() - self.pos
+    }
+
+    #[cfg(any(feature = "common", feature = "dos"))]
     const fn bit_position(&self) -> u64 {
         self.pos as u64 * 8 - self.count as u64
     }
@@ -183,16 +209,16 @@ impl<'a> BitReader<'a> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Alphabet {
     CodeLength,
-    LiteralLength,
-    Distance,
+    LiteralLength(Variant),
+    Distance(Variant),
 }
 
 impl Alphabet {
     const fn primary_bits(self) -> u32 {
         match self {
             Self::CodeLength => CODELEN_PRIMARY_BITS,
-            Self::LiteralLength => LITLEN_PRIMARY_BITS,
-            Self::Distance => DIST_PRIMARY_BITS,
+            Self::LiteralLength(_) => LITLEN_PRIMARY_BITS,
+            Self::Distance(_) => DIST_PRIMARY_BITS,
         }
     }
 
@@ -201,14 +227,18 @@ impl Alphabet {
     fn payload(self, symbol: usize) -> u32 {
         match self {
             Self::CodeLength => ((symbol as u32) << 16) | FLAG_LITERAL,
-            Self::LiteralLength => match symbol.cmp(&END_OF_BLOCK) {
+            Self::LiteralLength(Variant::Deflate64) if symbol == 285 => FLAG_LONG,
+            Self::LiteralLength(_) => match symbol.cmp(&END_OF_BLOCK) {
                 Ordering::Less => ((symbol as u32) << 16) | FLAG_LITERAL,
                 Ordering::Equal => FLAG_END,
                 Ordering::Greater => {
                     base_and_extra(&LENGTH_BASE, &LENGTH_EXTRA, symbol - END_OF_BLOCK - 1)
                 }
             },
-            Self::Distance => base_and_extra(&DIST_BASE, &DIST_EXTRA, symbol),
+            Self::Distance(variant) => {
+                let symbols = variant.dist_symbols();
+                base_and_extra(&DIST_BASE[..symbols], &DIST_EXTRA[..symbols], symbol)
+            }
         }
     }
 }
@@ -258,7 +288,7 @@ impl Table {
         let used: u32 = count.iter().sum();
         self.entries.clear();
         if used == 0 {
-            if alphabet != Alphabet::Distance {
+            if !matches!(alphabet, Alphabet::Distance(_)) {
                 return Err(malformed("inflate: empty Huffman code set"));
             }
             self.primary_bits = 0;
@@ -367,17 +397,24 @@ impl Tables {
         }
     }
 
-    fn fixed() -> Result<Self> {
+    fn fixed(variant: Variant) -> Result<Self> {
         let mut lengths = [8u8; 288];
         lengths[144..256].fill(9);
         lengths[256..280].fill(7);
         let mut tables = Self::new();
-        tables.litlen.build(&lengths, Alphabet::LiteralLength)?;
-        tables.dist.build(&[5u8; 32], Alphabet::Distance)?;
+        tables
+            .litlen
+            .build(&lengths, Alphabet::LiteralLength(variant))?;
+        tables.dist.build(&[5u8; 32], Alphabet::Distance(variant))?;
         Ok(tables)
     }
 
-    fn read_dynamic(&mut self, reader: &mut BitReader<'_>, codelen: &mut Table) -> Result<()> {
+    fn read_dynamic(
+        &mut self,
+        reader: &mut BitReader<'_>,
+        codelen: &mut Table,
+        variant: Variant,
+    ) -> Result<()> {
         let litlen_count = reader.take(5)? as usize + 257;
         let dist_count = reader.take(5)? as usize + 1;
         let codelen_count = reader.take(4)? as usize + 4;
@@ -424,9 +461,9 @@ impl Tables {
             return Err(malformed("inflate: no end-of-block code"));
         }
         self.litlen
-            .build(&lengths[..litlen_count], Alphabet::LiteralLength)?;
+            .build(&lengths[..litlen_count], Alphabet::LiteralLength(variant))?;
         self.dist
-            .build(&lengths[litlen_count..total], Alphabet::Distance)
+            .build(&lengths[litlen_count..total], Alphabet::Distance(variant))
     }
 }
 
@@ -488,13 +525,14 @@ fn compressed_block(
     out: &mut Vec<u8>,
     limit: usize,
 ) -> Result<()> {
-    compressed_symbols::<false>(reader, tables, out, limit).map(|_| ())
+    compressed_symbols::<false, false, false>(reader, tables, out, limit).map(|_| ())
 }
 
-// With `PAUSE`, stops once `out` has `limit` bytes or slightly more instead of
-// failing. False if the block goes on.
+// With `PAUSE`, stops once `out` has `limit` bytes or one match more instead of
+// failing, and with `FED` also when the input at hand may not do for a symbol.
+// False if the block goes on. `LONG` is for the tables of Deflate64.
 #[inline(always)]
-fn compressed_symbols<const PAUSE: bool>(
+fn compressed_symbols<const PAUSE: bool, const FED: bool, const LONG: bool>(
     reader: &mut BitReader<'_>,
     tables: &Tables,
     out: &mut Vec<u8>,
@@ -506,8 +544,12 @@ fn compressed_symbols<const PAUSE: bool>(
         if PAUSE && out.len() >= pause_at {
             return Ok(false);
         }
+        if FED && reader.unloaded() < SYMBOL_BYTES {
+            return Ok(false);
+        }
         // Enough for one literal/length code (15), its extra bits (5), a
-        // distance code (15) and its extra bits (13).
+        // distance code (15) and its extra bits (13). In Deflate64 up to the
+        // distance code (15 + 16 + 15); `take` sees to the rest.
         if reader.count < 48 {
             reader.refill();
         }
@@ -523,7 +565,11 @@ fn compressed_symbols<const PAUSE: bool>(
         if entry & FLAG_END != 0 {
             return Ok(true);
         }
-        let length = (entry >> 16) as usize + reader.take((entry >> 8) & 0xF)? as usize;
+        let length = if LONG && entry & FLAG_LONG != 0 {
+            3 + reader.take(16)? as usize
+        } else {
+            (entry >> 16) as usize + reader.take((entry >> 8) & 0xF)? as usize
+        };
 
         let entry = tables.dist.lookup(reader.bits);
         reader.consume(entry & 0xFF)?;
@@ -557,14 +603,14 @@ pub(crate) fn inflate(input: &[u8], size_hint: u64, max_output: u64) -> Result<I
             0 => stored_block(&mut reader, &mut out, limit)?,
             1 => {
                 if fixed.is_none() {
-                    fixed = Some(Tables::fixed()?);
+                    fixed = Some(Tables::fixed(Variant::Deflate)?);
                 }
                 if let Some(tables) = fixed.as_ref() {
                     compressed_block(&mut reader, tables, &mut out, limit)?;
                 }
             }
             2 => {
-                dynamic.read_dynamic(&mut reader, &mut codelen)?;
+                dynamic.read_dynamic(&mut reader, &mut codelen, Variant::Deflate)?;
                 compressed_block(&mut reader, &dynamic, &mut out, limit)?;
             }
             _ => return Err(malformed("inflate: reserved block type")),
@@ -580,8 +626,15 @@ pub(crate) fn inflate(input: &[u8], size_hint: u64, max_output: u64) -> Result<I
     })
 }
 
+// Input that does for any symbol.
+const SYMBOL_BYTES: usize = 16;
+// Input that does for any block header with the length of a stored block or the
+// code lengths.
+#[cfg(any(feature = "common", feature = "dos"))]
+const HEADER_BYTES: usize = 1024;
+
 // Where a stream is, between any two symbols.
-#[cfg(feature = "common")]
+#[cfg(any(feature = "common", feature = "dos"))]
 #[derive(Clone, Copy)]
 enum Place {
     BetweenBlocks,
@@ -589,7 +642,123 @@ enum Place {
     Stored(usize),
     Fixed,
     // With the position of the code lengths.
-    Dynamic(u64),
+    Dynamic(#[cfg_attr(not(feature = "common"), allow(dead_code))] u64),
+}
+
+// Why decoding stopped.
+#[cfg(any(feature = "common", feature = "dos"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Fed {
+    // The output has the size asked for.
+    Full,
+    // The input at hand does not do.
+    Hungry,
+    End,
+}
+
+#[cfg(any(feature = "common", feature = "dos"))]
+struct Blocks {
+    fixed: Option<Tables>,
+    dynamic: Tables,
+    codelen: Table,
+    place: Place,
+    last: bool,
+    variant: Variant,
+    // Dynamic blocks so far.
+    #[cfg(feature = "dos")]
+    tables: u64,
+}
+
+#[cfg(any(feature = "common", feature = "dos"))]
+impl Blocks {
+    const fn new(variant: Variant) -> Self {
+        Self {
+            fixed: None,
+            dynamic: Tables::new(),
+            codelen: Table::new(),
+            place: Place::BetweenBlocks,
+            last: false,
+            variant,
+            #[cfg(feature = "dos")]
+            tables: 0,
+        }
+    }
+
+    // Appends to `out` until it has at least `pause_at` bytes. `FED`: there
+    // will be more input. `LONG`: the variant is Deflate64.
+    #[inline(always)]
+    fn next<const FED: bool, const LONG: bool>(
+        &mut self,
+        reader: &mut BitReader<'_>,
+        out: &mut Vec<u8>,
+        pause_at: usize,
+    ) -> Result<Fed> {
+        while out.len() < pause_at {
+            let tables = match self.place {
+                Place::BetweenBlocks => {
+                    if self.last {
+                        return Ok(Fed::End);
+                    }
+                    if FED && reader.unloaded() < HEADER_BYTES {
+                        return Ok(Fed::Hungry);
+                    }
+                    let header = reader.take(3)?;
+                    self.last = header & 1 != 0;
+                    self.place = match header >> 1 {
+                        0 => Place::Stored(stored_length(reader)?),
+                        1 => {
+                            if self.fixed.is_none() {
+                                self.fixed = Some(Tables::fixed(self.variant)?);
+                            }
+                            Place::Fixed
+                        }
+                        2 => {
+                            let lengths = reader.bit_position();
+                            #[cfg(feature = "dos")]
+                            {
+                                self.tables += 1;
+                            }
+                            self.dynamic
+                                .read_dynamic(reader, &mut self.codelen, self.variant)?;
+                            Place::Dynamic(lengths)
+                        }
+                        _ => return Err(malformed("inflate: reserved block type")),
+                    };
+                    continue;
+                }
+                Place::Stored(left) => {
+                    let mut len = left.min(pause_at - out.len());
+                    if FED && left > 0 {
+                        // Nothing is in `bits` here.
+                        len = len.min(reader.unloaded());
+                        if len == 0 {
+                            return Ok(Fed::Hungry);
+                        }
+                    }
+                    let bytes = reader.take_bytes(len)?;
+                    reserve(out, len, usize::MAX)?;
+                    out.extend_from_slice(bytes);
+                    self.place = if len == left {
+                        Place::BetweenBlocks
+                    } else {
+                        Place::Stored(left - len)
+                    };
+                    continue;
+                }
+                Place::Fixed => self.fixed.as_ref(),
+                Place::Dynamic(_) => Some(&self.dynamic),
+            };
+            if FED && reader.unloaded() < SYMBOL_BYTES {
+                return Ok(Fed::Hungry);
+            }
+            if let Some(tables) = tables {
+                if compressed_symbols::<true, FED, LONG>(reader, tables, out, pause_at)? {
+                    self.place = Place::BetweenBlocks;
+                }
+            }
+        }
+        Ok(Fed::Full)
+    }
 }
 
 #[cfg(feature = "common")]
@@ -604,11 +773,7 @@ pub(crate) struct InflateMark {
 #[cfg(feature = "common")]
 pub(crate) struct Inflater<'a> {
     reader: BitReader<'a>,
-    fixed: Option<Tables>,
-    dynamic: Tables,
-    codelen: Table,
-    place: Place,
-    last: bool,
+    blocks: Blocks,
 }
 
 #[cfg(feature = "common")]
@@ -616,38 +781,35 @@ impl<'a> Inflater<'a> {
     pub(crate) const fn new(input: &'a [u8]) -> Self {
         Self {
             reader: BitReader::new(input),
-            fixed: None,
-            dynamic: Tables::new(),
-            codelen: Table::new(),
-            place: Place::BetweenBlocks,
-            last: false,
+            blocks: Blocks::new(Variant::Deflate),
         }
     }
 
     // `input` is that of the decoder which the mark is from.
     pub(crate) fn resume(input: &'a [u8], mark: &InflateMark) -> Result<Self> {
         let mut inflater = Self::new(input);
+        let Self { reader, blocks } = &mut inflater;
         match mark.place {
-            Place::Fixed => inflater.fixed = Some(Tables::fixed()?),
+            Place::Fixed => blocks.fixed = Some(Tables::fixed(blocks.variant)?),
             Place::Dynamic(lengths) => {
-                inflater.reader.seek(lengths)?;
-                inflater
+                reader.seek(lengths)?;
+                blocks
                     .dynamic
-                    .read_dynamic(&mut inflater.reader, &mut inflater.codelen)?;
+                    .read_dynamic(reader, &mut blocks.codelen, blocks.variant)?;
             }
             Place::BetweenBlocks | Place::Stored(_) => {}
         }
-        inflater.reader.seek(mark.bit)?;
-        inflater.place = mark.place;
-        inflater.last = mark.last;
+        reader.seek(mark.bit)?;
+        blocks.place = mark.place;
+        blocks.last = mark.last;
         Ok(inflater)
     }
 
     pub(crate) const fn mark(&self) -> InflateMark {
         InflateMark {
             bit: self.reader.bit_position(),
-            place: self.place,
-            last: self.last,
+            place: self.blocks.place,
+            last: self.blocks.last,
         }
     }
 
@@ -658,54 +820,86 @@ impl<'a> Inflater<'a> {
     // Appends to `out` until it has at least `pause_at` bytes. It has to keep
     // the last 32 KiB of the stream. False at the end of the stream.
     pub(crate) fn next(&mut self, out: &mut Vec<u8>, pause_at: usize) -> Result<bool> {
-        let reader = &mut self.reader;
-        while out.len() < pause_at {
-            let tables = match self.place {
-                Place::BetweenBlocks => {
-                    if self.last {
-                        return Ok(false);
-                    }
-                    let header = reader.take(3)?;
-                    self.last = header & 1 != 0;
-                    self.place = match header >> 1 {
-                        0 => Place::Stored(stored_length(reader)?),
-                        1 => {
-                            if self.fixed.is_none() {
-                                self.fixed = Some(Tables::fixed()?);
-                            }
-                            Place::Fixed
-                        }
-                        2 => {
-                            let lengths = reader.bit_position();
-                            self.dynamic.read_dynamic(reader, &mut self.codelen)?;
-                            Place::Dynamic(lengths)
-                        }
-                        _ => return Err(malformed("inflate: reserved block type")),
-                    };
-                    continue;
-                }
-                Place::Stored(left) => {
-                    let len = left.min(pause_at - out.len());
-                    let bytes = reader.take_bytes(len)?;
-                    reserve(out, len, usize::MAX)?;
-                    out.extend_from_slice(bytes);
-                    self.place = if len == left {
-                        Place::BetweenBlocks
-                    } else {
-                        Place::Stored(left - len)
-                    };
-                    continue;
-                }
-                Place::Fixed => self.fixed.as_ref(),
-                Place::Dynamic(_) => Some(&self.dynamic),
-            };
-            if let Some(tables) = tables {
-                if compressed_symbols::<true>(reader, tables, out, pause_at)? {
-                    self.place = Place::BetweenBlocks;
-                }
-            }
+        self.blocks
+            .next::<false, false>(&mut self.reader, out, pause_at)
+            .map(|stop| stop == Fed::Full)
+    }
+}
+
+// Decoder for one stream whose input comes in pieces cut anywhere.
+#[cfg(feature = "dos")]
+pub(crate) struct FeedInflater {
+    // The reader's place in it: `pos`, `bits` and `count`.
+    input: Vec<u8>,
+    pos: usize,
+    bits: u64,
+    count: u32,
+    complete: bool,
+    blocks: Blocks,
+}
+
+#[cfg(feature = "dos")]
+impl FeedInflater {
+    pub(crate) const fn new(variant: Variant) -> Self {
+        Self {
+            input: Vec::new(),
+            pos: 0,
+            bits: 0,
+            count: 0,
+            complete: false,
+            blocks: Blocks::new(variant),
         }
-        Ok(true)
+    }
+
+    pub(crate) fn push(&mut self, bytes: &[u8]) -> Result<()> {
+        // What is in `bits` may be handed back.
+        let used = self.pos.saturating_sub(8);
+        self.input.drain(..used);
+        self.pos -= used;
+        self.input
+            .try_reserve(bytes.len())
+            .map_err(|_| malformed("inflate: cannot allocate input buffer"))?;
+        self.input.extend_from_slice(bytes);
+        Ok(())
+    }
+
+    // There is no more input.
+    pub(crate) const fn finish(&mut self) {
+        self.complete = true;
+    }
+
+    // Appends to `out` until it has at least `pause_at` bytes, or up to one
+    // match more. It has to keep the window: the last 32 KiB, or 64 KiB for
+    // Deflate64. With an error, `out` has the bytes before it. Never `Hungry`
+    // after `finish`.
+    pub(crate) fn next(&mut self, out: &mut Vec<u8>, pause_at: usize) -> Result<Fed> {
+        let mut reader = BitReader {
+            input: &self.input,
+            pos: self.pos,
+            bits: self.bits,
+            count: self.count,
+        };
+        let long = self.blocks.variant == Variant::Deflate64;
+        let blocks = &mut self.blocks;
+        let result = match (self.complete, long) {
+            (false, false) => blocks.next::<true, false>(&mut reader, out, pause_at),
+            (false, true) => blocks.next::<true, true>(&mut reader, out, pause_at),
+            (true, false) => blocks.next::<false, false>(&mut reader, out, pause_at),
+            (true, true) => blocks.next::<false, true>(&mut reader, out, pause_at),
+        };
+        (self.pos, self.bits, self.count) = (reader.pos, reader.bits, reader.count);
+        result
+    }
+
+    // How many blocks had tables of their own, which cost more than their size
+    // says.
+    pub(crate) const fn tables(&self) -> u64 {
+        self.blocks.tables
+    }
+
+    // Bytes that were pushed but are not part of the stream, at its end.
+    pub(crate) fn unread(&self) -> usize {
+        self.input.len() + (self.count >> 3) as usize - self.pos
     }
 }
 
@@ -763,7 +957,7 @@ impl BlockInflater {
         match kind {
             1 => {
                 if self.fixed.is_none() {
-                    self.fixed = Some(Tables::fixed()?);
+                    self.fixed = Some(Tables::fixed(Variant::Deflate)?);
                 }
                 Ok(match self.fixed.as_ref() {
                     Some(tables) => compressed_block(reader, tables, out, limit),
@@ -771,7 +965,8 @@ impl BlockInflater {
                 })
             }
             2 => {
-                self.dynamic.read_dynamic(reader, &mut self.codelen)?;
+                self.dynamic
+                    .read_dynamic(reader, &mut self.codelen, Variant::Deflate)?;
                 Ok(compressed_block(reader, &self.dynamic, out, limit))
             }
             _ => Err(malformed("inflate: reserved block type")),

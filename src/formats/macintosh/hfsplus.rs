@@ -1,6 +1,9 @@
 // HFS Plus and HFSX volumes, read-only, written from Apple Technical Note
 // TN1150 "HFS Plus Volume Format". Offsets below are those of the structures
-// defined there. The journal is not replayed.
+// defined there. The journal is not replayed. TN1150 leaves the records of small
+// attributes undefined: theirs is as seen on volumes made by macOS.
+
+mod decmpfs;
 
 use super::hfs::ForkBudget;
 use crate::compat::{FastMap, String, Vec, format, vec};
@@ -22,6 +25,7 @@ const LEAF_NODE: u8 = 0xFF;
 
 const ROOT_FOLDER_ID: u32 = 2;
 const CATALOG_FILE_ID: u32 = 4;
+const ATTRIBUTES_FILE_ID: u32 = 8;
 
 const FORK_DATA: u8 = 0x00;
 const FORK_RESOURCE: u8 = 0xFF;
@@ -32,6 +36,14 @@ const FOLDER_RECORD: u16 = 1;
 const FILE_RECORD: u16 = 2;
 const FOLDER_RECORD_MIN_SIZE: usize = 12;
 const FILE_RECORD_SIZE: usize = 248;
+
+const INLINE_ATTRIBUTE: u32 = 0x10;
+const FORK_ATTRIBUTE: u32 = 0x20;
+// Set in the owner flags of a file with transparent compression. The system
+// ignores the attribute of a file without it.
+const OWNER_FLAG_COMPRESSED: u8 = 0x20;
+// The compression attribute is kept below 4 KiB by its writers.
+const MAX_ATTRIBUTE_SIZE: u64 = 64 * 1024;
 
 const VOLUME_JOURNALED: u32 = 1 << 13;
 
@@ -60,6 +72,9 @@ const MAX_PATH_BYTES: usize = 1024;
 // what they add up to is bounded. No bytes are copied for a link, and volumes
 // holding backups consist mostly of links, hence far more than `ForkBudget`.
 const LINK_BUDGET_RATIO: u64 = 1024;
+
+// Limit on the unpacked size of all compressed files together.
+const UNPACKED_BUDGET_RATIO: u64 = 64;
 
 // Out-of-range reads yield zero so that damaged structures cannot panic.
 fn be16(data: &[u8], at: usize) -> u16 {
@@ -134,6 +149,7 @@ struct VolumeHeader {
     block_size: u32,
     extents_file: Fork,
     catalog_file: Fork,
+    attributes_file: Fork,
 }
 
 impl VolumeHeader {
@@ -156,6 +172,7 @@ impl VolumeHeader {
             block_size,
             extents_file: Fork::read(&header[192..192 + FORK_DATA_SIZE]),
             catalog_file: Fork::read(&header[272..272 + FORK_DATA_SIZE]),
+            attributes_file: Fork::read(&header[352..352 + FORK_DATA_SIZE]),
         })
     }
 }
@@ -355,6 +372,46 @@ fn parse_extents_overflow(tree: &BTree<'_>) -> ExtentOverflow {
     records
 }
 
+enum Attribute {
+    Inline(Vec<u8>),
+    Fork(Fork),
+}
+
+// The compression attributes, by file ID.
+fn parse_compression_attributes(tree: &BTree<'_>) -> FastMap<u32, Attribute> {
+    let mut attributes = FastMap::new();
+    tree.for_each_leaf_record(|key, data| {
+        // A start block other than 0 continues the extents of a large one.
+        if key.len() < 12 || be32(key, 6) != 0 {
+            return;
+        }
+        let name_length = usize::from(be16(key, 10));
+        let is_compression = key[12..].get(..name_length * 2).is_some_and(|name| {
+            name.chunks_exact(2)
+                .map(|unit| u16::from_be_bytes([unit[0], unit[1]]))
+                .eq(decmpfs::ATTRIBUTE_NAME.encode_utf16())
+        });
+        if !is_compression {
+            return;
+        }
+        let attribute = match be32(data, 0) {
+            INLINE_ATTRIBUTE => {
+                let size = be32(data, 12) as usize;
+                let Some(value) = data.get(16..).and_then(|rest| rest.get(..size)) else {
+                    return;
+                };
+                Attribute::Inline(value.to_vec())
+            }
+            FORK_ATTRIBUTE if data.len() >= 8 + FORK_DATA_SIZE => {
+                Attribute::Fork(Fork::read(&data[8..8 + FORK_DATA_SIZE]))
+            }
+            _ => return,
+        };
+        attributes.entry(be32(key, 2)).or_insert(attribute);
+    });
+    attributes
+}
+
 // Names are kept as stored (decomposed). `:` is the separator of the paths
 // handed to `sanitize_hfs_path` and is not valid in a stored name.
 fn decode_name(units: &[u8]) -> String {
@@ -382,6 +439,7 @@ struct FileRecord {
     created: u32,
     finder_flags: u16,
     file_mode: u16,
+    compressed: bool,
     // `iNodeNum` for hard link files.
     special: u32,
     data_fork: Fork,
@@ -438,6 +496,7 @@ fn parse_catalog(tree: &BTree<'_>) -> Catalog {
                     created: be32(data, 12),
                     finder_flags: be16(data, 56),
                     file_mode: be16(data, 42),
+                    compressed: data[41] & OWNER_FLAG_COMPRESSED != 0,
                     special: be32(data, 44),
                     data_fork: Fork::read(&data[88..88 + FORK_DATA_SIZE]),
                     resource_fork: Fork::read(&data[168..168 + FORK_DATA_SIZE]),
@@ -487,6 +546,12 @@ struct Reader<'a> {
     // Blocks of the volume header and of the catalog and extents overflow
     // files, sorted and disjoint.
     metadata: Vec<Range<u64>>,
+    attributes: FastMap<u32, Attribute>,
+    unpacked: OutputBudget,
+    // Compressed files that are damaged or of an unsupported type.
+    undecodable_files: usize,
+    // Compressed files that do not fit `unpacked`.
+    oversized_files: usize,
     // Files with a fork shorter than its logical size.
     truncated_files: usize,
     // Files with a fork inside `metadata`.
@@ -519,9 +584,57 @@ impl Reader<'_> {
         })
     }
 
-    // `None` for a file with a fork in the volume's own structures. No valid
-    // volume has one, and such a fork can hold a copy of the volume it is in,
-    // which would then be opened as a volume nested in itself without end.
+    // `None` for a file that has no compression attribute.
+    fn compression_attribute(&mut self, file: &FileRecord) -> Result<Option<Vec<u8>>> {
+        if !file.compressed {
+            return Ok(None);
+        }
+        match self.attributes.remove(&file.file_id) {
+            Some(Attribute::Inline(value)) => Ok(Some(value)),
+            Some(Attribute::Fork(fork)) if fork.logical_size <= MAX_ATTRIBUTE_SIZE => {
+                // Without its header the file cannot be decoded, and is counted.
+                Ok(Some(
+                    self.read(&inline_extents(&fork), &fork).unwrap_or_default(),
+                ))
+            }
+            Some(Attribute::Fork(_)) => Ok(Some(Vec::new())),
+            // Nothing else can tell where the content is.
+            None if file.data_fork.logical_size == 0 => Ok(Some(Vec::new())),
+            None => Ok(None),
+        }
+    }
+
+    // `None` for a file that cannot be decoded, which is counted.
+    fn unpack(&mut self, attribute: &[u8], resource: Vec<u8>) -> Option<Forks> {
+        let header = decmpfs::Header::parse(attribute);
+        let unpacked = header.and_then(|header| {
+            let data = header.decode(&resource, &mut self.unpacked)?;
+            Ok((data, header.in_resource_fork()))
+        });
+        match unpacked {
+            Ok((Some(data), in_resource_fork)) => Some(Forks {
+                data,
+                resource: if in_resource_fork {
+                    Vec::new()
+                } else {
+                    resource
+                },
+            }),
+            Ok((None, _)) => {
+                self.oversized_files += 1;
+                None
+            }
+            Err(_) => {
+                self.undecodable_files += 1;
+                None
+            }
+        }
+    }
+
+    // `None` for a file that cannot be decoded, and for one with a fork in the
+    // volume's own structures. No valid volume has one, and such a fork can
+    // hold a copy of the volume it is in, which would then be opened as a
+    // volume nested in itself without end.
     fn read_forks(&mut self, file: &FileRecord) -> Result<Option<Forks>> {
         let data = self.extents(file.file_id, FORK_DATA, &file.data_fork);
         let resource = self.extents(file.file_id, FORK_RESOURCE, &file.resource_fork);
@@ -530,6 +643,10 @@ impl Reader<'_> {
         {
             self.cross_linked_files += 1;
             return Ok(None);
+        }
+        if let Some(attribute) = self.compression_attribute(file)? {
+            let resource = self.read(&resource, &file.resource_fork)?;
+            return Ok(self.unpack(&attribute, resource));
         }
         let forks = Forks {
             data: self.read(&data, &file.data_fork)?,
@@ -650,6 +767,7 @@ impl Paths<'_> {
 pub(super) fn read_volume(volume: &[u8], backed: Vec<Range<usize>>) -> Result<Volume> {
     let header = VolumeHeader::parse(volume)?;
     let block_size = header.block_size;
+    let mut attribute_budget = ForkBudget::new(volume.len(), backed.clone());
     let mut budget = ForkBudget::new(volume.len(), backed);
 
     // The extents overflow file has no overflow records of its own.
@@ -672,6 +790,10 @@ pub(super) fn read_volume(volume: &[u8], backed: Vec<Range<usize>>) -> Result<Vo
         overflow,
         budget,
         metadata: Vec::new(),
+        attributes: FastMap::new(),
+        unpacked: OutputBudget::for_input(volume.len(), UNPACKED_BUDGET_RATIO),
+        undecodable_files: 0,
+        oversized_files: 0,
         truncated_files: 0,
         cross_linked_files: 0,
     };
@@ -682,6 +804,24 @@ pub(super) fn read_volume(volume: &[u8], backed: Vec<Range<usize>>) -> Result<Vo
         .map(|tree| parse_catalog(&tree))
         .ok_or_else(|| Error::invalid_format("HFS+: catalog file is missing or damaged"))?;
     drop(catalog_data);
+
+    if catalog.files.iter().any(|file| file.compressed) {
+        let fork = &header.attributes_file;
+        let extents = reader.extents(ATTRIBUTES_FILE_ID, FORK_DATA, fork);
+        // Without them only the compressed files are lost, so they must not
+        // take from the budget of the others either.
+        let data = read_extents(
+            volume,
+            block_size,
+            &extents,
+            fork.logical_size,
+            &mut attribute_budget,
+        )
+        .unwrap_or_default();
+        if let Some(tree) = BTree::open(&data) {
+            reader.attributes = parse_compression_attributes(&tree);
+        }
+    }
 
     let private: BTreeSet<u32> = catalog
         .folders
@@ -755,8 +895,9 @@ pub(super) fn read_volume(volume: &[u8], backed: Vec<Range<usize>>) -> Result<Vo
             let index = match loaded.get(&file.special) {
                 Some(&index) => index,
                 None => {
-                    let empty = target.data_fork.logical_size == 0
-                        && target.resource_fork.logical_size == 0;
+                    let empty = target.compressed
+                        || target.data_fork.logical_size == 0
+                            && target.resource_fork.logical_size == 0;
                     let index = reader
                         .read_forks(target)?
                         .filter(|forks| {
@@ -815,6 +956,20 @@ pub(super) fn read_volume(volume: &[u8], backed: Vec<Range<usize>>) -> Result<Vo
             "{} file(s) left out because their extents overlap the volume header, catalog or \
              extents overflow file",
             reader.cross_linked_files
+        ));
+    }
+    if reader.undecodable_files > 0 {
+        problems.push(format!(
+            "{} compressed file(s) left out because their content is damaged or of an \
+             unsupported type",
+            reader.undecodable_files
+        ));
+    }
+    if reader.oversized_files > 0 {
+        problems.push(format!(
+            "{} compressed file(s) left out because together they exceed the size budget for \
+             this volume",
+            reader.oversized_files
         ));
     }
     if too_deep > 0 {
@@ -1363,6 +1518,122 @@ mod tests {
             assert!(skipped.contains("2 hard link(s)"), "{skipped}");
         }
         assert_eq!(read(&linked_volume(1234)).unwrap().skipped, None);
+    }
+
+    fn attribute_record(file_id: u32, name: &str, body: &[u8]) -> Vec<u8> {
+        let units: Vec<u16> = name.encode_utf16().collect();
+        let mut record = ((12 + 2 * units.len()) as u16).to_be_bytes().to_vec();
+        record.extend_from_slice(&[0; 2]);
+        record.extend_from_slice(&file_id.to_be_bytes());
+        record.extend_from_slice(&[0; 4]);
+        record.extend_from_slice(&(units.len() as u16).to_be_bytes());
+        record.extend(units.iter().flat_map(|unit| unit.to_be_bytes()));
+        record.extend_from_slice(body);
+        if record.len() % 2 == 1 {
+            record.push(0);
+        }
+        record
+    }
+
+    fn inline_attribute(file_id: u32, name: &str, value: &[u8]) -> Vec<u8> {
+        let mut body = INLINE_ATTRIBUTE.to_be_bytes().to_vec();
+        body.extend_from_slice(&[0; 8]);
+        body.extend_from_slice(&(value.len() as u32).to_be_bytes());
+        body.extend_from_slice(value);
+        attribute_record(file_id, name, &body)
+    }
+
+    #[test]
+    fn compressed_files_are_unpacked() {
+        use super::decmpfs::testing::{attribute, offsets_fork};
+
+        let start = data_start(0, 1);
+        let fork = offsets_fork(&[b"\x06in the fork"]);
+        let in_fork = attribute(8, 11, &[]);
+        let rsrc = fork_data(fork.len() as u64, &[(start, 1)]);
+        let small_rsrc = fork_data(4, &[(start + 1, 1)]);
+        let flagged = |name: &str, id: u32, data, resource| {
+            let mut record = file_record(2, name, id, data, resource);
+            record_data(&mut record)[41] = OWNER_FLAG_COMPRESSED;
+            record
+        };
+        let mut link = file_record(2, "Link", 40, no_fork(), no_fork());
+        set_type_creator(&mut link, &HARD_LINK_TYPE, &HARD_LINK_CREATOR);
+        set_mode(&mut link, S_IFREG | 0o644, 7);
+        let mut inode = file_record(50, "iNode7", 41, no_fork(), no_fork());
+        record_data(&mut inode)[41] = OWNER_FLAG_COMPRESSED;
+        let catalog = vec![
+            folder_record(2, PRIVATE_DIRECTORIES[0], 50),
+            inode,
+            link,
+            flagged("Fork", 20, no_fork(), rsrc),
+            flagged("Inline", 21, no_fork(), small_rsrc),
+            flagged("Large attribute", 22, no_fork(), rsrc),
+            flagged("Unknown type", 23, no_fork(), no_fork()),
+            flagged("No attribute", 24, no_fork(), no_fork()),
+            // Without the flag the attribute has no meaning.
+            file_record(2, "Not flagged", 25, no_fork(), small_rsrc),
+        ];
+        let mut fork_body = FORK_ATTRIBUTE.to_be_bytes().to_vec();
+        fork_body.extend_from_slice(&[0; 4]);
+        fork_body.extend_from_slice(&fork_data(in_fork.len() as u64, &[(start + 2, 1)]));
+        let name = decmpfs::ATTRIBUTE_NAME;
+        let attributes = vec![
+            inline_attribute(20, "com.apple.other", b"unrelated"),
+            inline_attribute(20, name, &in_fork),
+            inline_attribute(21, name, &attribute(1, 6, b"inline")),
+            attribute_record(22, name, &fork_body),
+            inline_attribute(23, name, &attribute(5, 6, b"inline")),
+            inline_attribute(25, name, &attribute(1, 6, b"inline")),
+            inline_attribute(41, name, &attribute(1, 6, b"linked")),
+        ];
+        let nodes = [header_node(4096, 1, 2), leaf_node(4096, 0, &attributes)].concat();
+        let (mut image, start) = volume(&[], &[catalog], 3 + nodes.len() / BLOCK);
+        put_blocks(&mut image, start, &fork);
+        put_blocks(&mut image, start + 1, b"rsrc");
+        put_blocks(&mut image, start + 2, &in_fork);
+        put_blocks(&mut image, start + 3, &nodes);
+        image[HEADER_OFFSET + 352..HEADER_OFFSET + 432].copy_from_slice(&fork_data(
+            nodes.len() as u64,
+            &[(start + 3, (nodes.len() / BLOCK) as u32)],
+        ));
+
+        let file = |name: &str, data: &[u8], resource: &[u8]| {
+            (name.to_string(), data.to_vec(), resource.to_vec())
+        };
+        assert_eq!(
+            listing(&image),
+            vec![
+                file("Link", b"linked", b""),
+                file("Fork", b"in the fork", b""),
+                file("Inline", b"inline", b"rsrc"),
+                file("Large attribute", b"in the fork", b""),
+                file("Not flagged", b"", b"rsrc"),
+            ]
+        );
+        let skipped = read(&image).unwrap().skipped.unwrap();
+        assert!(
+            skipped.contains("2 compressed file(s) left out"),
+            "{skipped}"
+        );
+
+        // An attributes file that cannot be read costs only the compressed files.
+        let mut bad = image.clone();
+        let blocks = 8192;
+        bad.resize(image.len() + blocks * BLOCK, 0);
+        let extents = [(start + 3, blocks as u32); 8];
+        bad[HEADER_OFFSET + 352..HEADER_OFFSET + 432]
+            .copy_from_slice(&fork_data(1 << 40, &extents));
+        assert_eq!(listing(&bad), vec![file("Not flagged", b"", b"rsrc")]);
+        let skipped = read(&bad).unwrap().skipped.unwrap();
+        assert!(skipped.contains("6 compressed file(s)"), "{skipped}");
+
+        // Damage anywhere in the attributes file or the packed data.
+        for at in start as usize * BLOCK..image.len() {
+            let mut bad = image.clone();
+            bad[at] ^= 1 << (at % 8);
+            let _ = read(&bad);
+        }
     }
 
     #[test]

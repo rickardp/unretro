@@ -479,3 +479,29 @@ spread	data	filler.bin	1310720	7dec48ffd0357285
 spread	data	After/late.txt	10500	4603b2cce7740ef7
 spread	data	After/tail.bin	5000	f3d143a06e234335
 spread	data	After/hard link.txt	10500	4603b2cce7740ef7
+compressed	data	ZLIB/tiny.txt	9	1937e9fecdcdf17e
+compressed	data	ZLIB/small.txt	1500	3939239ce990b08c
+compressed	data	ZLIB/runs.bin	15000	239ec387d63738b5
+compressed	data	ZLIB/zeros.bin	200000	219fb3ca72598c25
+compressed	data	ZLIB/exact.txt	131072	25074ca0bbeb0c49
+compressed	data	ZLIB/mixed.bin	140072	69a516056f34ab65
+compressed	data	ZLIB/noise.bin	600	0574fb7a0f11cf9f
+compressed	data	LZVN/tiny.txt	9	1937e9fecdcdf17e
+compressed	data	LZVN/small.txt	1500	3939239ce990b08c
+compressed	data	LZVN/runs.bin	15000	239ec387d63738b5
+compressed	data	LZVN/zeros.bin	200000	219fb3ca72598c25
+compressed	data	LZVN/exact.txt	131072	25074ca0bbeb0c49
+compressed	data	LZVN/mixed.bin	140072	69a516056f34ab65
+compressed	data	LZVN/noise.bin	600	0574fb7a0f11cf9f
+compressed	data	LZFSE/tiny.txt	9	1937e9fecdcdf17e
+compressed	data	LZFSE/small.txt	1500	3939239ce990b08c
+compressed	data	LZFSE/runs.bin	15000	239ec387d63738b5
+compressed	data	LZFSE/zeros.bin	200000	219fb3ca72598c25
+compressed	data	LZFSE/exact.txt	131072	25074ca0bbeb0c49
+compressed	data	LZFSE/mixed.bin	140072	69a516056f34ab65
+compressed	data	LZFSE/noise.bin	600	0574fb7a0f11cf9f
+compressed	data	ditto/exact.txt	131072	25074ca0bbeb0c49
+compressed	data	ditto/mixed.bin	140072	69a516056f34ab65
+compressed	data	ditto/small.txt	1500	3939239ce990b08c
+compressed	data	ditto/zeros.bin	200000	219fb3ca72598c25
+compressed	data	hard link.bin	140072	69a516056f34ab65

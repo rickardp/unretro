@@ -28,8 +28,8 @@ use crate::formats::common::compress::{self, CompressContainer, is_compress_file
 use crate::formats::common::cpio::{CpioContainer, is_cpio_archive};
 #[cfg(feature = "std")]
 use crate::formats::common::directory::DirectoryContainer;
-#[cfg(all(feature = "std", feature = "dos"))]
-use crate::formats::common::directory::SiblingFiles;
+#[cfg(all(feature = "std", any(feature = "macintosh", feature = "dos")))]
+use crate::formats::common::directory::{SiblingFiles, read_volume};
 #[cfg(feature = "common")]
 use crate::formats::common::gzip::{GzipContainer, is_gzip_file};
 #[cfg(feature = "common")]
@@ -37,7 +37,9 @@ use crate::formats::common::tar::{TarContainer, could_be_legacy_tar, is_tar_arch
 #[cfg(feature = "xz")]
 use crate::formats::common::xz::{XzContainer, is_lzma_file, is_xz_file};
 #[cfg(feature = "common")]
-use crate::formats::common::zip::{ZipContainer, is_embedded_zip_archive, is_zip_archive};
+use crate::formats::common::zip::{
+    ZipContainer, embedded_zip_range, is_embedded_zip_archive, is_zip_archive,
+};
 #[cfg(feature = "common")]
 use crate::formats::common::zstd::{ZstdContainer, is_zstd_file};
 
@@ -85,13 +87,14 @@ use crate::formats::game::scumm::{
 use crate::formats::game::wad::{WadContainer, is_wad_file};
 
 #[cfg(feature = "game")]
-use crate::formats::game::pak::{PakContainer, is_pak_file};
-#[cfg(feature = "game")]
 use crate::formats::game::{
     grp::{self, is_grp_file},
     hog::{self, is_hog_file},
     wad2::{self, is_wad2_file},
 };
+
+#[cfg(feature = "game")]
+use crate::formats::game::pak::{PakContainer, is_pak_file};
 
 #[cfg(feature = "game")]
 use crate::formats::game::wolf3d::{Wolf3dContainer, is_wolf3d_file};
@@ -126,6 +129,13 @@ use crate::formats::dos::mscompress::{self, MsCompressContainer, is_mscompress_f
 use crate::formats::dos::msi::{self, MsiContainer, is_msi_package};
 #[cfg(feature = "dos")]
 use crate::formats::dos::nsis::{self, NsisContainer, is_nsis_installer};
+#[cfg(all(feature = "common", feature = "dos"))]
+use crate::formats::dos::sevenzip::is_within_sevenzip_archive;
+#[cfg(feature = "dos")]
+use crate::formats::dos::sevenzip::{
+    self, SevenZipContainer, is_embedded_sevenzip_archive, is_sevenzip_archive,
+    is_sevenzip_self_extractor,
+};
 #[cfg(feature = "dos")]
 use crate::formats::dos::wise::{self, WiseContainer, is_wise_installer};
 #[cfg(feature = "macintosh")]
@@ -290,9 +300,10 @@ pub struct VisitReport {
     /// Recoverable and hard diagnostics emitted during traversal.
     pub diagnostics: Vec<TraversalDiagnostic>,
     /// Full paths of the folders in which nothing is stored, for ZIP, TAR,
-    /// LHA, ARJ, RAR, StuffIt, CompactPro and FAT. Files that could not be read, links and devices count as
-    /// contents, although they are not visited. With a path filter, only
-    /// folders equal to or below it are listed.
+    /// cpio, xar, LHA, ARJ, RAR, `7z`, StuffIt, CompactPro, Installer VISE and
+    /// FAT. Files that could not be read, links and devices count as contents,
+    /// although they are not visited. With a path filter, only folders equal
+    /// to or below it are listed.
     ///
     /// The list may be incomplete when a
     /// [`ContainerEntriesSkipped`](TraversalDiagnosticCode::ContainerEntriesSkipped)
@@ -886,7 +897,7 @@ impl Loader {
                             path_str.clone(),
                             self.max_depth,
                             name.unwrap_or_default(),
-                            &|name| fs::read(path.with_file_name(name)).ok(),
+                            &|name| read_volume(&path.with_file_name(name)),
                         )?);
                         return Ok((Some(source), container));
                     }
@@ -896,6 +907,9 @@ impl Loader {
                         format,
                         Some(ContainerFormat::InstallerVise | ContainerFormat::AppleTome)
                     ) {
+                        let siblings = SiblingFiles::default();
+                        // The files of one set are held in memory together.
+                        let left = core::cell::Cell::new(crate::MAX_DECOMPRESSED_SIZE);
                         let container = open_mac_installer(
                             source.as_slice(),
                             &path_str,
@@ -903,7 +917,12 @@ impl Loader {
                             self.max_depth,
                             format,
                             options.numeric_identifiers,
-                            &|name| fs::read(path.with_file_name(name)).ok(),
+                            &|name| {
+                                let path = path.with_file_name(name);
+                                let data = siblings.read(&path, left.get(), |_| true)?;
+                                left.set(left.get().saturating_sub(data.len() as u64));
+                                Some(data)
+                            },
                         )?;
                         return Ok((Some(source), container));
                     }
@@ -933,7 +952,7 @@ impl Loader {
                                 &|number| {
                                     spellings(&arj::volume_name(&set, number)?)
                                         .iter()
-                                        .find_map(|path| fs::read(path).ok())
+                                        .find_map(|path| read_volume(path))
                                 },
                             )?);
                             return Ok((Some(source), container));
@@ -952,7 +971,7 @@ impl Loader {
                                 let name = rar::volume_after(path.file_name()?.to_str()?, steps)?;
                                 [name.clone(), name.to_lowercase(), name.to_uppercase()]
                                     .iter()
-                                    .find_map(|name| fs::read(path.with_file_name(name)).ok())
+                                    .find_map(|name| read_volume(&path.with_file_name(name)))
                             },
                         )?);
                         return Ok((Some(source), container));
@@ -2075,16 +2094,15 @@ const fn reads_in_place(format: Option<ContainerFormat>) -> bool {
         Some(ContainerFormat::Pbzx | ContainerFormat::Xar) => true,
         #[cfg(feature = "game")]
         Some(ContainerFormat::Wad2 | ContainerFormat::Grp | ContainerFormat::Hog) => true,
+        #[cfg(feature = "dos")]
+        Some(ContainerFormat::SevenZip) => true,
         #[cfg(feature = "amiga")]
         Some(ContainerFormat::Rdb) => true,
         _ => false,
     }
 }
 
-#[cfg_attr(
-    not(all(feature = "macintosh", feature = "common")),
-    allow(unused_variables)
-)]
+#[allow(unused_variables)] // Depends on the enabled formats.
 fn open_in_place<'a, D: AsRef<[u8]> + Send + Sync + 'a>(
     data: D,
     path: &str,
@@ -2097,7 +2115,7 @@ fn open_in_place<'a, D: AsRef<[u8]> + Send + Sync + 'a>(
         return Err(Error::MaxDepthExceeded);
     }
     // Archives below the last level are entries like any other.
-    #[cfg(any(feature = "common", feature = "xz"))]
+    #[cfg(any(feature = "common", feature = "xz", feature = "dos"))]
     let in_pieces = depth > 1 && options.wrapped != WrappedArchives::Whole;
     match format {
         #[cfg(feature = "common")]
@@ -2166,6 +2184,13 @@ fn open_in_place<'a, D: AsRef<[u8]> + Send + Sync + 'a>(
         Some(ContainerFormat::Grp) => Ok(Box::new(grp::open(data, prefix.to_string(), depth)?)),
         #[cfg(feature = "game")]
         Some(ContainerFormat::Hog) => Ok(Box::new(hog::open(data, prefix.to_string(), depth)?)),
+        #[cfg(feature = "dos")]
+        Some(ContainerFormat::SevenZip) => Ok(Box::new(SevenZipContainer::from_bytes(
+            data,
+            prefix.to_string(),
+            depth,
+            in_pieces,
+        )?)),
         #[cfg(feature = "amiga")]
         Some(ContainerFormat::Rdb) => Ok(Box::new(RdbContainer::from_bytes(
             data,
@@ -2812,6 +2837,16 @@ fn open_file_set(
             let consumed = full_names(opened.consumed_siblings());
             (Box::new(opened), consumed)
         }
+        Some(ContainerFormat::SevenZip) => {
+            let name = last_path_component(path);
+            let Some((joined, volumes)) =
+                sevenzip::join_volumes(data, name, &|name| named(name, |_| true))?
+            else {
+                return Ok(None);
+            };
+            let opened = SevenZipContainer::from_bytes(joined, prefix, depth, false)?;
+            (Box::new(opened), full_names(&volumes))
+        }
         #[cfg(feature = "common")]
         Some(ContainerFormat::Compress)
             if compress::part_name(last_path_component(path)).is_some() =>
@@ -2858,6 +2893,7 @@ fn file_set_position(path: &str, data: &[u8], container: &dyn Container) -> Opti
         nsis::volume_position,
         inno::volume_position,
         wise::volume_position,
+        sevenzip::volume_position,
         msi::volume_position,
         #[cfg(feature = "macintosh")]
         vise::volume_position,
@@ -3281,6 +3317,10 @@ pub fn detect_format(path: &str, data: Option<&[u8]>) -> Option<ContainerFormat>
             #[cfg(feature = "dos")]
             ContainerFormat::Msi => try_format!(is_msi_package, ContainerFormat::Msi),
             #[cfg(feature = "dos")]
+            ContainerFormat::SevenZip => {
+                try_format!(is_sevenzip_archive, ContainerFormat::SevenZip)
+            }
+            #[cfg(feature = "dos")]
             ContainerFormat::FreeArc => {
                 try_format!(is_freearc_archive, ContainerFormat::FreeArc)
             }
@@ -3341,6 +3381,10 @@ pub fn detect_format(path: &str, data: Option<&[u8]>) -> Option<ContainerFormat>
     #[cfg(feature = "xz")]
     if is_xz_file(data) {
         return Some(ContainerFormat::Xz);
+    }
+    #[cfg(feature = "dos")]
+    if is_sevenzip_archive(data) {
+        return Some(ContainerFormat::SevenZip);
     }
 
     #[cfg(feature = "amiga")]
@@ -3543,6 +3587,12 @@ pub fn detect_format(path: &str, data: Option<&[u8]>) -> Option<ContainerFormat>
         return Some(ContainerFormat::Lha);
     }
 
+    // Likewise, and before ZIP: this archive may end with a stored one.
+    #[cfg(feature = "dos")]
+    if is_sevenzip_self_extractor(data) {
+        return Some(ContainerFormat::SevenZip);
+    }
+
     // Lost against another volume that then did not open the data.
     #[cfg(feature = "amiga")]
     if is_adf_image(data) {
@@ -3559,8 +3609,22 @@ pub fn detect_format(path: &str, data: Option<&[u8]>) -> Option<ContainerFormat>
     // ZIP behind prepended data (self-extractors). Found from the end of the
     // file, so it comes after every format identified by its start.
     #[cfg(feature = "common")]
-    if is_embedded_zip_archive(data) {
+    let zip = embedded_zip_range(data);
+    // One that is stored at the end of a 7z archive.
+    #[cfg(all(feature = "common", feature = "dos"))]
+    if zip
+        .as_ref()
+        .is_some_and(|range| is_within_sevenzip_archive(data, range))
+    {
+        return Some(ContainerFormat::SevenZip);
+    }
+    #[cfg(feature = "common")]
+    if zip.is_some() {
         return Some(ContainerFormat::Zip);
+    }
+    #[cfg(feature = "dos")]
+    if is_embedded_sevenzip_archive(data) {
+        return Some(ContainerFormat::SevenZip);
     }
 
     // Only when nothing claims the bytes as they are.

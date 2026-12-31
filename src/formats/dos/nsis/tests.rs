@@ -451,6 +451,83 @@ fn detection_is_strict() {
     assert!(open(b"").is_err());
 }
 
+// A program whose last section ends at `end`.
+fn program(end: usize) -> Vec<u8> {
+    let mut file = vec![0; end];
+    file[..2].copy_from_slice(b"MZ");
+    file[60] = 64;
+    file[64..68].copy_from_slice(b"PE\0\0");
+    file[70] = 1;
+    file[84] = 224;
+    file[88..90].copy_from_slice(&0x010Bu16.to_le_bytes());
+    let section = 88 + 224;
+    file[section + 16..section + 20].copy_from_slice(&512u32.to_le_bytes());
+    file[section + 20..section + 24]
+        .copy_from_slice(&u32::try_from(end - 512).unwrap().to_le_bytes());
+    file
+}
+
+// Of a program that carries another archive, with an installer stored in it.
+#[test]
+fn installers_inside_an_archive_are_not_its_program() {
+    let (installer, _) = compact_installer(&LAYOUTS[13], false);
+    let installer = &installer[BASE..];
+    assert!(is_nsis_installer(&[&program(1024), installer].concat()));
+    // The program may end anywhere before the installer.
+    let mut padded = program(1000);
+    padded.resize(1024, 0);
+    padded.extend(installer);
+    assert!(is_nsis_installer(&padded));
+    let mut carrier = program(1024);
+    carrier.resize(2048, b'P');
+    carrier.extend(installer);
+    assert!(!is_nsis_installer(&carrier));
+}
+
+#[test]
+fn an_installer_without_files_is_reported() {
+    let container = open(&Table::default().installer(0)).unwrap();
+    assert!(container.members.is_empty());
+    let message = container.skipped_entries().unwrap();
+    assert!(message.contains("lists no files"), "{message}");
+}
+
+// Without decoding what comes before each again.
+#[test]
+fn lookups_in_order_go_on_in_a_solid_stream() {
+    const FILES: u32 = 40;
+    let data = |number: u32| vec![number as u8; 1000];
+    let mut table = Table::default();
+    for number in 0..FILES {
+        let name = table.string(format!("{number}").as_bytes());
+        table.file(name, number * 1004);
+    }
+    let script = table.script();
+    let mut body = stored(&script);
+    for number in 0..FILES {
+        body.extend(stored(&data(number)));
+    }
+    let container = open(&first_c(script.len(), &deflate(&body, End::Final), 0)).unwrap();
+    assert!(matches!(container.area, Area::Solid { .. }));
+    let work = || container.lookup_work.load(Ordering::Relaxed);
+    let before = work();
+    for number in 0..FILES {
+        assert_eq!(
+            container.read_file(&format!("{number}")).unwrap(),
+            data(number)
+        );
+    }
+    // Once for the first file and once for all others.
+    assert!((before - work()) as u64 * LOOKUP_UNIT <= 2 * (body.len() as u64 + LOOKUP_UNIT));
+    // Back to the start, and no work for the same file again.
+    assert_eq!(container.read_file("0").unwrap(), data(0));
+    let before = work();
+    for _ in 0..10 {
+        assert_eq!(container.read_file("0").unwrap(), data(0));
+    }
+    assert_eq!(work(), before);
+}
+
 #[test]
 fn depth_is_checked() {
     let opened = NsisContainer::from_bytes_with_siblings(b"MZ", "x".into(), 0, "x", &|_| None);

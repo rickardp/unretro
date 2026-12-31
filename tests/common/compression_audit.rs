@@ -55,6 +55,19 @@ fn method(archive: &Path, member: &str) -> String {
         }
         panic!("missing LHA fixture member {member}");
     }
+    if archive.extension().and_then(|s| s.to_str()) == Some("7z") {
+        let out = run(Command::new("7zz")
+            .args(["l", "-slt"])
+            .arg(archive)
+            .arg(member));
+        let listing = std::str::from_utf8(&out).unwrap();
+        let (_, members) = listing.split_once("----------").unwrap();
+        return members
+            .lines()
+            .find_map(|line| line.strip_prefix("Method = "))
+            .unwrap()
+            .to_owned();
+    }
     let output = run(Command::new("lsar").arg("-json").arg(archive));
     let listing: serde_json::Value = serde_json::from_slice(&output).unwrap();
     let entry = listing["lsarContents"]

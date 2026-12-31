@@ -1,6 +1,6 @@
 use super::*;
 use crate::edit::Payload;
-use lzma_rust2::{Lzma2Options, Lzma2Writer};
+use crate::formats::common::lzma2_encode::{SegmentedLzma2, failed};
 use std::io::{self, Write};
 
 fn vint(out: &mut Vec<u8>, mut value: u64) {
@@ -237,71 +237,6 @@ impl Stream<'_> {
     }
 }
 
-// `Lzma2Writer` copies incompressible chunks of about 64 KiB out of its window,
-// which keeps only a dictionary's worth once it slides, after more than 256 KiB.
-// Dictionaries no larger than a chunk get independent segments up to that size.
-const FULL_CHUNK_DICT: u32 = 1 << 16;
-const SEGMENT: usize = 1 << 18;
-
-struct SegmentedLzma2<W: Write> {
-    // Empty only after a failed write.
-    encoder: Option<Lzma2Writer<W>>,
-    options: Lzma2Options,
-    segment: usize,
-    left: usize,
-}
-
-impl<W: Write> SegmentedLzma2<W> {
-    fn new(out: W, dict_size: u32) -> Self {
-        let mut options = Lzma2Options::with_preset(0);
-        options.lzma_options.dict_size = dict_size.min(options.lzma_options.dict_size);
-        let segment = if dict_size <= FULL_CHUNK_DICT {
-            SEGMENT
-        } else {
-            usize::MAX
-        };
-        Self {
-            encoder: Some(Lzma2Writer::new(out, options.clone())),
-            options,
-            segment,
-            left: segment,
-        }
-    }
-
-    fn finish(self) -> io::Result<W> {
-        self.encoder.ok_or_else(failed)?.finish()
-    }
-}
-
-fn failed() -> io::Error {
-    io::Error::other("xz: encoder failed earlier")
-}
-
-impl<W: Write> Write for SegmentedLzma2<W> {
-    // Takes all of `data`: the delta filter cannot handle a short write.
-    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        let mut rest = data;
-        while !rest.is_empty() {
-            if self.left == 0 {
-                let mut full = self.encoder.take().ok_or_else(failed)?;
-                // Completes the chunks without the end marker.
-                full.flush()?;
-                self.encoder = Some(Lzma2Writer::new(full.into_inner(), self.options.clone()));
-                self.left = self.segment;
-            }
-            let (now, later) = rest.split_at(rest.len().min(self.left));
-            self.encoder.as_mut().ok_or_else(failed)?.write_all(now)?;
-            self.left -= now.len();
-            rest = later;
-        }
-        Ok(data.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.encoder.as_mut().ok_or_else(failed)?.flush()
-    }
-}
-
 fn branch_id(arch: Arch) -> u8 {
     match arch {
         Arch::X86 => 0x04,
@@ -372,7 +307,10 @@ fn write_block(chain: &Chain, check: Check, plain: &[u8], out: &mut dyn Write) -
     let crc = crc32(&block);
     block.extend(crc.to_le_bytes());
     out.write_all(&block)?;
-    let mut encoder = SegmentedLzma2::new(super::super::CountingWriter::new(out), chain.dict_size);
+    // Larger dictionaries would cost memory for each block.
+    let used = lzma_rust2::LzmaOptions::with_preset(0).dict_size;
+    let used = used.min(chain.dict_size);
+    let mut encoder = SegmentedLzma2::new(super::super::CountingWriter::new(out), used, 0);
     {
         let mut filters: Box<dyn Write + '_> = Box::new(&mut encoder);
         for filter in chain.filters.iter().rev().flatten() {
@@ -404,6 +342,7 @@ fn write_block(chain: &Chain, check: Check, plain: &[u8], out: &mut dyn Write) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::formats::common::lzma2_encode::SEGMENT;
 
     fn noise(len: usize) -> Vec<u8> {
         let mut state = 0x9e37_79b9_7f4a_7c15u64;

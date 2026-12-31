@@ -75,19 +75,17 @@ pub fn is_zip_archive(data: &[u8]) -> bool {
 /// whose first header points at a local file header.
 #[must_use]
 pub fn is_embedded_zip_archive(data: &[u8]) -> bool {
-    let Ok(directory) = read_directory(data) else {
-        return false;
-    };
-    let Ok((start, end, base)) = locate_directory(data, &directory) else {
-        return false;
-    };
-    let Some(Ok(first)) = data.get(start..end).map(parse_central_entry) else {
-        return false;
-    };
-    usize::try_from(first.local_offset)
-        .ok()
-        .and_then(|offset| base.checked_add(offset))
-        .is_some_and(|local| le32(data, local) == Some(LOCAL_HEADER))
+    embedded_zip_range(data).is_some()
+}
+
+/// From the first entry of such an archive to the end of its directory.
+#[must_use]
+pub fn embedded_zip_range(data: &[u8]) -> Option<core::ops::Range<usize>> {
+    let directory = read_directory(data).ok()?;
+    let (start, end, base) = locate_directory(data, &directory).ok()?;
+    let first = parse_central_entry(data.get(start..end)?).ok()?;
+    let local = base.checked_add(usize::try_from(first.local_offset).ok()?)?;
+    (le32(data, local) == Some(LOCAL_HEADER)).then_some(local..end)
 }
 
 struct ZipEntry {

@@ -149,6 +149,9 @@ pub enum ContainerFormat {
     /// `FreeArc` archive.
     #[cfg(feature = "dos")]
     FreeArc,
+    /// `7z` archive, also in volumes or inside a self-extractor.
+    #[cfg(feature = "dos")]
+    SevenZip,
     /// Microsoft cabinet (`.cab`), also inside a self-extractor.
     #[cfg(feature = "dos")]
     Cab,
@@ -294,6 +297,8 @@ impl ContainerFormat {
             #[cfg(feature = "dos")]
             Self::FreeArc => "FreeArc Archive",
             #[cfg(feature = "dos")]
+            Self::SevenZip => "7z Archive",
+            #[cfg(feature = "dos")]
             Self::Cab => "Microsoft Cabinet",
             #[cfg(feature = "dos")]
             Self::InstallShieldZ => "InstallShield Archive",
@@ -416,6 +421,8 @@ impl ContainerFormat {
             #[cfg(feature = "dos")]
             "arc" => Some(Self::FreeArc),
             #[cfg(feature = "dos")]
+            "7z" => Some(Self::SevenZip),
+            #[cfg(feature = "dos")]
             "cab" => Some(Self::Cab),
             #[cfg(feature = "dos")]
             "msi" | "msm" => Some(Self::Msi),
@@ -491,6 +498,7 @@ impl ContainerFormat {
             | Self::Iso9660
             | Self::Arj
             | Self::FreeArc
+            | Self::SevenZip
             | Self::Cab
             | Self::InstallShieldZ
             | Self::InstallShieldCab

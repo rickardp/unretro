@@ -1,0 +1,147 @@
+archive	size	tool	bsdtar	password	method	note
+method-copy.7z	1972	7zz	ok	-	Copy	-
+method-lzma.7z	2553	7zz	ok	-	LZMA:6k	-
+method-lzma-lc8-lp0-pb0.7z	2575	7zz	no	-	LZMA:6k:lc8:pb0	-
+method-lzma-lc0-lp4-pb4.7z	4143	7zz	ok	-	LZMA:12:lc0:lp4:pb4	-
+method-lzma-eos.7z	2559	7zz	ok	-	LZMA:6k	end marker in the LZMA stream
+method-lzma-small-dictionary.7z	4021	7zz	ok	-	LZMA:12	data larger than the 4 KiB dictionary
+method-lzma-far.7z	925	7zz	ok	-	LZMA:48k	-
+method-lzma2.7z	2552	7zz	ok	-	LZMA2:6k	-
+method-lzma2-stored-chunks.7z	4005	7zz	ok	-	LZMA2:6k	uncompressed chunks between compressed ones
+method-lzma2-blocks.7z	4655	7zz	ok	-	LZMA2:16	several independent blocks, dictionary resets
+method-ppmd-o2.7z	2247	7zz	ok	-	PPMD:o2:mem17	-
+method-ppmd-o3.7z	4094	7zz	ok	-	PPMD:o3:mem20	-
+method-ppmd-o4.7z	2076	7zz	ok	-	PPMD:o4:mem17	-
+method-ppmd-o6.7z	2101	7zz	ok	-	PPMD:o6:mem17	-
+method-ppmd-o16.7z	2122	7zz	ok	-	PPMD:o16:mem17	-
+method-ppmd-o32.7z	2123	7zz	ok	-	PPMD:o32:mem17	-
+method-ppmd-o6-restart.7z	6871	7zz	ok	-	PPMD:o6:mem16	64 KiB run out, the model starts again
+method-ppmd-o32-restart.7z	6103	7zz	ok	-	PPMD:o32:mem16	64 KiB run out, the model starts again
+method-bzip2.7z	2497	7zz	ok	-	BZip2	-
+method-bzip2-multithreaded.7z	7439	7zz	ok	-	BZip2	several 100k blocks compressed by 4 threads
+method-bzip2-far.7z	1178	7zz	ok	-	BZip2	-
+method-deflate.7z	2660	7zz	ok	-	Deflate	-
+method-deflate-stored.7z	2204	7zz	ok	-	Deflate	-
+method-deflate-far.7z	1704	7zz	ok	-	Deflate	-
+method-deflate64.7z	2660	7zz	no	-	Deflate64	-
+method-deflate64-far.7z	1105	7zz	no	-	Deflate64	distance over 32 KiB, lengths over 258
+method-other-zstd.7z	411	7z	no	-	ZSTD:v1.4,l3	method of the 7-Zip-zstd family, not known to 7-Zip
+method-other-brotli.7z	404	7z	no	-	Brotli:v1.0,l3	method of the 7-Zip-zstd family, not known to 7-Zip
+method-other-lz4.7z	525	7z	no	-	LZ4:v1.9,l3	method of the 7-Zip-zstd family, not known to 7-Zip
+method-other-lz5.7z	517	7z	no	-	LZ5:v1.5,l3	method of the 7-Zip-zstd family, not known to 7-Zip
+method-other-lizard.7z	661	7z	no	-	Lizard:v1.0,l10	method of the 7-Zip-zstd family, not known to 7-Zip
+method-zstd-libarchive.7z	2956	7z	no	-	ZSTD:v1.5,l3	written by libarchive 3.8.11, solid
+filter-bcj-copy.7z	1721	7zz	ok	-	BCJ Copy	-
+filter-bcj-lzma.7z	2460	7zz	ok	-	BCJ LZMA:6k	solid, second file at an odd offset
+filter-ppc-copy.7z	1721	7zz	no	-	PPC Copy	-
+filter-ppc-lzma.7z	973	7zz	ok	-	PPC LZMA:6k	solid, second file at an odd offset
+filter-ia64-copy.7z	1721	7zz	no	-	IA64 Copy	-
+filter-ia64-lzma.7z	654	7zz	no	-	IA64 LZMA:6k	solid, second file at an odd offset
+filter-arm-copy.7z	1721	7zz	no	-	ARM Copy	-
+filter-arm-lzma.7z	974	7zz	no	-	ARM LZMA:6k	solid, second file at an odd offset
+filter-armt-copy.7z	1721	7zz	no	-	ARMT Copy	-
+filter-armt-lzma.7z	1354	7zz	no	-	ARMT LZMA:6k	solid, second file at an odd offset
+filter-sparc-copy.7z	1721	7zz	no	-	SPARC Copy	-
+filter-sparc-lzma.7z	987	7zz	ok	-	SPARC LZMA:6k	solid, second file at an odd offset
+filter-arm64-copy.7z	1721	7zz	no	-	ARM64 Copy	-
+filter-arm64-lzma.7z	1184	7zz	no	-	ARM64 LZMA:6k	solid, second file at an odd offset
+filter-riscv-copy.7z	1721	7zz	no	-	RISCV Copy	-
+filter-riscv-lzma.7z	1178	7zz	no	-	RISCV LZMA:6k	solid, second file at an odd offset
+filter-delta1-copy.7z	1622	7zz	no	-	Delta:1 Copy	-
+filter-delta2-copy.7z	1622	7zz	no	-	Delta:2 Copy	-
+filter-delta3-copy.7z	1622	7zz	no	-	Delta:3 Copy	-
+filter-delta4-copy.7z	1622	7zz	no	-	Delta:4 Copy	-
+filter-delta7-copy.7z	1622	7zz	no	-	Delta:7 Copy	-
+filter-delta16-copy.7z	1622	7zz	no	-	Delta:16 Copy	-
+filter-delta255-copy.7z	1622	7zz	no	-	Delta:255 Copy	-
+filter-delta256-copy.7z	1622	7zz	no	-	Delta:256 Copy	-
+filter-delta4-lzma2.7z	1224	7zz	ok	-	Delta:4 LZMA2:6k	-
+filter-swap2-800-copy.7z	922	7zz	no	-	Swap2 Copy	-
+filter-swap2-803-copy.7z	925	7zz	no	-	Swap2 Copy	-
+filter-swap2-lzma.7z	3139	7zz	no	-	Swap2 LZMA:12	-
+filter-swap4-800-copy.7z	922	7zz	no	-	Swap4 Copy	-
+filter-swap4-803-copy.7z	925	7zz	no	-	Swap4 Copy	-
+filter-swap4-lzma.7z	3139	7zz	no	-	Swap4 LZMA:12	-
+filter-bcj2-copy.7z	3170	7zz	ok	-	BCJ2 Copy Copy Copy	four stored streams
+filter-bcj2-lzma.7z	1736	7zz	ok	-	BCJ2 LZMA:12 LZMA:12:lc0:lp2 LZMA:12:lc0:lp2	-
+filter-bcj2-default.7z	4709	7zz	ok	-	BCJ2 LZMA2:12k	7-Zip adds the methods of the other streams
+filter-bcj2-mixed.7z	2264	7zz	ok	-	BCJ2 PPMD:o4:mem16 Deflate BZip2	-
+filter-bcj2-no-branches.7z	1139	7zz	ok	-	BCJ2 LZMA:12 LZMA:12 LZMA:12	call and jump streams empty
+chain-swap4-ppmd.7z	2258	7zz	no	-	Swap4 PPMD:o4:mem16	-
+chain-bcj-delta-lzma2.7z	2689	7zz	no	-	BCJ Delta:3 LZMA2:12	-
+chain-arm64-delta4-bzip2.7z	1865	7zz	no	-	ARM64 Delta:4 BZip2	-
+chain-packers.7z	2148	7zz	no	-	PPMD:o3:mem16 LZMA:6k Deflate Copy	packers after one another
+chain-seven.7z	1133	7zz	no	-	Delta:4 Swap2 Delta:1 PPC Swap4 LZMA:12 BZip2	-
+chain-bcj2-delta-lzma.7z	2549	7zz	no	-	BCJ2 Delta:2 LZMA:12 LZMA:12 LZMA:12	a chain behind the main stream of BCJ2
+solid-on.7z	1807	7zz	ok	-	LZMA:6k	-
+solid-off.7z	3168	7zz	ok	-	LZMA:12	-
+solid-4-files.7z	2277	7zz	ok	-	LZMA:6k	-
+solid-1k.7z	3097	7zz	ok	-	LZMA:6k	-
+solid-by-extension.7z	3168	7zz	ok	-	LZMA:6k	-
+folders-methods.7z	3631	7zz	ok	-	PPMD:o6:mem16|Copy|Deflate|BZip2|BCJ2 LZMA:12	six blocks, each with its own method
+header-plain.7z	745	7zz	ok	-	LZMA:12	-
+header-packed.7z	576	7zz	ok	-	LZMA:12	-
+header-packed-120-files.7z	1009	7zz	ok	-	LZMA2:12	-
+no-directory-entries.7z	154	7zz	ok	-	Copy	-
+empty-start-header-only.7z	32	7zz	ok	-	-	32 bytes, no header
+empty-header-without-files.7z	34	7zz	no	-	-	header with nothing in it
+only-empty-files.7z	143	7zz	ok	-		no streams at all
+only-directories.7z	121	7zz	ok	-		-
+anti-items.7z	206	7zz	no	-	LZMA2:12	difference between two trees
+times-all.7z	188	7zz	ok	-	LZMA2:12	modification, creation and access time
+times-none.7z	116	7zz	ok	-	LZMA2:12	-
+attributes-none.7z	128	7zz	ok	-	LZMA2:12	-
+times-odd.7z	629	7zz	ok	-	Copy	from FILETIME 0 to the largest value, one missing
+times-and-attributes-partial.7z	366	7zz	no	-	Copy	bit vectors of defined values, over one byte long
+attributes-windows.7z	505	7zz	ok	-	Copy	read-only, hidden, system, archive, normal, temporary, compressed, not indexed
+attributes-unix.7z	385	7zz	ok	-	Copy	-
+symlinks.7z	416	7zz	no	-	LZMA2:12	-
+names-unicode-and-long.7z	504	7zz	ok	-	LZMA:16	-
+names-hostile.7z	1270	7zz	no	-	Copy	-
+names-duplicate.7z	380	7zz	ok	-	Copy	the same path twice, a file and a directory of one name
+layout-version-0.2.7z	652	7zz	ok	-	LZMA:16	archive version 0.2, no attributes
+layout-version-0.3-stored-header.7z	695	7zz	ok	-	LZMA:16	encoded header stored with Copy
+layout-gaps.7z	940	7zz	ok	-	LZMA:16|Copy	pack position not 0
+layout-wide-numbers.7z	1028	7zz	ok	-	LZMA:16|Copy	every number takes 9 bytes
+layout-pack-crcs.7z	907	7zz	ok	-	LZMA:16|Copy	CRCs of the packed streams
+layout-folder-crcs.7z	1223	7zz	ok	-	LZMA:16|Copy	CRCs with the folders, one with the files
+layout-folder-crc-of-solid.7z	660	7zz	ok	-	LZMA:16	only a CRC over the whole solid block
+layout-no-crcs.7z	894	7zz	ok	-	LZMA:16|Copy	last file has no CRC
+layout-dummy-and-unknown.7z	1409	7zz	no	-	Copy	archive properties, padding, an unknown property and start positions
+layout-empty-folder.7z	909	7zz	no	-	LZMA:16|Copy	a folder that holds no file
+layout-zero-size-stream.7z	1068	7zz	ok	-	Copy	an empty file as a stream of 0 bytes, not as an empty item
+layout-chain-reader-order.7z	749	7zz	no	-	LZMA:16 Delta:2	Delta is the first coder, LZMA the last
+layout-chain-packer-first.7z	749	7zz	ok	-	Delta:2 LZMA:16	LZMA is the first coder, Delta the last
+filter-arm64-offset.7z	1710	7zz	no	-	ARM64:4096	start offset 4096 in the properties
+filter-riscv-offset.7z	1710	7zz	no	-	RISCV:4096	start offset 4096 in the properties
+layout-dictionary-1g.7z	350	7zz	ok	-	LZMA:30	1 GiB dictionary for 400 bytes
+layout-ppmd-memory-1g.7z	2072	7zz	ok	-	PPMD:o6:mem30	1 GiB of PPMd memory for 6 kB
+layout-40-folders.7z	2794	7zz	ok	-	LZMA:16|Copy|Deflate|BZip2	LZMA, Copy, Deflate and BZip2 in turn
+encrypted-lzma2.7z	1047	7zz	no	unretro	LZMA2:12 7zAES:19	names readable
+encrypted-copy.7z	1864	7zz	no	unretro	Copy 7zAES:19	-
+encrypted-bcj2.7z	1224	7zz	no	unretro	BCJ2 LZMA:12 7zAES:19 7zAES:19 7zAES:19 7zAES:19	-
+encrypted-headers.7z	1087	7zz	no	unretro	LZMA2:12 7zAES:19	nothing can be listed without the password
+encrypted-unicode-password.7z	162	7zz	no	pässwörd €😀	Copy 7zAES:19	-
+encrypted-some.7z	218	7zz	no	unretro	Copy|Copy 7zAES:19	open.txt is not encrypted
+split.7z.001	3164	7zz	no	-	LZMA:6k	volumes of 1500 bytes
+split-tiny.7z.001	111	7zz	no	-	Copy	volumes of 20 bytes, the signature header spans two
+sfx-pe.exe	1919	7zz	no	-	LZMA:16|Copy	after a PE stub of 1024 bytes
+sfx-pe-config.exe	1999	7zz	no	-	LZMA:16|Copy	configuration text between stub and archive
+sfx-pe-decoy.exe	1919	7zz	no	-	LZMA:16|Copy	the 7z signature also occurs inside the stub
+sfx-shell.run	928	7zz	no	-	LZMA:16|Copy	after a shell script
+junk-after.7z	1295	7zz	ok	-	LZMA:16|Copy	400 bytes after the archive
+nested.7z	1113	7zz	ok	-	LZMA2:12k	inner.7z holds the files of junk-after.7z
+damaged-one-file-of-solid.7z	1363	7zz	no	-	Copy	one bit flipped in b.txt, stored
+damaged-wrong-crc.7z	668	7zz	no	-	LZMA:16	LZMA data intact, the CRC of b.txt is wrong
+damaged-lzma-stream.7z	668	7zz	no	-	LZMA:16	one bit flipped after two thirds of a solid LZMA block
+damaged-short-stream.7z	677	7zz	no	-	LZMA:16|Copy	the first packed stream is cut, the next block is intact
+damaged-truncated.7z	608	7zz	no	-	-	the end of the header is missing
+damaged-truncated-data.7z	300	7zz	no	-	-	the header is missing
+damaged-header-crc.7z	668	7zz	no	-	-	wrong CRC of the header
+damaged-start-header-crc.7z	668	7zz	ok	-	-	wrong CRC of the start header
+damaged-header-offset.7z	668	7zz	no	-	-	header far past the end
+damaged-major-version.7z	668	7zz	ok	-	-	archive version 1.4
+damaged-start-header-zero.7z	668	7zz	no	-	LZMA:16	start header never written; 7-Zip finds the header at the end
+damaged-file-count.7z	542	7zz	no	-	-	2^60 files claimed
+damaged-coder-loop.7z	512	7zz	no	-	Copy Copy Copy	two coders bound to each other
+damaged-unknown-method.7z	1037	7zz	no	-	7F0102|Copy	method 7F0102, the next block is stored

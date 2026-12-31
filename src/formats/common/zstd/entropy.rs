@@ -261,7 +261,7 @@ impl Huffman {
     }
 }
 
-#[cfg(feature = "edit")]
+#[cfg(all(feature = "edit", any(feature = "common", feature = "dos")))]
 impl Table {
     pub(super) fn predefined(counts: &[i16]) -> Self {
         Self::build(if counts.len() == 29 { 5 } else { 6 }, counts).unwrap()

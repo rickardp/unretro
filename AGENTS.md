@@ -74,13 +74,20 @@ Add `docs/ARCHITECTURE.md` when behavior is architectural (module boundaries, tr
 
 ## Non-Goals for Agents
 
-- Do not add writers or widen writable profiles unless explicitly requested.
+- Do not add writers for formats outside "Which Formats Get Editing", or widen other writable profiles, unless explicitly requested.
 - Do not add format-specific top-level APIs that bypass core loader abstractions without explicit design approval.
 - Do not silently change feature gating or CI policy without updating docs and rationale.
+
+## Which Formats Get Editing
+
+- Standard archive formats are editable: general-purpose archives that people pack and unpack files with, such as ZIP, TAR, 7z, RAR, LHA, ARJ and StuffIt. Support for one is complete when it can be read and edited: add, replace and delete files, add and delete empty folders if the format stores them, and set the attributes it stores.
+- A new reader for such a format comes with its writer, or states in `docs/USAGE.md` why it has none (for example, no usable description of the compression method).
+- Installers, self-extractors, encrypted archives and split sets stay read-only unless explicitly requested.
 
 ## Archive Writer Rules
 
 - Writers go through the shared edit transaction (`src/edit/`); no separate write or publication paths.
+- Keep the compression methods and filters of replaced files.
 - Preserve what the format stores or reject the edit; never drop or rewrite unsupported data silently.
 - A writer change includes its tests and the writable format matrix in `docs/USAGE.md`.
 

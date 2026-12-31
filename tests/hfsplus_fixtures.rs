@@ -212,10 +212,10 @@ fn content<'a>(leaves: &'a [Seen], path: &str) -> &'a Content {
         .content
 }
 
-// The decompressed image behind a `.img.gz` fixture.
-#[cfg(feature = "common")]
+// The decompressed image behind a `.img.gz` or `.img.xz` fixture.
+#[cfg(any(feature = "common", all(feature = "xz", feature = "edit")))]
 fn inner_image(file: &str) -> Vec<u8> {
-    let inner = format!("{file}/{}", file.strip_suffix(".gz").unwrap());
+    let inner = format!("{file}/{}", file.rsplit_once('.').unwrap().0);
     let mut image = None;
     Loader::from_bytes(fixture(file), file)
         .visit(EntryType::All, |entry| {
@@ -460,10 +460,59 @@ fn partitioned_udif_image_with_several_chunks_per_partition() {
 }
 
 #[test]
+fn lzfse_compressed_udif_images() {
+    let leaves = assert_udif_volume("hfsx-bare-lzfse.dmg", "hfsx", None);
+    assert_case_sensitive_names(&leaves);
+    assert_udif_volume("spread-lzfse.dmg", "spread", Some("disk image"));
+}
+
+#[test]
+fn damaged_lzfse_udif_images_never_panic() {
+    let image = fixture("spread-lzfse.dmg");
+    let open = |data: Vec<u8>| {
+        Loader::from_bytes(data, "bad.dmg")
+            .visit_with_report(EntryType::Leaves, |_| Ok(VisitAction::Continue))
+    };
+    for at in (0..image.len()).step_by(7) {
+        let mut bad = image.clone();
+        bad[at] ^= 1 << (at % 8);
+        let _ = open(bad);
+    }
+    // A chunk without its block signature is reported, not read as zeros.
+    let mut bad = image.clone();
+    let chunk = bad.windows(4).position(|w| w == b"bvx2").unwrap();
+    bad[chunk] = 0;
+    assert!(open(bad).map_or(true, |report| report.has_root_failures()));
+}
+
+#[test]
 fn bare_hfsx_volume_in_a_udif_image() {
     // No partition map: 'HX' at byte 1024 of the decoded image.
     let leaves = assert_udif_volume("hfsx-bare.dmg", "hfsx", None);
     assert_case_sensitive_names(&leaves);
+}
+
+#[cfg(feature = "xz")]
+#[test]
+fn files_with_transparent_compression() {
+    let file = "decmpfs.img.xz";
+    let leaves = assert_volume(file, &format!("{file}/decmpfs.img"), "compressed");
+    assert_eq!(
+        content(&leaves, "hard link.bin"),
+        content(&leaves, "LZVN/mixed.bin")
+    );
+}
+
+#[cfg(all(feature = "xz", feature = "edit"))]
+#[test]
+fn compressed_files_cannot_be_edited() {
+    let image = inner_image("decmpfs.img.xz");
+    for path in ["ZLIB/tiny.txt", "LZVN/mixed.bin", "LZFSE/small.txt"] {
+        let edited = Loader::from_bytes(image.clone(), "decmpfs.img")
+            .edit()
+            .and_then(|mut edit| edit.replace(path, b"new".as_slice()));
+        assert!(edited.is_err(), "{path}");
+    }
 }
 
 #[cfg(feature = "common")]

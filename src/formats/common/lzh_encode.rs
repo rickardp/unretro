@@ -235,14 +235,14 @@ fn arj4(tokens: Matches<'_>) -> Vec<u8> {
     bits.bytes
 }
 
-struct Code {
-    lengths: Vec<u8>,
-    words: Vec<usize>,
+pub(crate) struct Code {
+    pub(crate) lengths: Vec<u8>,
+    pub(crate) words: Vec<usize>,
     single: Option<usize>,
 }
 
 impl Code {
-    fn canonical(lengths: Vec<u8>, single: Option<usize>) -> Self {
+    pub(crate) fn canonical(lengths: Vec<u8>, single: Option<usize>) -> Self {
         let mut counts = [0; 17];
         for &n in &lengths {
             if n > 0 {
@@ -270,6 +270,11 @@ impl Code {
     }
 
     fn from_frequencies(freq: &[usize]) -> Self {
+        Self::with_limit(freq, 16)
+    }
+
+    // The longest word has at most `limit` bits, up to 16.
+    pub(crate) fn with_limit(freq: &[usize], limit: u8) -> Self {
         let active: Vec<_> = (0..freq.len()).filter(|&i| freq[i] != 0).collect();
         let mut lengths = vec![0; active.last().copied().unwrap_or(0) + 1];
         if active.len() < 2 {
@@ -293,13 +298,10 @@ impl Code {
                 node = parents[node];
             }
         }
-        if lengths.iter().any(|&n| n > 16) {
-            // A balanced complete tree also fits the wire limit for extreme histograms.
-            let short = active.len().ilog2() as u8;
-            let short_count = (2 << short) - active.len();
-            for (rank, &i) in active.iter().enumerate() {
-                lengths[i] = short + u8::from(rank >= short_count);
-            }
+        if lengths.iter().any(|&n| n > limit) {
+            // Flatter frequencies until it fits: in the end all are equal.
+            let flatter: Vec<_> = freq.iter().map(|n| n.div_ceil(2)).collect();
+            return Self::with_limit(&flatter, limit);
         }
         Self::canonical(lengths, None)
     }

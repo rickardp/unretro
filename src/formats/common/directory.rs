@@ -1,14 +1,14 @@
 #[cfg(any(feature = "macintosh", feature = "dos"))]
 use std::borrow::Cow;
-#[cfg(feature = "dos")]
+#[cfg(any(feature = "macintosh", feature = "dos"))]
 use std::collections::HashMap;
 use std::fs;
-#[cfg(feature = "dos")]
+#[cfg(any(feature = "macintosh", feature = "dos"))]
 use std::io::Read;
 #[cfg(any(feature = "macintosh", feature = "dos"))]
 use std::path::Component;
 use std::path::{Path, PathBuf};
-#[cfg(feature = "dos")]
+#[cfg(any(feature = "macintosh", feature = "dos"))]
 use std::sync::Mutex;
 
 use crate::error::{Error, Result};
@@ -18,19 +18,19 @@ use crate::{Container, ContainerInfo, Entry};
 #[cfg(feature = "macintosh")]
 use crate::formats::macintosh::resource_fork;
 
-#[cfg(feature = "dos")]
+#[cfg(any(feature = "macintosh", feature = "dos"))]
 type Names = HashMap<String, Vec<String>>;
 
 // Regular files beside an archive on disk, found by names that may differ in
 // case from those on disk.
-#[cfg(feature = "dos")]
+#[cfg(any(feature = "macintosh", feature = "dos"))]
 #[derive(Default)]
 pub(crate) struct SiblingFiles {
     // The directory looked into last, and its names by lower case.
     last: Mutex<Option<(PathBuf, Names)>>,
 }
 
-#[cfg(feature = "dos")]
+#[cfg(any(feature = "macintosh", feature = "dos"))]
 impl SiblingFiles {
     pub(crate) fn find(&self, path: &Path) -> Option<PathBuf> {
         let wanted = path.file_name()?.to_str()?;
@@ -61,13 +61,13 @@ impl SiblingFiles {
 }
 
 // Out of `names`, which differ in case only.
-#[cfg(feature = "dos")]
+#[cfg(any(feature = "macintosh", feature = "dos"))]
 fn pick<'a>(names: &'a [String], wanted: &str) -> Option<&'a str> {
     let exact = names.iter().find(|name| *name == wanted);
     exact.or(names.first()).map(String::as_str)
 }
 
-#[cfg(feature = "dos")]
+#[cfg(any(feature = "macintosh", feature = "dos"))]
 fn names_in(directory: &Path) -> Names {
     let mut names = Names::new();
     for entry in fs::read_dir(directory).into_iter().flatten().flatten() {
@@ -83,19 +83,36 @@ fn names_in(directory: &Path) -> Names {
 
 // The name of `path` comes from an archive, so nothing but a regular file is
 // opened, and only its start is read unless `accepts` agrees.
-#[cfg(feature = "dos")]
+#[cfg(any(feature = "macintosh", feature = "dos"))]
 fn read_regular(path: &Path, limit: u64, accepts: fn(&[u8]) -> bool) -> Option<Vec<u8>> {
     if !fs::symlink_metadata(path).ok()?.is_file() {
         return None;
     }
     let mut options = fs::OpenOptions::new();
-    options.read(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
-    let mut file = options.open(path).ok()?;
+    read_opened(options.read(true).open(path).ok()?, limit, accepts)
+}
+
+// For names made from that of the opened archive only: links are followed, as
+// they are for the archive itself, but to regular files only.
+#[cfg(any(feature = "macintosh", feature = "dos"))]
+pub(crate) fn read_volume(path: &Path) -> Option<Vec<u8>> {
+    let mut options = fs::OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = options.read(true).open(path).ok()?;
+    read_opened(file, crate::MAX_DECOMPRESSED_SIZE, |_| true)
+}
+
+#[cfg(any(feature = "macintosh", feature = "dos"))]
+fn read_opened(mut file: fs::File, limit: u64, accepts: fn(&[u8]) -> bool) -> Option<Vec<u8>> {
     let metadata = file.metadata().ok()?;
     if !metadata.is_file() || metadata.len() > limit {
         return None;
@@ -424,5 +441,13 @@ mod tests {
             assert_eq!(read_regular(&path(name), 100, |_| true), None, "{name}");
         }
         assert!(files.read(&path("file"), 100, accepts).is_some());
+
+        for name in ["zero", "directory", "fifo"] {
+            assert_eq!(read_volume(&path(name)), None, "{name}");
+        }
+        assert_eq!(read_volume(&path("link")).unwrap(), b"good");
+        let file = fs::File::create(path("sparse")).unwrap();
+        file.set_len(crate::MAX_DECOMPRESSED_SIZE + 1).unwrap();
+        assert_eq!(read_volume(&path("sparse")), None);
     }
 }

@@ -927,7 +927,7 @@ fn make_room(
         *dict_start = dict_start.saturating_sub(from);
     }
     // Growing by doubling could otherwise take twice the memory.
-    let most = keep + slack + STREAM_STEP + SCRATCH_STEP + MATCH_MAX;
+    let most = keep + slack + 2 * STREAM_STEP + SCRATCH_STEP + MATCH_MAX;
     let len = window.len();
     if len > most / 2 && window.capacity() < most {
         let left = left
@@ -1041,7 +1041,7 @@ impl Lzma2 {
     }
 
     // Drops output that no later chunk needs, now and then.
-    #[cfg(all(feature = "common", feature = "xz"))]
+    #[cfg(any(feature = "dos", all(feature = "common", feature = "xz")))]
     pub(crate) fn make_room(&mut self, out: &mut Vec<u8>) -> Result<()> {
         let size = window_size(u64::from(self.dict_size));
         make_room(out, size, &mut self.dict_start, None)
@@ -1135,6 +1135,52 @@ impl Lzma2 {
         }
         self.pos = pos;
         Ok(true)
+    }
+}
+
+// Most input that a chunk takes, with its header.
+#[cfg(feature = "dos")]
+pub(crate) const MAX_CHUNK_INPUT: usize = (1 << 16) + 6;
+
+// The same decoder for input that comes in pieces, keeping no more output than
+// its dictionary needs.
+#[cfg(feature = "dos")]
+pub(crate) struct Lzma2Stream {
+    chunks: Lzma2,
+    window: Vec<u8>,
+    ended: bool,
+}
+
+#[cfg(feature = "dos")]
+impl Lzma2Stream {
+    pub(crate) fn new(dict_size: u32) -> Self {
+        Self {
+            chunks: Lzma2::new(dict_size, 0),
+            window: Vec::new(),
+            ended: false,
+        }
+    }
+
+    pub(crate) const fn ended(&self) -> bool {
+        self.ended
+    }
+
+    // Appends the next chunk, at most 2 MiB, to `out`, also what there is of
+    // it when it fails, and returns the bytes of `input` it used. `input` has
+    // `MAX_CHUNK_INPUT` bytes unless it is all that is left.
+    pub(crate) fn next(&mut self, input: &[u8], out: &mut Vec<u8>) -> Result<usize> {
+        if self.ended {
+            return Ok(0);
+        }
+        self.chunks.make_room(&mut self.window)?;
+        let from = self.window.len();
+        self.chunks.pos = 0;
+        let result = self.chunks.next(input, &mut self.window, usize::MAX);
+        let new = &self.window[from..];
+        out.try_reserve(new.len()).map_err(|_| out_of_memory())?;
+        out.extend_from_slice(new);
+        self.ended = !result?;
+        Ok(self.chunks.pos)
     }
 }
 

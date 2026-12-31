@@ -8,6 +8,7 @@
 //! - **RAR** - Widely-used archive format (RAR 1.3 to 7)
 //! - **ARJ** - ARJ archives (methods 0-4)
 //! - **`FreeArc`** - `FreeArc` archives and self-extractors (all built-in methods)
+//! - **7z** - `7z` archives, volumes and self-extractors
 //! - **CAB** - Microsoft cabinets, multi-cabinet sets and self-extractors
 //! - **`InstallShield`** - compressed libraries, cabinets and self-extracting installers
 //! - **CUE/BIN** - CD images described by a cue sheet (audio tracks as WAV, CD-TEXT)
@@ -31,6 +32,7 @@ pub mod mscompress;
 pub mod msi;
 pub mod nrg;
 pub mod nsis;
+pub mod sevenzip;
 pub mod udf;
 pub mod wise;
 

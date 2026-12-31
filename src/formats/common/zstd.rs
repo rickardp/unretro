@@ -1,22 +1,32 @@
 //! Zstandard frames (RFC 8878).
 mod block;
 mod checksum;
-#[cfg(feature = "edit")]
+#[cfg(all(feature = "edit", feature = "common"))]
 pub(crate) mod edit;
+#[cfg(all(feature = "edit", any(feature = "common", feature = "dos")))]
+pub(crate) mod encode;
 mod entropy;
+#[cfg(feature = "dos")]
+pub(crate) mod stream;
 
+#[cfg(feature = "common")]
 use super::pieces::{Codec, Pieces, Wrapped};
-use crate::compat::{String, Vec, format};
+use crate::compat::Vec;
+#[cfg(feature = "common")]
+use crate::compat::{String, format};
+#[cfg(feature = "common")]
 use crate::{
-    Container, ContainerFormat, ContainerInfo, Entry, Error, Metadata, Result, Streamed,
-    sanitize_path_component,
+    Container, ContainerFormat, ContainerInfo, Entry, Metadata, Streamed, sanitize_path_component,
 };
+use crate::{Error, Result};
 use checksum::Checksum;
 
 const MAGIC: u32 = 0xfd2fb528;
 const SKIP: core::ops::RangeInclusive<u32> = 0x184d2a50..=0x184d2a5f;
 const BLOCK: usize = 128 << 10;
 const MAX_WINDOW: usize = 128 << 20;
+// Output kept beyond the window before it is moved.
+const MAX_SLACK: usize = 4 << 20;
 
 fn invalid() -> Error {
     Error::decompression("invalid or truncated Zstandard data")
@@ -33,6 +43,7 @@ fn number(input: &mut &[u8], n: usize) -> Result<u64> {
 }
 
 /// Recognize a standard frame, optionally preceded by skippable frames.
+#[cfg(feature = "common")]
 #[must_use]
 pub fn is_zstd_file(mut data: &[u8]) -> bool {
     data.starts_with(&MAGIC.to_le_bytes())
@@ -100,50 +111,61 @@ impl Frame {
     }
 }
 
+#[cfg(feature = "common")]
 pub(crate) struct Blocks<'a> {
     input: &'a [u8],
-    frame: Option<Frame>,
-    history: Vec<u8>,
-    seen: bool,
+    frames: Frames,
 }
 
+#[cfg(feature = "common")]
 impl<'a> Pieces<'a> for Blocks<'a> {
     type Mark = usize;
     fn start(data: &'a [u8]) -> Self {
         Self {
             input: data,
-            frame: None,
-            history: Vec::new(),
-            seen: false,
+            frames: Frames::default(),
         }
     }
     fn resume(data: &'a [u8], mark: &usize) -> Result<Self> {
-        Ok(Self {
-            seen: true,
-            ..Self::start(&data[data.len() - mark..])
-        })
+        let mut blocks = Self::start(&data[data.len() - mark..]);
+        blocks.frames.seen = true;
+        Ok(blocks)
     }
     fn mark(&self) -> Option<usize> {
-        self.frame.is_none().then_some(self.input.len())
+        self.frames.frame.is_none().then_some(self.input.len())
     }
     fn next(&mut self) -> Result<Option<&[u8]>> {
+        self.frames.next(&mut self.input)
+    }
+}
+
+#[derive(Default)]
+struct Frames {
+    frame: Option<Frame>,
+    history: Vec<u8>,
+    seen: bool,
+}
+
+impl Frames {
+    // Decodes a block from the start of `input`.
+    fn next(&mut self, input: &mut &[u8]) -> Result<Option<&[u8]>> {
         if self.frame.is_none() {
-            if !skip(&mut self.input)? {
+            if !skip(input)? {
                 return if self.seen { Ok(None) } else { Err(invalid()) };
             }
             self.seen = true;
-            self.frame = Some(Frame::read(&mut self.input)?);
+            self.frame = Some(Frame::read(input)?);
             self.history.clear();
         }
         let frame = self.frame.as_mut().unwrap();
-        let header = number(&mut self.input, 3)? as usize;
+        let header = number(input, 3)? as usize;
         let size = header >> 3;
         let max = frame.window.min(BLOCK);
         if size > max {
             return Err(invalid());
         }
         // Amortize sliding the history without retaining a whole frame.
-        let keep = frame.window + frame.window.clamp(BLOCK, 4 << 20);
+        let keep = frame.window + frame.window.clamp(BLOCK, MAX_SLACK);
         if self.history.len() > keep {
             self.history.drain(..self.history.len() - frame.window);
         }
@@ -157,12 +179,10 @@ impl<'a> Pieces<'a> for Blocks<'a> {
                 .map_err(|_| Error::decompression("cannot allocate Zstandard window"))?;
         }
         match kind {
-            0 => self.history.extend_from_slice(take(&mut self.input, size)?),
-            1 => self
-                .history
-                .resize(start + size, take(&mut self.input, 1)?[0]),
+            0 => self.history.extend_from_slice(take(input, size)?),
+            1 => self.history.resize(start + size, take(input, 1)?[0]),
             2 => frame.decoder.decode(
-                take(&mut self.input, size)?,
+                take(input, size)?,
                 &mut self.history,
                 frame.window,
                 start + max,
@@ -183,7 +203,7 @@ impl<'a> Pieces<'a> for Blocks<'a> {
         }
         if last {
             if let Some(sum) = &frame.sum {
-                if number(&mut self.input, 4)? as u32 != sum.finish() {
+                if number(input, 4)? as u32 != sum.finish() {
                     return Err(Error::decompression("Zstandard checksum mismatch"));
                 }
             }
@@ -193,6 +213,7 @@ impl<'a> Pieces<'a> for Blocks<'a> {
     }
 }
 
+#[cfg(feature = "common")]
 fn decode(data: &[u8], limit: u64) -> Result<Vec<u8>> {
     let mut blocks = Blocks::start(data);
     let mut out = Vec::new();
@@ -209,7 +230,9 @@ fn decode(data: &[u8], limit: u64) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+#[cfg(feature = "common")]
 pub(crate) struct Zstd;
+#[cfg(feature = "common")]
 impl Codec for Zstd {
     type Mark = usize;
     type Pieces<'a> = Blocks<'a>;
@@ -223,6 +246,7 @@ impl Codec for Zstd {
 /// Container for Zstandard-compressed files.
 ///
 /// Zstd wraps a single file, so this yields at most one entry.
+#[cfg(feature = "common")]
 pub struct ZstdContainer<D> {
     /// Display path prefix.
     prefix: String,
@@ -231,6 +255,7 @@ pub struct ZstdContainer<D> {
     content: Wrapped<Zstd, D>,
 }
 
+#[cfg(feature = "common")]
 impl<D: AsRef<[u8]> + Send + Sync> ZstdContainer<D> {
     /// Open a Zstandard file from bytes.
     ///
@@ -255,6 +280,7 @@ impl<D: AsRef<[u8]> + Send + Sync> ZstdContainer<D> {
     }
 }
 
+#[cfg(feature = "common")]
 impl<D: AsRef<[u8]> + Send + Sync> Container for ZstdContainer<D> {
     fn prefix(&self) -> &str {
         &self.prefix

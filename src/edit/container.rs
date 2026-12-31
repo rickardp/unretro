@@ -436,6 +436,11 @@ impl ArchiveNode {
             Some(ContainerFormat::Rar) => {
                 Box::new(crate::formats::dos::rar::edit::open(bytes, &mut budget)?)
             }
+            #[cfg(feature = "dos")]
+            Some(ContainerFormat::SevenZip) => Box::new(crate::formats::dos::sevenzip::edit::open(
+                bytes,
+                &mut budget,
+            )?),
             #[cfg(feature = "common")]
             Some(ContainerFormat::Tar) => Box::new(
                 crate::formats::common::tar::edit::TarEditor::open_limited(bytes, &mut budget)?,

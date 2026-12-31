@@ -78,7 +78,7 @@ impl Method {
     pub(super) const fn name(self) -> &'static str {
         match self {
             Self::Stored => "stored",
-            Self::Zlib => "zlib",
+            Self::Zlib => "deflate",
             Self::Bzip2 => "bzip2",
             Self::Lzma => "lzma",
             Self::Lzma2 => "lzma2",

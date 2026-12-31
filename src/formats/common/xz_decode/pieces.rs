@@ -2,6 +2,7 @@
 
 use super::super::bcj::Bcj;
 use super::super::crc32::crc32_update;
+use super::super::delta::Delta;
 use super::super::lzma::Lzma2;
 use super::super::pieces::Pieces;
 use super::{
@@ -72,32 +73,6 @@ impl Digest {
             Self::Crc32(register) => (!register).to_le_bytes() == *stored,
             Self::Crc64(register) => (!register).to_le_bytes() == *stored,
             Self::Sha256 { hash, tail, len } => sha256_end(*hash, tail, *len) == *stored,
-        }
-    }
-}
-
-struct Delta {
-    distance: usize,
-    // The latest output, at its position modulo the size.
-    history: [u8; 256],
-    pos: usize,
-}
-
-impl Delta {
-    const fn new(distance: usize) -> Self {
-        Self {
-            distance,
-            history: [0; 256],
-            pos: 0,
-        }
-    }
-
-    fn undo(&mut self, data: &mut [u8]) {
-        for byte in data {
-            let earlier = self.history[self.pos.wrapping_sub(self.distance) % 256];
-            *byte = byte.wrapping_add(earlier);
-            self.history[self.pos % 256] = *byte;
-            self.pos = self.pos.wrapping_add(1);
         }
     }
 }

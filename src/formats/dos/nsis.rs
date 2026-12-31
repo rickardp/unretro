@@ -80,6 +80,12 @@ const MAX_PROBES: usize = 8;
 const LOOKUP_RATIO: u64 = 16;
 const LOOKUP_FLOOR: u64 = 1 << 30;
 const LOOKUP_UNIT: u64 = 1024;
+// Decoded files that a lookup in a solid installer keeps for later ones, with
+// something for each: those of a set are mostly asked for in their order.
+#[cfg(not(all(feature = "no_std", not(feature = "std"))))]
+const MAX_KEPT: usize = 64 * 1024 * 1024;
+#[cfg(not(all(feature = "no_std", not(feature = "std"))))]
+const KEPT_CHARGE: usize = 64;
 
 /// Check if data is an installer made with NSIS.
 ///
@@ -202,12 +208,23 @@ pub struct NsisContainer {
     index: PathIndex,
     damage: Vec<String>,
     lookup_work: AtomicUsize,
-    consumed: Vec<String>,
+    #[cfg(not(all(feature = "no_std", not(feature = "std"))))]
+    kept: std::sync::Mutex<Kept>,
     // Outcome of the latest visit: members left out, and whose reason to give.
     skipped: AtomicUsize,
     first_skipped: AtomicUsize,
     first_reason: AtomicUsize,
     visited: AtomicBool,
+}
+
+// Files of a solid installer that lookups have decoded.
+#[cfg(not(all(feature = "no_std", not(feature = "std"))))]
+#[derive(Default)]
+struct Kept {
+    // By offset.
+    files: FastMap<usize, Vec<u8>>,
+    // Of the last file that had to be decoded.
+    last: Option<usize>,
 }
 
 struct Opened {
@@ -467,6 +484,9 @@ impl NsisContainer {
                 members
             }
         };
+        if members.is_empty() {
+            damage.push("the installer lists no files".into());
+        }
         members.sort_by_key(|member| (member.offset, member.kind != Kind::File));
         if let Some(chain) = chain.as_ref().filter(|_| layout.is_some()) {
             let unused = unused_items(chain, &members);
@@ -501,7 +521,8 @@ impl NsisContainer {
             members,
             damage,
             lookup_work: AtomicUsize::new(usize::try_from(work).unwrap_or(usize::MAX)),
-            consumed: Vec::new(),
+            #[cfg(not(all(feature = "no_std", not(feature = "std"))))]
+            kept: std::sync::Mutex::default(),
             skipped: AtomicUsize::new(0),
             first_skipped: AtomicUsize::new(0),
             first_reason: AtomicUsize::new(0),
@@ -509,9 +530,64 @@ impl NsisContainer {
         })
     }
 
-    // Names, as passed to `sibling`, of the files that were used.
-    pub(crate) fn consumed_siblings(&self) -> &[String] {
-        &self.consumed
+    // NSIS has no sets of files.
+    pub(crate) const fn consumed_siblings(&self) -> &[String] {
+        &[]
+    }
+
+    // Keeps `data`, that of `member`, which `items` gave last. If lookups go
+    // forward, keeps the files behind it as well.
+    #[cfg(not(all(feature = "no_std", not(feature = "std"))))]
+    fn keep(&self, member: &Member, data: &[u8], items: &mut Items<'_>, budget: &mut OutputBudget) {
+        let (Items::Solid(solid), Ok(mut kept)) = (items, self.kept.lock()) else {
+            return;
+        };
+        let forward = kept
+            .last
+            .replace(member.offset)
+            .is_some_and(|last| last < member.offset);
+        kept.files.clear();
+        let mut left = MAX_KEPT;
+        let mut keep = |offset: usize, data: &[u8]| {
+            let room = left.checked_sub(data.len().saturating_add(KEPT_CHARGE));
+            let copy = room.and_then(|_| copy_of(data).ok());
+            if let (Some(room), Some(copy)) = (room, copy) {
+                left = room;
+                kept.files.insert(offset, copy);
+            }
+            left
+        };
+        let mut left = keep(member.offset, data);
+        if !forward {
+            return;
+        }
+        let from = self
+            .members
+            .partition_point(|other| other.offset <= member.offset);
+        let mut last = member.offset;
+        for next in &self.members[from..] {
+            if next.kind != Kind::File || next.offset == last {
+                continue;
+            }
+            last = next.offset;
+            let fits = solid
+                .seek(next.offset, budget)
+                .is_ok_and(|len| len.saturating_add(KEPT_CHARGE) <= left);
+            if !fits {
+                return;
+            }
+            let Ok((data, ..)) = solid.load(next.offset, budget) else {
+                return;
+            };
+            left = keep(next.offset, data);
+        }
+    }
+
+    #[cfg(not(all(feature = "no_std", not(feature = "std"))))]
+    fn kept(&self, member: &Member) -> Option<Vec<u8>> {
+        let kept = self.kept.lock().ok()?;
+        let data = kept.files.get(&member.offset);
+        copy_of(data.filter(|_| member.kind == Kind::File)?).ok()
     }
 
     // `member` out of `items`, which have to be used in ascending order.
@@ -721,6 +797,10 @@ impl Container for NsisContainer {
 
     fn read_file(&self, path: &str) -> Option<Cow<'_, [u8]>> {
         let member = self.find(path)?;
+        #[cfg(not(all(feature = "no_std", not(feature = "std"))))]
+        if let Some(data) = self.kept(member) {
+            return Some(Cow::Owned(data));
+        }
         let work = self.lookup_work.load(Ordering::Relaxed);
         let mut budget = OutputBudget::for_input(self.data.len(), OUTPUT_RATIO);
         let allowed = (work as u64).saturating_mul(LOOKUP_UNIT);
@@ -731,7 +811,12 @@ impl Container for NsisContainer {
         let mut rebuilt = None;
         let data = items_of(&self.data, self.area, &mut budget).and_then(|mut items| {
             let (data, _) = self.load(member, &mut items, &mut rebuilt, &mut budget)?;
-            copy_of(data)
+            let data = copy_of(data)?;
+            #[cfg(not(all(feature = "no_std", not(feature = "std"))))]
+            if member.kind == Kind::File {
+                self.keep(member, &data, &mut items, &mut budget);
+            }
+            Ok(data)
         });
         let spent = (before - budget.remaining()).div_ceil(LOOKUP_UNIT);
         // An update lost to another thread only makes the bound looser.

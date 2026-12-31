@@ -170,6 +170,7 @@ date and time of day but not as an instant. With `local` false the value is Unix
 | LHA / LZH | Unix or Windows time of an extended header, else the MS-DOS field | no / yes |
 | ARJ | MS-DOS date and time; Unix time for archives written on Unix or NeXT hosts | yes / no |
 | FreeArc | file time | no |
+| 7z | modification time (fraction dropped); zero is "not set" | no |
 | Microsoft CAB | MS-DOS date and time | yes |
 | InstallShield (`.Z`, cabinets) | MS-DOS date and time | yes |
 | NSIS | file time in the script | no |
@@ -202,13 +203,13 @@ value. A date the container stores as zero or with fields out of range is not se
 
 ### Unix Permissions and DOS Attributes
 
-`Metadata::mode` is an `ls`-style string. It is set for TAR, cpio, xar, UFS and BFS, for ZIP, ARJ and
-RAR files made on Unix, and for LHA files that record permissions. The CLI shows it,
+`Metadata::mode` is an `ls`-style string. It is set for TAR, cpio, xar, UFS and BFS, for ZIP, ARJ, RAR and
+7z files made on Unix, and for LHA files that record permissions. The CLI shows it,
 and applies it on extraction when asked to preserve permissions.
 
 `Metadata::dos_attributes` holds the read-only (`0x01`), hidden (`0x02`), system (`0x04`)
 and archive (`0x20`) bits. `Some(0)` means that the entry has none of them set, `None` that
-the format does not say. It is set for FAT and CAB, for ZIP, ARJ and RAR entries made on
+the format does not say. It is set for FAT and CAB, for ZIP, ARJ, RAR and 7z entries made on
 DOS, OS/2 or Windows, for RAR 1.3/1.4, and for LHA entries with an MS-DOS attribute header or a level 0
 or 1 header from such a system. The CLI neither shows it nor applies it on extraction.
 Neither value is derived from the other.
@@ -263,7 +264,7 @@ See [docs/cdtext/](cdtext/README.md).
 
 ### Creation Times, Finder Flags and Empty Folders
 
-`Metadata::created` is an `Option<Timestamp>` like `modified`. It is set for FAT, HFS, MFS,
+`Metadata::created` is an `Option<Timestamp>` like `modified`. It is set for FAT, 7z, HFS, MFS,
 HFS Plus and HFSX, StuffIt, CompactPro, Installer VISE, Apple tomes, MacBinary, AppleSingle and files with an
 AppleDouble sidecar that holds dates. It has the same `local` flag as `modified` in the
 table above; a sidecar's dates are UTC. FAT stores it to the odd second, unlike `modified`. A sidecar's modification time is used only when the
@@ -274,7 +275,7 @@ HFS, MFS, HFS Plus, StuffIt, CompactPro, Installer VISE, Apple tomes, xar, BinHe
 Flags without any bit set are `None`. MacBinary I stores only the high byte.
 
 `VisitReport::empty_directories` lists the full paths of the folders in which nothing is
-stored, for ZIP, TAR, cpio, xar, LHA/LZH, ARJ, RAR, StuffIt, CompactPro, Installer VISE and FAT. Files that could not
+stored, for ZIP, TAR, cpio, xar, LHA/LZH, ARJ, RAR, 7z, StuffIt, CompactPro, Installer VISE and FAT. Files that could not
 be read, links and devices count as contents. The folders are not visited as entries. With
 a path filter, only folders equal to or below it are listed. The list may be incomplete
 when a `ContainerEntriesSkipped` diagnostic says so: a damaged archive or an incomplete
@@ -408,7 +409,7 @@ in `no_std` and `wasm32` builds.
 
 Requires the `macintosh` feature (`ContainerFormat::InstallerVise`), decoded natively (also in
 `no_std` and `wasm32` builds). It covers the archives inside installers made with MindVision's
-Installer VISE for the Macintosh, 1992 to about 2008. The formats are specified in
+Installer VISE for the Macintosh, 1992 to about 2010. The formats are specified in
 [vise/](vise/).
 
 | Container | Found in | Versions |
@@ -437,9 +438,11 @@ and 0309, and of any later one, are left as plain files.
   searched for next to it, by the usual names (`Segment.2`, `Segment2`, `Disk2.dat`,
   `<name> Part 2`, `<name>.2`, or the number 1 in the name replaced), and by these names and
   the installer's own in the folder `Disk 2` beside its folder, or in one whose name differs
-  only in the number (`Tools Disk 1`, `Tools Disk 2`). A missing part leaves out only the
-  files that need it. A later part
-  without its part 1 is a plain file.
+  only in the number (`Tools Disk 1`, `Tools Disk 2`). On disk
+  they must be regular files, not symbolic links, and may total 4 GiB. A missing part leaves
+  out only the files that need it. A later part without its part 1 is a plain file. In folders
+  and archives, later parts are listed again as plain files unless the `dos` feature is
+  enabled as well.
 - The application in a Mac OS X bundle (`Contents/MacOSClassic/<name>`) reads its data from
   `Contents/InstallerData/Installer.data`.
 - The search for parts ends after eight in a row that are missing.
@@ -498,7 +501,8 @@ HFS and MFS; there is no separate format value.
   embedded volume is presented, not the wrapper's own stub files.
 - UDIF images (`.dmg`) may be unpartitioned or carry an Apple Partition Map or a GUID
   partition table; the first HFS/HFS Plus partition is presented. Stored, zero-fill, ADC,
-  zlib, bzip2 and LZMA chunks are decoded. An unpartitioned image can also contain an MFS volume. A GUID-partitioned image without the UDIF trailer
+  zlib, bzip2, LZMA and LZFSE (`ULFO`) chunks are decoded; images with LZFSE chunks
+  cannot be edited. An unpartitioned image can also contain an MFS volume. A GUID-partitioned image without the UDIF trailer
   opens as `ContainerFormat::Gpt` (`dos` feature) with the volume as a partition entry.
 - DiskCopy 4.2 images (HFS, MFS and HFS Plus alike) are recognised by the whole header,
   not by its `01 00` magic alone: a name length of at most 63, a data size that is a
@@ -530,6 +534,13 @@ HFS and MFS; there is no separate format value.
   its target (the indirect node file). The content is held once however many links name
   it. All links together may yield up to 1024 times the volume size (at least 16 MiB,
   at most 4 GiB); links beyond that are left out and reported.
+- Transparent compression (decmpfs, as written by `ditto --hfsCompression` and by macOS
+  for system files): such files are entries with their unpacked content, packed with
+  zlib, LZVN or LZFSE or stored. A resource fork that holds the packed content is not
+  listed. All compressed files together may yield up to 64 times the volume size (at
+  least 16 MiB, at most 4 GiB). Files beyond that, damaged ones and those of another
+  type (LZBITMAP, for example) are left out and reported. See
+  [docs/hfsplus/decmpfs.md](hfsplus/decmpfs.md).
 - Not listed: the private metadata directories that hold link targets, `.journal` and
   `.journal_info_block` of a journaled volume, symbolic links, device nodes, FIFOs and
   sockets. Folders are not entries. A file whose forks are both empty is an entry of
@@ -537,17 +548,12 @@ HFS and MFS; there is no separate format value.
 - Not supported:
   - Journal replay. The volume is read as it is on disk, so an image of a volume that
     was not unmounted cleanly can show the state before its last changes.
-  - Transparent compression (decmpfs, as written by `ditto --hfsCompression` and by
-    macOS for system files). Such a file has an empty data fork on disk and keeps its
-    content elsewhere. With the content in its resource fork it appears as an empty
-    file with a resource fork that is not a resource map (reported as one
-    `NestedContainerOpenFailed` diagnostic). With an empty resource fork as well it is
-    an empty file.
-  - Extended attributes (the attributes file) and directory hard links.
-  - LZFSE compressed UDIF images (`ULFO`) and encrypted images.
+  - Extended attributes other than the one for transparent compression, and directory
+    hard links.
+  - Encrypted disk images.
 - Damage: a fork whose extents leave the image is cut short. Left out are files with a
   fork inside the volume header, the catalog file or the extents overflow file, hard
-  links without a target, and files whose path exceeds 1024 UTF-8 bytes. Every other
+  links without a target, compressed files that cannot be unpacked, and files whose path exceeds 1024 UTF-8 bytes. Every other
   file is still yielded and the traversal reports one recoverable
   `ContainerEntriesSkipped` diagnostic. A volume whose forks add up to more than twice
   its size, or whose catalog file is unreadable, fails to open.
@@ -784,9 +790,7 @@ and `wasm32` builds; the reader was written from the format specification in
   4 GiB; all tracks of a sheet together at most the size of the sheet and its track
   files (at least 16 MiB, at most 4 GiB). Separately, the sheet and backing buffers
   acquired for it share one 4 GiB allowance. Filesystem loaders check the regular file
-  length before reading and bound the read if the file grows. When using
-  `CueBinContainer::from_bytes_with_siblings` directly, callers control allocations
-  inside their lookup function. The reader checks each returned buffer before retaining it.
+  length before reading and bound the read if the file grows.
 - Not supported: track files of type `WAVE`, `MP3`, `AIFF` or any other audio container
   (never looked up), `MODE2/2324` and unknown track modes, separate `.sub` sub-channel
   files, and the audio in a gap before `INDEX 01`. Mode 2 Form 2 sectors
@@ -924,6 +928,55 @@ the measurements behind this section, are in [docs/toast/](toast/README.md).
   is in a resource fork) are not containers. No `.toast` file with several tracks is
   known; Toast exports those as CUE/BIN.
 
+## 7z Archives
+
+Requires the `dos` feature (`ContainerFormat::SevenZip`), decoded natively (also in `no_std`
+and `wasm32` builds). The format is described in [7z/README.md](7z/README.md).
+
+- Detected by the signature at offset 0. An archive behind a program (Windows, Linux, macOS)
+  or a shell script is found as well, with or without a configuration text between them;
+  NSIS, Inno Setup and other installers that hold 7z data are opened as what they are. Data
+  after the archive is ignored.
+- Methods: Copy, LZMA, LZMA2, PPMd, BZip2, Deflate, Deflate64 and Zstandard (written by
+  libarchive and forks of 7-Zip; windows up to 128 MiB and no dictionaries), and the filters BCJ, BCJ2, PPC, IA64, ARM, ARMT, ARM64,
+  SPARC, RISC-V, Delta, Swap2 and Swap4, in any combination. `Metadata::compression_method`
+  names all methods of a file in the order in which they were applied, for example
+  `bcj2+lzma`; `stored` stands for Copy.
+- Encrypted files and those of other methods (Brotli, LZ4 and so on) are left out
+  and reported by the name of the method, except empty files, which need no data. An
+  archive with an encrypted file list fails to open.
+- Volumes `name.7z.001`, `name.7z.002`, ... are joined when the first one is opened. The others
+  are read next to it, or from the archive that holds it, and are not listed again. All are held
+  in memory together, and those after the first may have 4 GiB in total. A volume that is
+  missing or too large is an error that names it. A self-extractor is taken to be whole,
+  whatever its name.
+- Every file is checked against its CRC-32. Damaged files are left out and reported, and the
+  files before them and in other blocks are still delivered. If only a solid block as a whole
+  has a CRC, its files are delivered and a mismatch is reported. If the file list is damaged,
+  nothing can be read. The list of an archive that was never finished is looked for at its
+  end, and the archive reported.
+- Files are decoded while the archive is visited, one at a time, so archives far larger than
+  memory can be read if they are not split into volumes. Blocks are solid: reaching a file means
+  decoding what precedes it, and every visit starts over. An archive opened by path stays
+  memory-mapped, and one inside another container is not copied. A TAR or cpio archive over 16
+  MiB that is the only file is read without holding it in memory, unless it is in volumes, like
+  [those in gzip files](#archives-in-compressed-files).
+- Memory use is the largest file plus what the methods need: 1.25 times the dictionary of LZMA
+  and LZMA2, the PPMd model or one block. Dictionaries and models of one solid block may have
+  4 GiB together. A file over 4 GiB is left out. All output of an archive is limited to 8192
+  times its size (minimum 16 MiB), and what the inner methods of its chains produce to 4 times
+  that, with 2 KiB added for every block of compressed data; files beyond are left out and
+  reported.
+- Sets of files in the archive (CAB, RAR and ARJ volumes, CUE sheets) open like those in
+  other archives, and AppleDouble files (`._name`) are merged with their file. Finding a file
+  by name may decode its block again, so all lookups together are limited to 8 times the
+  listed size plus 64 MiB. Lookups beyond are reported.
+- A symbolic link is a file whose contents are its target, as in ZIP and RAR. Folders are not
+  entries; the empty ones are in `VisitReport::empty_directories`. Entries that only record a
+  deletion (anti-items) are not listed. A file without a name is called after the archive.
+- Unencrypted archives in one piece can be [edited](#7z-archives-1). Volumes, self-extractors and
+  archives with data after their end are read-only.
+
 ## FreeArc Archives
 
 Requires the `dos` feature (`ContainerFormat::FreeArc`), decoded natively (also in `no_std`
@@ -1039,7 +1092,9 @@ and `wasm32` builds) and without running anything. The format is specified in
 [nsis/](nsis/).
 
 - **Detection:** a file that begins with `MZ` and has the first header of NSIS at a multiple
-  of 512 bytes within the first 16 MiB. The file name does not matter. Data after the
+  of 512 bytes within the first 16 MiB. In a PE program that has to be right behind its last
+  section, so an installer inside another archive is not taken for it. The file name does not
+  matter. Data after the
   installer, such as a digital signature, is ignored.
 - **Versions:** 1.1 to 3.x, 8-bit and Unicode, for x86 and x86-64, and the Unicode fork of 2.46
   that Firefox and many others used. The versions before 2.0 beta 4 do not name their
@@ -1066,7 +1121,8 @@ and `wasm32` builds) and without running anything. The format is specified in
   listed. In a solid stream nothing after the damage can be read. If the script itself cannot be
   understood, the files are listed as `data/0001.bin` and so on, with a diagnostic.
 - Files are decoded while the installer is visited and are not kept; looking one up by name
-  in a solid installer decodes everything in front of it again.
+  in a solid installer decodes everything in front of it. When lookups go
+  forward, as for split archives, up to 64 MiB of the files behind it are kept for the next ones.
 - **Limits:** a script of 64 MiB, an LZMA dictionary of 1 GiB, and decoded data of 256 times
   the size of the installer (at least 16 MiB, at most 4 GiB). NSISBI, x86-filtered LZMA and
   other forks that change the format are not supported. Read-only.
@@ -1091,7 +1147,7 @@ Requires the `dos` feature (`ContainerFormat::InnoSetup`), decoded natively (als
   each version of Windows. The uninstaller, which installers before 5.0 store, is
   `app/unins000.exe`. The setup program, texts, images, icons, registry entries and
   directories are not listed.
-- `Metadata::compression_method` is `stored`, `zlib`, `bzip2`, `lzma` or `lzma2`. The
+- `Metadata::compression_method` is `stored`, `deflate`, `bzip2`, `lzma` or `lzma2`. The
   changes made to x86 call instructions before compression are undone. Dates are UTC where
   the installer says so (from 4.0.10), otherwise local time.
 - Data files (`setup-1.bin`, `setup-1a.bin`, `setup.1`, ...) are read through the installer,
@@ -1118,7 +1174,7 @@ and `wasm32` builds). The format is specified in [wise/README.md](wise/README.md
 - Detected by content: a 16-bit (NE) or 32-bit (PE) program followed by an installer header
   whose script unpacks to the stated length with the right checksum. Installers inside a
   signed program are found too.
-- WiseScript installers of about 1994 to 2005 are read, all nine forms of the header and 15
+- WiseScript installers of about 1994 to 2007 are read, all nine forms of the header and 15
   layouts of the script, also those in ZIP mode. Of Wise for Windows Installer, the form that
   stores an MSI database in a `.WISE` section is read; it lists that database as
   `<program>.msi`.
@@ -1142,7 +1198,8 @@ and `wasm32` builds). The format is specified in [wise/README.md](wise/README.md
 - Password-protected installers are read like others; their data is not encrypted.
 - Names are read as Windows-1252, so those in other code pages come out garbled.
 - Files are decoded while the installer is visited and are not kept; the packed data is held
-  in memory. The installer is read-only.
+  in memory. The output is limited to 1100 times the size of the installer with its parts (at
+  least 16 MiB, at most 4 GiB). The installer is read-only.
 
 ## Windows Installer Packages
 
@@ -1173,7 +1230,8 @@ and `wasm32` builds). The format is specified in [msi/README.md](msi/README.md).
 - Names use the code page of the database: UTF-8, 874 and 1250 to 1258. Others, such as
   Shift-JIS, come out garbled and are reported.
 - Files are decoded while the package is visited and are not kept. The cabinets and the
-  streams under `_Package` are held in memory. The archive is read-only.
+  streams under `_Package` are held in memory. One visit yields at most 1024 times the size
+  of the package and its cabinets (at least 16 MiB). The archive is read-only.
 
 ## ARJ Archives
 
@@ -1945,6 +2003,10 @@ Output paths are relative to the virtual path target:
 - `xvf archive.zip/inner.sit/a` extracts only that file target.
 - `xvf archive.zip/hollow`, where `hollow` is an empty folder, creates `hollow`.
 
+Files recognised as containers, including installers (`setup.exe`, `.msi`, `.pkg`), are
+extracted as folders of their contents; the original file is not written. In Rust, return
+`VisitAction::Handled` to keep one whole.
+
 Empty folders, those of nested archives included, are created after the files
 are written. `--strip-components` and the path checks apply to them as to files, and an
 existing folder is left as it is. When a file has the name of the folder or of one of its
@@ -2080,9 +2142,9 @@ tx.commit()?;
 
 `read` returns the current member bytes, including additions, replacements and edits inside a child archive. A deleted member is immediately absent from reads. Each existing member accepts one mutation per transaction. Conflicting edits to a whole member and its descendants are rejected before publication. A staged addition reserves its name until commit.
 
-Regular-file deletion is supported in TAR, cpio, xar, ZIP, LHA, ARJ, RAR, StuffIt, CompactPro, PAK, WAD, iMUSE, FAT, ADF, HFS, HFS Plus and flat Linux directory transactions, subject to each writer’s format restrictions. A Macintosh resource map supports deletion by type and ID. Single-payload wrappers keep their required payload. Fixed-layout images and externally indexed game formats retain their existing slot and extent restrictions. WAD2/WAD3, GRP, HOG and DMS files are read-only. See the [Python transaction example](../crates/unretro-python/README.md#editing-archives).
+Regular-file deletion is supported in TAR, cpio, xar, ZIP, LHA, ARJ, RAR, 7z, StuffIt, CompactPro, PAK, WAD, iMUSE, FAT, ADF, HFS, HFS Plus and flat Linux directory transactions, subject to each writer’s format restrictions. A Macintosh resource map supports deletion by type and ID. Single-payload wrappers keep their required payload. Fixed-layout images and externally indexed game formats retain their existing slot and extent restrictions. WAD2/WAD3, GRP, HOG and DMS files are read-only. See the [Python transaction example](../crates/unretro-python/README.md#editing-archives).
 
-`add` accepts a path in a folder that does not exist yet. StuffIt, CompactPro, xar, FAT, ADF, HFS and HFS Plus store the new folders. ZIP, TAR, cpio, LHA, ARJ, RAR and PAK keep only the path. WAD, iMUSE and flat Linux directories have no folders. New names are stored as given: composed and decomposed Unicode spellings are different names. HFS Plus is the exception: it stores names decomposed, so both spellings name the same file, and a reader reports the decomposed one. `add_directory("logs")` stores an empty folder in ZIP, TAR, cpio, xar, LHA, ARJ, RAR, StuffIt, CompactPro, FAT, ADF, HFS and HFS Plus (with mode 755 in ZIP, TAR, cpio and xar), and `delete("logs")` removes a stored folder once everything in it is deleted, which can be in the same transaction. A folder that still holds something, or (with the `macintosh` feature) that an AppleDouble file (`._logs`) describes, is refused with `Conflict`. A read-only or system folder of a FAT volume, a protected or hard-linked one of an Amiga volume, or a folder record with contents of its own, cannot be deleted. Neither can a folder of an HFS or HFS Plus volume that is locked, holds the system to start up from or has unknown flags. A folder without a record of its own cannot be deleted either; it disappears with its last file, unless `add_directory` stores it after the file is deleted. Other formats refuse both calls for folders, and attributes cannot be set on folders.
+`add` accepts a path in a folder that does not exist yet. StuffIt, CompactPro, xar, FAT, ADF, HFS and HFS Plus store the new folders. ZIP, TAR, cpio, LHA, ARJ, RAR, 7z and PAK keep only the path. WAD, iMUSE and flat Linux directories have no folders. New names are stored as given: composed and decomposed Unicode spellings are different names. HFS Plus is the exception: it stores names decomposed, so both spellings name the same file, and a reader reports the decomposed one. `add_directory("logs")` stores an empty folder in ZIP, TAR, cpio, xar, LHA, ARJ, RAR, 7z, StuffIt, CompactPro, FAT, ADF, HFS and HFS Plus (with mode 755 in ZIP, TAR, cpio, xar and [most](#7z-archives-1) 7z archives), and `delete("logs")` removes a stored folder once everything in it is deleted, which can be in the same transaction. A folder that still holds something, or (with the `macintosh` feature) that an AppleDouble file (`._logs`) describes, is refused with `Conflict`. A read-only or system folder of a FAT volume, a protected or hard-linked one of an Amiga volume, or a folder record with contents of its own, cannot be deleted. Neither can a folder of an HFS or HFS Plus volume that is locked, holds the system to start up from or has unknown flags. A folder without a record of its own cannot be deleted either; it disappears with its last file, unless `add_directory` stores it after the file is deleted. Other formats refuse both calls for folders, and attributes cannot be set on folders.
 
 | Format | Editable members and lookup | Output |
 | --- | --- | --- |
@@ -2092,7 +2154,7 @@ Regular-file deletion is supported in TAR, cpio, xar, ZIP, LHA, ARJ, RAR, StuffI
 | xar | Regular files, resource forks and empty folders in unsigned archives. Case-sensitive names. | Replacements keep zlib, bzip2, `.xz` or no compression, and the checksum type. New data is stored uncompressed. Unknown elements, other extended attributes and untouched data are kept. |
 | ZIP | Regular files and empty folders in single-disk classic ZIP. Case-sensitive names. | Replacements keep Stored, Deflate, BZIP2, LZMA or XZ. New files use Stored. Untouched records retain their compressed bytes and metadata. |
 | LHA/LZH and ARJ | Regular files and empty folders in supported LHA level 0–3 headers and single-volume ARJ archives. | Replacements keep the LHA header level and method (LH0, LH1, LH4–7, LZ4, LZ5 or LZS), or ARJ method 0–4. When a size change would exceed the reader’s whole-archive expansion limit, the writer may recompress a highly compressed sibling with its original method. New entries use storage mode. New folders are `-lhd-` or type 3 entries. |
-| WAD | Unique lump names, with additions appended. | Preserves directory order, duplicate names and markers. |
+| WAD (`IWAD`, `PWAD`) | Unique lump names, with additions appended. | Preserves directory order, duplicate names and markers. |
 | iMUSE | Add raw iMUS tracks. Replace or delete existing supported tracks in LB83/LB23, including COMP tracks with block codecs 0–3. | Replacements retain the block codecs. The editor updates lengths and offsets when a track grows or shrinks. |
 | SCUMM, SCUMM speech and Wolf3D VSWAP | Exact-size replacement of indexed chunks, complete VOC clips, or supported pages. | Preserves external offsets and ordinal IDs. |
 | MacBinary I–III, AppleSingle, standalone AppleDouble and BinHex | Replace an existing fork or delete its resource fork. AppleSingle and standalone AppleDouble can also add missing fork descriptors, except where that would move records with unknown contents. | Preserves the other fork and supported Finder metadata. A standalone AppleDouble keeps an empty resource fork after deletion, because macOS rejects sidecars without the descriptor. Use `name/..namedfork/rsrc` for the resource fork, or `..namedfork/rsrc` in a standalone AppleDouble. |
@@ -2105,6 +2167,7 @@ Regular-file deletion is supported in TAR, cpio, xar, ZIP, LHA, ARJ, RAR, StuffI
 | HFS, HFS Plus and HFSX | Add, delete or resize files and their resource forks, fragmented ones too, and add or delete empty folders; missing folders in the path of an added file are created. Names are found as the volume compares them: without regard to case, except on a case-sensitive HFSX volume. | Retains the volume size and updates the catalog, extents overflow file, attributes file, bitmap and both copies of the master directory block or volume header. New items have unset dates unless a date is given, so that edits are reproducible; replacements keep the stored dates, and folders and the volume keep theirs. See [HFS volumes](#hfs-volumes), [HFS Plus volumes](#hfs-plus-volumes) and the wrappers in the next row. An HFS Plus volume in an HFS wrapper is edited in place. |
 | MFS | Same-size replacement of supported contiguous forks. | The editor preserves the volume layout. Supported wrappers of MFS, HFS and HFS Plus volumes include DiskCopy 4.2 images (whose data checksum is updated and whose tags are kept), and compressed wrappers include standalone DART data forks (with the `lisa` feature) and single-segment, single-table whole-volume UDIF with raw, ADC, zlib, bzip2 or LZMA (XZ) runs and CRC32 checksums. When recompression would exceed the reader’s expansion limit, the writer adds whitespace to the image’s XML property list. |
 | RAR | Regular files and empty folders in supported old-format, classic and RAR5 single-volume archives. | Replacement retains the compression method. The editor reconstructs dependent solid members and regenerates their checksums. Supported profiles include RAR 1.5, 2.0, 2.9 LZ and PPMd, and RAR5 algorithms 0 and 1. Encrypted, split, active recovery and quick-open layouts are outside this profile. |
+| 7z | Regular files and empty folders in unencrypted archives of one volume. Case-sensitive names. | Copies the packed data of untouched solid blocks. A block with a replaced or deleted file is packed again with the same methods, filters and settings. New files use the main method of the archive. See [7z archives](#7z-archives-1). |
 | ISO 9660 and UDF | Same-size replacements on plain cooked, single-session ISO or closed single physical-partition UDF with supported extents. | Preserves directory and allocation metadata. Optical bridges, bootable ISO, packet writing, and multisession layouts are outside the writable profiles. A Toast sector dump uses the writer for the volume it contains. |
 | Nero NRG and CUE/BIN | Replace supported cooked data or audio tracks with the same byte length. | Preserves track boundaries and pregaps. An audio track is replaced by a 44.1 kHz 16-bit stereo PCM WAV file with as many samples; only the samples are stored, and the image keeps its CD-Text. Tracks stored with raw sectors or subchannel data are reported as unsupported members. For CUE, enter the sheet in the enclosing archive or flat Linux directory; the transaction applies track changes to its single sibling BIN. |
 | Quake PAK | Case-insensitive names. New paths can be up to 55 UTF-8 bytes. | Keeps original name fields and member order. |
@@ -2120,6 +2183,20 @@ A pbzx payload or a DMS archive cannot be edited, only replaced as a whole or ke
 Use a normalized relative path with `add`. Existing spellings such as `./notes` reserve the same name as `notes`. The editor reserves implicit directories and rejects file/directory conflicts, ambiguous targets, and overlapping edits. When an unflagged ZIP name has different UTF-8 and code page 437 spellings, both are reserved. Path-addressed edits require an unambiguous stored identity. Traversal includes empty PAK files.
 
 `Loader::edit_with_limits` takes an `EditLimits`: start from `EditLimits::default()` and assign the fields to change. It sets transaction-wide limits for the root snapshot, retained decoded and staged data, member count, member names, and bytes emitted during a commit. Setting attributes stored by the format holds one or two extra copies of the encoded archive in memory during the commit; the output limit bounds each, the retained-data limit does not. Edited child archives can spill to temporary storage. Dropping the transaction discards staged changes. For a single-file root, `commit_bytes()` returns the complete edited file on every platform.
+
+### 7z archives
+
+- A replaced or deleted file means that its whole solid block is decoded and packed again, one block at a time and through temporary storage. The time depends on the size of the block, not of the file. All other blocks keep their packed bytes. The file list is always written anew, packed if it was packed. Archives of 2001 and 2002 pack names, times and attributes separately, as additional streams; they keep that layout.
+- Every method and filter that the reader decodes can be packed again, with its stored settings. The LZMA and LZMA2 dictionaries of a block together use at most 8 MiB, of which small ones get all they declare and larger ones share the rest. Dictionaries over that are declared as before but not used in full, which can make a block larger.
+- Added files are packed together in blocks of up to 64 MiB, or each on its own if the archive has two or more files with data and no block with several. They use the compression method of the largest block that can be decoded, without its filters, or LZMA2 if there is none.
+- Files keep their order, and added ones follow. A block whose files are all deleted goes. An archive that loses everything is the empty one that 7-Zip writes.
+- A file of a method that cannot be decoded, such as Brotli, is copied. It cannot be replaced, and deleted only if it is alone in its block. An empty file between two files of such a block cannot be replaced either. Links, anti-items and other special files can only be deleted, and files with set-ID bits take no new contents.
+- If a file in a block that has to be packed again is damaged, the commit fails, also for an empty file with a wrong checksum.
+- The reader decodes up to 8192 times the size of an archive (at least 16 MiB). If the new contents pack better than that, zero bytes ahead of the file list make up the size, about 1 MiB for 8 GiB of contents. Blocks that are only copied get at most the allowance that they had in the old archive: if the old archive exceeded it, files may stay out of reach of this library, added ones included.
+- Not opened for editing: volumes, self-extractors, data after the archive, encrypted files or file lists, unfinished or damaged archives, archive properties, additional streams that no property refers to, unknown fields and bytes in the archive that nothing refers to.
+- New files have mode 644 and new folders 755, unless the entries of the archive have no attributes: then new ones have none either. Setting a mode or DOS attributes in such an archive leaves entries with and without attributes, and libarchive (`bsdtar`) up to at least 3.7 cannot read an archive like that. 7-Zip can.
+- Setting a mode also sets the read-only attribute if nobody may write to the file, and clears it otherwise, as 7-Zip does.
+- New files have no time unless `add_with` sets it. Access times are kept, but cannot be set.
 
 ### Amiga volumes
 
@@ -2189,6 +2266,7 @@ tx.add("App/..namedfork/rsrc", std::fs::read("App.rsrc")?)?;
 | ARJ | UTC on Unix hosts, else local; new entries take either | no | Unix and new entries | DOS and new entries | AppleDouble |
 | RAR 1.5 to 4.x | local | no | Unix and new entries | DOS and new entries | AppleDouble |
 | RAR 5 | UTC | no | Unix and new entries | Windows and new entries | AppleDouble |
+| 7z | UTC | UTC | Unix and new entries | Windows and new entries | AppleDouble |
 | FAT | local | local | no | yes | AppleDouble |
 | ADF | local, from 1978 | no | no | no | AppleDouble |
 | RAR 1.3/1.4 | no | no | no | yes | AppleDouble |
@@ -2204,7 +2282,7 @@ Other writable formats take no attributes. An attribute that cannot be stored fa
 - `container("App/..namedfork/rsrc")` opens the resources of a stored file for editing, wherever the fork is kept. An AppleDouble file cannot tell an empty fork from none, so `add` and `replace` refuse empty data there; use `delete`.
 - In TAR, a new AppleDouble file is placed directly before its owner, where macOS `tar` needs it.
 - Deleting a file leaves its AppleDouble file. Delete that by its own name.
-- A new ZIP, RAR, ARJ or LHA entry takes a mode or DOS attributes, not both: the choice marks it as made on Unix or on DOS. A new ARJ entry with a mode or a UTC time is a Unix entry, so it takes no local time or DOS attributes.
+- A new ZIP, RAR, 7z, ARJ or LHA entry takes a mode or DOS attributes, not both: the choice marks it as made on Unix or on DOS. A new ARJ entry with a mode or a UTC time is a Unix entry, so it takes no local time or DOS attributes.
 - HFS Plus rejects the types `hlnk` and `fdrp`, which would turn the file into a link.
 - AppleSingle and AppleDouble version 1 files keep dates in a record the editor does not write, so dates are rejected there. An AppleSingle file without a data fork takes attributes once an empty one is added with `add_with`.
 - On FAT, a read-only or system file cannot be replaced or entered. Clear those bits with `set_attributes` first, or in the same `replace_with`; the replacement can be part of the same transaction, and the bits can be set again afterwards. Deleting needs a commit in between. A file in a read-only or system directory stays locked.

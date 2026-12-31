@@ -111,6 +111,12 @@ fn empty_zip() -> Vec<u8> {
     bytes
 }
 
+fn empty_sevenzip() -> Vec<u8> {
+    let mut bytes = hex("37 7A BC AF 27 1C 00 04 8D 9B D5 0F");
+    bytes.resize(32, 0);
+    bytes
+}
+
 fn empty_cpio() -> Vec<u8> {
     let header = format!("070701{:088}{:08X}{:08}", 0, 11, 0);
     [header.as_bytes(), b"TRAILER!!!\0\0\0\0"].concat()
@@ -137,6 +143,7 @@ fn foreign() -> Vec<(&'static str, Vec<u8>, Option<Timestamp>)> {
         ),
         ("a.rar", hex(RAR4), local),
         ("b.rar", hex(RAR5), utc),
+        ("a.7z", empty_sevenzip(), utc),
         ("a.pak", empty_pak(), None),
         (
             "a.img",
@@ -240,8 +247,13 @@ fn formats_without_mac_fields_use_an_apple_double_file() {
     for (name, original, modified) in foreign() {
         let mut wanted = mac();
         wanted.modified = modified;
-        // FAT has a creation time of its own; macOS rejects one in AppleDouble.
-        let created = (name == "a.img").then_some(Timestamp::local(DAY - 1));
+        // FAT and 7z have a creation time of their own; macOS rejects one in
+        // AppleDouble.
+        let created = match name {
+            "a.img" => Some(Timestamp::local(DAY - 1)),
+            "a.7z" => Some(Timestamp::utc(DAY - 1)),
+            _ => None,
+        };
         wanted.created = created;
         let before = listing(&original, name);
         if created.is_none() {
@@ -356,7 +368,10 @@ fn dos_attributes_are_stored_and_cleared() {
 fn unix_modes_are_stored_and_reported() {
     let mode = |mode| FileAttributes::new().with_mode(mode);
     for (name, original, _) in foreign() {
-        if !matches!(name, "a.zip" | "a.tar" | "a.cpio" | "a.rar" | "b.rar") {
+        if !matches!(
+            name,
+            "a.zip" | "a.tar" | "a.cpio" | "a.rar" | "b.rar" | "a.7z"
+        ) {
             continue;
         }
         let out = commit(&original, name, |tx| {
@@ -1348,14 +1363,20 @@ fn fixtures() -> Vec<(String, Vec<u8>)> {
         for file in std::fs::read_dir(root.join(dir)).unwrap() {
             let file = file.unwrap();
             let name = file.file_name().into_string().unwrap();
-            // HFS+ volumes in a partition map.
-            let nested = dir == "hfsplus" && matches!(&*name, "apm.img.gz" | "hfsx.img.gz");
-            if file.file_type().unwrap().is_file() && !nested {
+            // HFS+ volumes in a partition map, and one of compressed files.
+            let fixed = dir == "hfsplus"
+                && matches!(&*name, "apm.img.gz" | "hfsx.img.gz" | "decmpfs.img.xz");
+            if file.file_type().unwrap().is_file() && !fixed {
                 found.push((name, std::fs::read(file.path()).unwrap()));
             }
         }
     }
     for path in [
+        "7z/attributes-unix.7z",
+        "7z/attributes-windows.7z",
+        "7z/header-packed.7z",
+        "7z/times-all.7z",
+        "7z/times-and-attributes-partial.7z",
         "cue/discs.tar.gz",
         "iso/ms-cue.tar.gz",
         "test-ad.tar.xz",
@@ -1377,7 +1398,10 @@ fn fixtures() -> Vec<(String, Vec<u8>)> {
     for (name, bytes, modified) in foreign() {
         let mut attributes = vec![FileAttributes::new(), mac()];
         attributes[1].modified = modified;
-        if matches!(name, "a.zip" | "a.tar" | "a.cpio" | "a.rar" | "b.rar") {
+        if matches!(
+            name,
+            "a.zip" | "a.tar" | "a.cpio" | "a.rar" | "b.rar" | "a.7z"
+        ) {
             attributes.push(FileAttributes::new().with_mode(0o640));
         }
         if !matches!(name, "a.tar" | "a.cpio" | "a.pak") {

@@ -145,7 +145,7 @@ Two layers are used:
 - Root metadata (`root_path`, `root_container_path`, `root_format`).
 - Visitation counters.
 - Diagnostic list with machine-readable `TraversalDiagnosticCode`.
-- Empty folders of ZIP, TAR, cpio, xar, LHA/LZH, ARJ, RAR, StuffIt, CompactPro, Installer VISE and FAT (`empty_directories`), at most 16 MiB of paths per traversal.
+- Empty folders of ZIP, TAR, cpio, xar, LHA/LZH, ARJ, RAR, 7z, StuffIt, CompactPro, Installer VISE and FAT (`empty_directories`), at most 16 MiB of paths per traversal.
 
 Root vs recoverable behavior:
 
@@ -232,7 +232,9 @@ Design intent:
     DART through `lisa/image.rs` when `lisa` is enabled, partition maps, HFS wrapper), reads HFS and MFS, and is the container for all four
     volume formats. `hfsplus.rs` is the HFS Plus/HFSX volume reader it dispatches to on
     the volume signature (clean-room, from Apple Technical Note TN1150); it has no
-    container of its own and shares `ForkBudget` with the HFS reader.
+    container of its own and shares `ForkBudget` with the HFS reader. `hfsplus/decmpfs.rs`
+    unpacks files with transparent compression through `common/zlib.rs` and
+    `common/lzfse.rs`.
   - `compactpro.rs` reads segmented archives from their last segment, the only one with
     a directory (`CompactProContainer::from_bytes_with_segments`). The loader passes a
     lookup for the earlier segments, files beside the archive on disk or entries of the
@@ -271,7 +273,7 @@ Design intent:
     which reads members in place. They have no editor.
     The loader probes them before the Apple partition map and HFS, whose two-byte
     signatures their names and data can imitate.
-- `dos/`: fat, mbr, gpt, iso9660, udf, rar, arj, freearc, cab, installshield, mscompress, nsis, inno, wise, msi, cue, nrg
+- `dos/`: fat, mbr, gpt, iso9660, udf, rar, sevenzip, arj, freearc, cab, installshield, mscompress, nsis, inno, wise, msi, cue, nrg
   - `cab.rs` and `installshield/cabinet.rs` decode members during `visit` and again on
     demand for sibling lookups. `installshield/z.rs` and `installshield/exe.rs` decode when
     opened. All are written only from `docs/cab/` and `docs/installshield/` (clean-room).
@@ -287,6 +289,21 @@ Design intent:
     `freearc/codec.rs` chains the method decoders as pull streams; `freearc/lookup.rs`
     decodes members by name, for sets of volumes stored in the archive. All follow
     `docs/freearc/`.
+  - `sevenzip.rs` keeps the archive's bytes in the same way. `sevenzip/header.rs` parses the
+    header database, `sevenzip/folder.rs` turns a folder's graph of coders into one pull
+    stream (`sevenzip/stream.rs`), `sevenzip/solid.rs` cuts it into files for visits and
+    lookups, and `sevenzip/locate.rs` finds the archive in a self-extractor and joins
+    volumes. `sevenzip/wrapped.rs` offers a large TAR or cpio archive that is the only file
+    as a streamed archive. The decoders are in
+    `formats/common/`, except BCJ2 (`bcj2.rs`) and the range coder of PPMd (`ppmd.rs`);
+    `deflate.rs`, `delta.rs` and `swap.rs` make streams of the others, and
+    `in_place.rs` one of any filter that keeps the length, such as the branch filters in
+    `common/bcj.rs` (`docs/xz/bcj.md`). All others follow `docs/7z/`.
+    With `edit`, `sevenzip/edit.rs` plans which folders to copy, pack again or add,
+    `edit/files.rs` feeds the files of one folder to the packer and spools its output,
+    `edit/method.rs` picks the method of added files, and `header/records.rs` reads the
+    header without leaving anything out and writes it. `sevenzip/encode.rs` packs a stream
+    with a given graph of coders.
   - `iso9660.rs` reads ISO 9660 and High Sierra volumes, picks the last session of a
     multi-session image and lists El Torito boot images under `..eltorito/`.
     `udf.rs` reads UDF volumes (ECMA-167 as profiled by OSTA UDF 1.02 to 2.60):
@@ -305,7 +322,8 @@ Design intent:
     container itself and drives the modules of `rar_native/` for everything else:
     `container4.rs` and `container5.rs` walk the RAR 1.50 to 4.x and RAR 5 containers
     (members, their pieces in the volumes, classification, solid-chain plans,
-    BLAKE2sp), `rar15.rs`, `rar20.rs`, `rar29.rs` (with the PPMd model `ppmd.rs` and
+    BLAKE2sp), `rar15.rs`, `rar20.rs`, `rar29.rs` (with `ppmd.rs` over the PPMd model in
+    `common/ppmd.rs`, which 7z shares, and
     the filter programs and virtual machine `filters.rs`) and `rar5.rs` are the
     decoders, and `extract.rs` is a test-only end-to-end path with the regression
     suite of the specifications' vectors. All of it is written only from the prose
@@ -426,6 +444,6 @@ The Macintosh volume editors are in `src/formats/macintosh/hfs/edit/`. `volume.r
 
 Single-file compression wrappers share the same member indexing and transaction machinery. Wrappers derive their payload names with the traversal naming rules. Concatenated BZIP2, Zstandard and XZ streams share a logical file. Their writers divide the edited bytes among the original streams and retain each stream’s encoding settings. XZ and ZIP method 95 share a block writer that reads the original filter chains and rebuilds the block checks, index and footer.
 
-TAR and cpio retain unchanged records, xar patches its table of contents and cuts replaced data out of its heap, ZIP copies unchanged local records, streams Deflate replacements with a data descriptor, and adjusts central-directory offsets, and PAK retains original name fields. The shared Linux publisher syncs the completed root before linking and renaming it. [Publication decision](adrs/002-linux-archive-replacement.md)
+TAR and cpio retain unchanged records, xar patches its table of contents and cuts replaced data out of its heap, 7z copies unchanged folders and decodes and packs changed ones one at a time, writing the header anew, ZIP copies unchanged local records, streams Deflate replacements with a data descriptor, and adjusts central-directory offsets, and PAK retains original name fields. The shared Linux publisher syncs the completed root before linking and renaming it. [Publication decision](adrs/002-linux-archive-replacement.md)
 
 Linux directory transactions snapshot members of one flat directory and use the same archive nodes for nested edits. They stage each output as a complete file and exchange the directory in one operation. After exchange, a sync failure consumes the transaction and leaves the previous generation available for recovery. [Directory publication decision](adrs/003-linux-directory-exchange.md)

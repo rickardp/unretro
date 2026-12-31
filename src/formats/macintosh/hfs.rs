@@ -99,6 +99,8 @@ impl ForkBudget {
 
 // Deflate cannot expand beyond 1032:1; ADC and KenCode stay below that.
 const MAX_CHUNK_EXPANSION: u64 = 1032;
+// LZFSE reaches about 1700:1 (docs/lzfse, section 8).
+const MAX_LZFSE_EXPANSION: u64 = 2048;
 
 // Limit on image bytes covered by stored or compressed UDIF/NDIF chunks, which
 // in a valid image each have their own backing bytes. Zero-fill chunks are not
@@ -108,6 +110,10 @@ fn chunk_budget(backing_len: usize) -> u64 {
         .saturating_mul(MAX_CHUNK_EXPANSION)
         .max(BUDGET_FLOOR)
 }
+
+// Chunks of a valid image do not share stored bytes. Some that do are let
+// pass, but reading them over and over is work even if nothing comes out.
+const MAX_CHUNK_REUSE: u64 = 4;
 
 fn charge_chunk(budget: &mut u64, bytes: usize, what: &str) -> Result<()> {
     *budget = budget.checked_sub(bytes as u64).ok_or_else(|| {
@@ -1490,12 +1496,23 @@ fn udif_decompress(data: &[u8]) -> Result<(Vec<u8>, Vec<Range<usize>>)> {
     let total_size = udif_total_size(&blocks)?;
     let mut output = crate::limits::zeroed_buffer(total_size, "UDIF")?;
     let mut budget = chunk_budget(data.len());
+    if blocks.iter().any(|b| b.block_type == UdifBlockType::Lzfse) {
+        budget = budget.max((data.len() as u64).saturating_mul(MAX_LZFSE_EXPANSION));
+    }
     let mut backed = Vec::new();
+    let mut stored = (data.len() as u64).saturating_mul(MAX_CHUNK_REUSE);
 
     for block in &blocks {
         if block.block_type == UdifBlockType::Terminator {
             continue;
         }
+        let read = match block.block_type {
+            UdifBlockType::Zero | UdifBlockType::Ignore | UdifBlockType::Comment => 0,
+            _ => block.compressed_length,
+        };
+        stored = stored.checked_sub(read).ok_or_else(|| {
+            Error::decompression("UDIF: chunks read more data than the file can hold")
+        })?;
 
         // `udif_total_size` checked that every block ends within `total_size`.
         let out_offset = (block.sector_number as usize) * NDIF_BLOCK_SIZE;
@@ -1583,9 +1600,18 @@ fn udif_decompress(data: &[u8]) -> Result<(Vec<u8>, Vec<Range<usize>>)> {
                 output[out_offset..out_offset + out_size].copy_from_slice(&decoded.data);
             }
             UdifBlockType::Lzfse => {
-                return Err(Error::invalid_format(
-                    "UDIF: LZFSE compression not supported",
-                ));
+                use crate::formats::common::lzfse::lzfse_decode_exact;
+
+                let src = udif_range(
+                    data,
+                    block.compressed_offset,
+                    block.compressed_length,
+                    "UDIF: LZFSE block extends beyond file",
+                )?;
+                charge_chunk(&mut budget, out_size, "UDIF")?;
+                backed.push(out_offset..out_offset + out_size);
+                lzfse_decode_exact(src, &mut output[out_offset..out_offset + out_size])
+                    .map_err(|_| Error::invalid_format("UDIF: LZFSE block corrupt"))?;
             }
             UdifBlockType::Terminator => {}
         }
@@ -4206,6 +4232,17 @@ mod tests {
             damaged[index] ^= 0x20;
             assert!(decode(&damaged, 2, 0, len).is_err(), "byte {index}");
         }
+    }
+
+    #[test]
+    fn udif_chunks_that_share_stored_bytes_are_bounded() {
+        let image = |count: u64| {
+            let blocks: Vec<_> = (0..count).map(|i| (1, 8 * i, 8, 0, 4096)).collect();
+            udif_image(&[7; 4096], &blocks)
+        };
+        assert!(udif_decompress(&image(4)).is_ok());
+        let error = udif_decompress(&image(100)).unwrap_err();
+        assert!(error.to_string().contains("read more data"), "{error}");
     }
 
     #[test]

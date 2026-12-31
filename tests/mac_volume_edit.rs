@@ -190,6 +190,27 @@ fn exercise_udif_codecs(mut verify: impl FnMut(&str, &[u8], &[u8])) {
     }
 }
 
+// The same volume in zlib chunks, which can be edited, and in LZFSE ones.
+#[test]
+fn lzfse_udif_is_readable_but_not_editable() {
+    let zlib = image(include_bytes!("../testdata/mac-edit/mfs-udzo.dmg.gz"));
+    let lzfse = image(include_bytes!("../testdata/mac-edit/mfs-ulfo.dmg.gz"));
+    let entries = |data: &[u8]| {
+        let mut entries = Vec::new();
+        Loader::from_bytes(data.to_vec(), "mfs.dmg")
+            .visit(unretro::EntryType::Leaves, |entry| {
+                entries.push((entry.path.to_owned(), entry.data.to_vec()));
+                Ok(unretro::VisitAction::Continue)
+            })
+            .unwrap();
+        entries
+    };
+    assert!(!entries(&zlib).is_empty());
+    assert_eq!(entries(&lzfse), entries(&zlib));
+    assert!(Loader::from_bytes(zlib, "mfs.dmg").edit().is_ok());
+    assert!(Loader::from_bytes(lzfse, "mfs.dmg").edit().is_err());
+}
+
 #[test]
 fn udif_relocates_untouched_runs_and_reopens_after_recompression() {
     exercise_udif_codecs(|_, _, _| {});

@@ -178,3 +178,29 @@ fn a_bundle_in_a_folder_is_listed_once() {
     assert!(found.iter().all(|(path, ..)| path.contains("MacOSClassic")));
     assert_eq!(messages(&report), [""; 0]);
 }
+
+// Other files of a set are not followed out of the folder, nor waited for.
+#[cfg(unix)]
+#[test]
+fn parts_are_regular_files() {
+    let folder = tempfile::tempdir().unwrap();
+    let copy = |name: &str| {
+        std::fs::copy(format!("{FIXTURES}/split/{name}"), folder.path().join(name)).unwrap();
+    };
+    copy("Install");
+    copy("Segment.3");
+    let install = folder.path().join("Install");
+    let part = folder.path().join("Segment.2");
+    let missing = || {
+        let root = install.to_str().unwrap();
+        let (found, report) = entries(Loader::from_path(&install), root, 1);
+        assert!(found.len() < expected("split/Install").len());
+        assert!(messages(&report)[0].contains("is not available"));
+    };
+    std::os::unix::fs::symlink(format!("{FIXTURES}/split/Segment.2"), &part).unwrap();
+    missing();
+    std::fs::remove_file(&part).unwrap();
+    let made = std::process::Command::new("mkfifo").arg(&part).status();
+    assert!(made.unwrap().success());
+    missing();
+}

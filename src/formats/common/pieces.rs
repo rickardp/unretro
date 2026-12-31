@@ -53,6 +53,16 @@ pub(crate) trait Pieces<'a>: Sized + Send {
 
     // The place after the latest piece.
     fn mark(&self) -> Option<Self::Mark>;
+
+    // The start of the content, if resuming there costs less than `start`.
+    fn origin(&self) -> Option<Self::Mark> {
+        None
+    }
+
+    // Work so far that does not show in the pieces, in bytes of them.
+    fn hidden_work(&self) -> u64 {
+        0
+    }
 }
 
 fn failed(what: &str) -> Error {
@@ -60,7 +70,7 @@ fn failed(what: &str) -> Error {
 }
 
 pub(crate) struct Index<M> {
-    // In ascending order. The start is not among them.
+    // In ascending order.
     marks: Vec<(usize, M)>,
     len: usize,
 }
@@ -214,9 +224,10 @@ impl<'a, C: Codec> Scan<'a, C> {
             .saturating_mul(OUTPUT_RATIO)
             .max(MAX_DECOMPRESSED_SIZE)
             .min(isize::MAX as u64);
+        let pieces = C::Pieces::start(data);
         Self(Locked::new(ScanState {
-            cursor: Cursor::new(C::Pieces::start(data), 0, small.max(HELD)),
-            marks: Vec::new(),
+            marks: pieces.origin().into_iter().map(|mark| (0, mark)).collect(),
+            cursor: Cursor::new(pieces, 0, small.max(HELD)),
             spacing: C::SPACING,
             most,
             ended: false,
@@ -283,21 +294,26 @@ impl<'a, C: Codec> Content<'a, C> {
         &self,
         slot: &mut Option<Cursor<C::Pieces<'a>>>,
         mut range: Range<usize>,
-        mut spend: impl FnMut(usize) -> Result<()>,
+        mut spend: impl FnMut(u64) -> Result<()>,
     ) -> Result<Vec<u8>> {
         let marks = &self.index.marks;
         let mark = marks[..marks.partition_point(|mark| mark.0 <= range.start)].last();
-        let mut cursor = match slot.take() {
-            Some(cursor)
-                if cursor.start <= range.start
-                    && mark.is_none_or(|mark| mark.0 <= cursor.end()) =>
-            {
-                cursor
-            }
-            _ => match mark {
+        let held = slot.take().filter(|cursor| {
+            cursor.start <= range.start && mark.is_none_or(|mark| mark.0 <= cursor.end())
+        });
+        let is_new = held.is_none();
+        let mut cursor = match held {
+            Some(cursor) => cursor,
+            None => match mark {
                 Some((at, mark)) => Cursor::new(C::Pieces::resume(self.data, mark)?, *at, HELD),
                 None => Cursor::new(C::Pieces::start(self.data), 0, HELD),
             },
+        };
+        // What a new cursor has cost is due as well.
+        let mut hidden = if is_new {
+            0
+        } else {
+            cursor.pieces.hidden_work()
         };
         let mut out = Vec::new();
         out.try_reserve_exact(range.len())
@@ -306,10 +322,13 @@ impl<'a, C: Codec> Content<'a, C> {
             cursor.take(&mut range, &mut out)?;
             if range.start < range.end {
                 let end = cursor.end();
-                if !cursor.advance()? {
+                let more = cursor.advance();
+                let work = cursor.pieces.hidden_work();
+                spend((cursor.end() - end) as u64 + (work - hidden))?;
+                hidden = work;
+                if !more? {
                     return Err(failed("unexpected end of the content"));
                 }
-                spend(cursor.end() - end)?;
             }
         }
         *slot = Some(cursor);
@@ -344,11 +363,14 @@ impl<C: Codec> Input for Content<'_, C> {
         }
         self.looked_up
             .with(|(slot, left)| {
-                self.read_at(slot, range, |bytes| {
-                    *left = left
-                        .checked_sub(bytes as u64)
-                        .ok_or_else(|| failed("lookups of files by name exceed their budget"))?;
-                    Ok(())
+                const SPENT: &str = "lookups of files by name exceed their budget";
+                if *left == 0 {
+                    return Err(failed(SPENT));
+                }
+                self.read_at(slot, range, |cost| {
+                    let rest = left.checked_sub(cost);
+                    *left = rest.unwrap_or(0);
+                    rest.map(drop).ok_or_else(|| failed(SPENT))
                 })
             })
             .map(Cow::Owned)
@@ -390,6 +412,20 @@ impl<C: Codec, D: AsRef<[u8]> + Send + Sync> Wrapped<C, D> {
             }
         }
         C::decode(data.as_ref()).map(|content| Self(State::Whole(content)))
+    }
+
+    // `None` if it is not a large archive.
+    #[cfg(feature = "dos")]
+    pub(crate) fn open_archive(data: D, path: &str) -> Result<Option<Self>> {
+        Ok(
+            scan::<C>(data.as_ref(), path, SMALL)?.map(|(index, listing)| {
+                Self(State::Archive {
+                    data,
+                    index,
+                    listing,
+                })
+            }),
+        )
     }
 
     pub(crate) fn whole(&self) -> Result<Cow<'_, [u8]>> {

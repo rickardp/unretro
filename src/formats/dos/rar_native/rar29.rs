@@ -8,10 +8,11 @@
 
 use crate::compat::{Box, Vec};
 use crate::error::{Error, Result};
+use crate::formats::common::ppmd::ByteSource;
 use crate::limits::prealloc_hint;
 
 use super::filters::Filters;
-use super::ppmd::{ByteSource, Item, Ppmd};
+use super::ppmd::{Item, Ppmd};
 
 // Section 10.
 const WINDOW: usize = 0x40_0000;

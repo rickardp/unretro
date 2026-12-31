@@ -44,6 +44,40 @@ fn audit_arj_methods() {
     }
 }
 
+#[cfg(feature = "dos")]
+#[test]
+#[ignore = "requires 7zz"]
+fn audit_sevenzip_methods() {
+    let mut names: Vec<_> = fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/7z"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| {
+            let kinds = ["method-", "filter-", "chain-"];
+            // 7zz does not read these.
+            kinds.iter().any(|kind| name.starts_with(kind))
+                && !name.starts_with("method-other-")
+                && !name.starts_with("method-zstd-")
+        })
+        .collect();
+    names.sort();
+    println!("{} cases", names.len());
+    for name in names {
+        let data = fixture(&format!("7z/{name}"));
+        let mut member = None;
+        Loader::from_bytes(data.clone(), "test.7z")
+            .with_max_depth(1)
+            .visit(unretro::EntryType::All, |entry| {
+                let path = entry.path.strip_prefix("test.7z/").unwrap();
+                if member.is_none() && !entry.data.is_empty() {
+                    member = Some(path.to_owned());
+                }
+                Ok(unretro::VisitAction::Continue)
+            })
+            .unwrap();
+        audit(&name, "test.7z", &data, &member.unwrap());
+    }
+}
+
 #[cfg(feature = "macintosh")]
 #[test]
 #[ignore = "requires unar and lsar"]

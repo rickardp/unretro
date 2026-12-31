@@ -71,7 +71,7 @@ impl Budget {
         self.local.retained
     }
 
-    #[cfg(feature = "macintosh")]
+    #[cfg(any(feature = "dos", feature = "macintosh"))]
     pub(crate) fn max_output_bytes(&self) -> u64 {
         self.limits.max_output_bytes
     }

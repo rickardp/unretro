@@ -1439,7 +1439,10 @@ fn print_usage(program: &str) {
     eprintln!();
     eprintln!(" Supported formats:");
     eprintln!("  ZIP, TAR, cpio, gzip, bzip2, Zstandard, XZ/LZMA, compress (.Z), LHA, ARJ, RAR,");
-    eprintln!("  FreeArc, xar (.pkg), Microsoft CAB, InstallShield (.Z, .cab/.hdr, setup.exe),");
+    eprintln!("  7z, FreeArc, xar (.pkg), Microsoft CAB, InstallShield (.Z, .cab/.hdr,");
+    eprintln!("  setup.exe),");
+    eprintln!("  NSIS, Inno Setup, Wise, Windows Installer (.msi, .msm), Microsoft COMPRESS");
+    eprintln!("  (SZDD, KWAJ), Installer VISE, Apple Installer tomes, pbzx,");
     eprintln!("  StuffIt (.sit), Compact Pro, BinHex (.hqx), MacBinary, AppleSingle,");
     eprintln!("  AppleDouble, Mac resource forks; disk and disc images: HFS/HFS+/MFS,");
     eprintln!("  Apple Partition Map, Toast, DiskCopy, Lisa, Amiga ADF, RDB and DMS, FAT,");

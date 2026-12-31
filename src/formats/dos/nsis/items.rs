@@ -551,18 +551,22 @@ impl<'a> Solid<'a> {
         }
     }
 
-    fn load(
+    pub(super) fn load(
         &mut self,
         offset: usize,
         budget: &mut OutputBudget,
     ) -> Decoded<(&[u8], usize, &'static str)> {
+        let len = self.seek(offset, budget)?;
+        self.fill(len, budget)?;
+        let data = &self.buffer[self.at..self.at + len];
+        Ok((data, self.next, self.method.name()))
+    }
+
+    // Goes to the item at `offset` and returns its length.
+    pub(super) fn seek(&mut self, offset: usize, budget: &mut OutputBudget) -> Decoded<usize> {
         loop {
             match self.current {
-                Some((start, len)) if start == offset => {
-                    self.fill(len, budget)?;
-                    let data = &self.buffer[self.at..self.at + len];
-                    return Ok((data, self.next, self.method.name()));
-                }
+                Some((start, len)) if start == offset => return Ok(len),
                 Some((start, _)) if start > offset => return Err(Why::NoItem),
                 None if self.next > offset => return Err(Why::NoItem),
                 _ => {}

@@ -494,6 +494,8 @@ fn format_name(format: &ContainerFormat) -> &'static str {
         #[cfg(feature = "dos")]
         ContainerFormat::FreeArc => "FreeArc",
         #[cfg(feature = "dos")]
+        ContainerFormat::SevenZip => "7z",
+        #[cfg(feature = "dos")]
         ContainerFormat::Cab => "CAB",
         #[cfg(feature = "dos")]
         ContainerFormat::InstallShieldZ => "InstallShield Z",

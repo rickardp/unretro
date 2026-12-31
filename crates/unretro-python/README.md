@@ -107,7 +107,7 @@ changing `dirnames` in place selects and orders the folders to descend into.
 It differs from `os.walk` in these points:
 
 - A root that is missing or cannot be read raises `RuntimeError`.
-- Empty folders are known only for ZIP, TAR, cpio, xar, LHA/LZH, ARJ, RAR, StuffIt,
+- Empty folders are known only for ZIP, TAR, cpio, xar, LHA/LZH, ARJ, RAR, 7z, StuffIt,
   CompactPro, Installer VISE and FAT. Other formats and directories on disk show the folders that hold something.
 - A nested container that is not opened (damaged, or below `max_depth`) is in `dirnames`
   but gets no tuple.
@@ -170,8 +170,9 @@ Invalid combinations raise `ValueError`:
   Partition Map section of the usage guide.
 - `ContainerFormat.Hfs` covers HFS, MFS, HFS Plus and HFSX volumes (bare, DiskCopy 4.2, DART,
   UDIF/NDIF, raw CD sector dumps, HFS wrappers). HFS Plus hard links
-  resolve to their content; the journal is not replayed and files using transparent
-  compression (decmpfs) are not decoded; see the HFS Plus section of the usage guide.
+  resolve to their content; the journal is not replayed. Files using transparent
+  compression (decmpfs: zlib, LZVN, LZFSE) are unpacked; see the HFS Plus section of the
+  usage guide.
 - Toast images (`.toast`) are sector dumps without a format of their own and open as
   what they hold: `Apm`, `Hfs`, `Iso9660` or `Udf`, from cooked 2048-byte sectors, raw
   2352-byte sectors or CD-ROM XA sectors of 2056 or 2336 bytes. A hybrid disc (a
@@ -200,6 +201,10 @@ Invalid combinations raise `ValueError`:
   built-in methods. Encrypted files and those packed by external programs are left out
   and reported;
   see the FreeArc section of the usage guide.
+- `ContainerFormat.SevenZip` covers 7z archives, their volumes (`name.7z.001`, ...) and
+  self-extractors. Encrypted files and those of unsupported methods are left out and
+  reported. Unencrypted archives of one volume can be edited; see the 7z sections of the
+  usage guide.
 - `ContainerFormat.Cab` covers Microsoft cabinets (stored, MSZIP, Quantum, LZX), cabinet
   sets and cabinets inside self-extractors.
 - `ContainerFormat.InstallShieldZ`, `InstallShieldCab` and `InstallShieldExe` cover the
@@ -315,7 +320,7 @@ Project metadata and test defaults are defined in `pyproject.toml`.
 
 ## Editing archives
 
-Open a transaction with `Loader.edit()`. Each `container()` call opens one nested archive. Each path is relative to its archive and can include directories. Root and nested views share the staged changes. Where an archive format has folders, `add` creates the missing ones in the path. In ZIP, TAR, cpio, xar, LHA, ARJ, RAR, StuffIt, CompactPro, FAT, ADF, HFS and HFS Plus, `add_directory(path)` adds an empty folder and `delete(path)` also removes an empty one. For a TAR split across concatenated BZIP2, Zstandard or XZ streams, open the TAR once with `container("name.tar")`. The transaction preserves the stream count when it rebuilds the wrapper.
+Open a transaction with `Loader.edit()`. Each `container()` call opens one nested archive. Each path is relative to its archive and can include directories. Root and nested views share the staged changes. Where an archive format has folders, `add` creates the missing ones in the path. In ZIP, TAR, cpio, xar, LHA, ARJ, RAR, 7z, StuffIt, CompactPro, FAT, ADF, HFS and HFS Plus, `add_directory(path)` adds an empty folder and `delete(path)` also removes an empty one. For a TAR split across concatenated BZIP2, Zstandard or XZ streams, open the TAR once with `container("name.tar")`. The transaction preserves the stream count when it rebuilds the wrapper.
 
 ```python
 tx = unretro.Loader(path="release.zip").edit()

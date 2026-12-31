@@ -70,6 +70,10 @@ fn formats() -> Vec<(&'static str, Vec<u8>)> {
         ),
         ("old.rar", b"RE~^\x07\0\0".to_vec()),
         ("four.rar", RAR4.to_vec()),
+        (
+            "a.7z",
+            include_bytes!("../testdata/7z/solid-on.7z").to_vec(),
+        ),
         ("five.rar", RAR5.to_vec()),
         (
             "classic.sit",
@@ -181,6 +185,7 @@ fn independent(bytes: &[u8], name: &str) {
     let tools: &[&str] = match name {
         "a.lha" => &["7zz", "unar", "lha", "bsdtar"],
         "a.arj" | "a.img" => &["7zz"],
+        "a.7z" => &["7zz", "unar", "bsdtar"],
         "four.rar" | "five.rar" => &["7zz", "unar", "unrar", "bsdtar"],
         "old.rar" => &["unrar"],
         "a.xar" => &["xar", "bsdtar"],
@@ -375,7 +380,7 @@ fn random_edits_match_a_model() {
         let mut files = Files::new();
         let mut folders = BTreeSet::<String>::new();
         // These formats create a record for every parent.
-        let records = !matches!(name, "a.lha" | "a.arj")
+        let records = !matches!(name, "a.lha" | "a.arj" | "a.7z")
             && ![".rar", ".cpio"].iter().any(|end| name.ends_with(end));
         let below = |path: &str, files: &Files, folders: &BTreeSet<String>| {
             let prefix = format!("{path}/");

@@ -115,13 +115,14 @@ impl EditTransaction {
     }
 
     /// Add an empty folder to the root archive. ZIP, TAR, cpio, xar, LHA, ARJ,
-    /// RAR, StuffIt, CompactPro, FAT and ADF support this; ZIP, TAR, cpio and xar
-    /// give it mode 755.
+    /// RAR, 7z, StuffIt, CompactPro, FAT, ADF, HFS and HFS Plus support this; ZIP,
+    /// TAR, cpio, xar and 7z give it mode 755, except 7z archives that store no
+    /// attributes.
     ///
     /// `path` follows the rules of [`add`](Self::add) and has no final slash.
-    /// Missing parents stay implied, except in StuffIt, CompactPro, xar, FAT
-    /// and ADF, which store them. Files can be added below the folder in
-    /// the same transaction. Fails with [`EditErrorKind::AlreadyExists`] if
+    /// Missing parents stay implied, except in StuffIt, CompactPro, xar, FAT,
+    /// ADF, HFS and HFS Plus, which store them. Files can be added below the
+    /// folder in the same transaction. Fails with [`EditErrorKind::AlreadyExists`] if
     /// there is a file or a folder of this name, also one that only its
     /// members imply. Once those members are deleted, the folder can be added
     /// to keep it.
@@ -270,13 +271,14 @@ impl EditContainer<'_> {
     }
 
     /// Add an empty folder to this archive. ZIP, TAR, cpio, xar, LHA, ARJ,
-    /// RAR, StuffIt, CompactPro, FAT and ADF support this; ZIP, TAR, cpio and xar
-    /// give it mode 755.
+    /// RAR, 7z, StuffIt, CompactPro, FAT, ADF, HFS and HFS Plus support this; ZIP,
+    /// TAR, cpio, xar and 7z give it mode 755, except 7z archives that store no
+    /// attributes.
     ///
     /// `path` follows the rules of [`add`](Self::add) and has no final slash.
-    /// Missing parents stay implied, except in StuffIt, CompactPro, xar, FAT
-    /// and ADF, which store them. Files can be added below the folder in
-    /// the same transaction. Fails with [`EditErrorKind::AlreadyExists`] if
+    /// Missing parents stay implied, except in StuffIt, CompactPro, xar, FAT,
+    /// ADF, HFS and HFS Plus, which store them. Files can be added below the
+    /// folder in the same transaction. Fails with [`EditErrorKind::AlreadyExists`] if
     /// there is a file or a folder of this name, also one that only its
     /// members imply. Once those members are deleted, the folder can be added
     /// to keep it.

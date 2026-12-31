@@ -257,12 +257,12 @@ impl<'a> BitReader<'a> {
         }
     }
 
-    #[cfg(feature = "common")]
+    #[cfg(any(feature = "common", feature = "dos"))]
     const fn bit_position(&self) -> u64 {
         self.pos as u64 * 8 - self.count as u64
     }
 
-    #[cfg(feature = "common")]
+    #[cfg(any(feature = "common", feature = "dos"))]
     fn seek(&mut self, bit: u64) -> Result<()> {
         self.pos = usize::try_from(bit / 8).map_err(|_| truncated())?;
         self.bits = 0;
@@ -809,7 +809,7 @@ impl<'a> NsisBunzip<'a> {
     }
 }
 
-#[cfg(feature = "common")]
+#[cfg(any(feature = "common", feature = "dos"))]
 fn starts_stream(data: &[u8]) -> bool {
     matches!(data, [b'B', b'Z', b'h', b'1'..=b'9', ..])
 }
@@ -886,6 +886,110 @@ impl<'a> super::pieces::Pieces<'a> for Blocks<'a> {
             bit: self.reader.bit_position(),
             stream: self.stream,
         })
+    }
+}
+
+// Input that holds any whole block, with what comes before it.
+#[cfg(feature = "dos")]
+pub(crate) const MAX_BLOCK_INPUT: usize = 4 << 20;
+
+// Decoder for bzip2 data that comes in pieces: one stream or several.
+#[cfg(feature = "dos")]
+pub(crate) struct BunzipStream {
+    decoder: Decoder,
+    // The largest size of a block and the checksum so far.
+    stream: Option<(usize, u32)>,
+    started: bool,
+    // Bits used of the first byte of input.
+    bit: u64,
+    // The latest block, how much of it was handed out, and what is wrong
+    // with it.
+    block: Vec<u8>,
+    given: usize,
+    failed: Option<Error>,
+    ended: bool,
+}
+
+#[cfg(feature = "dos")]
+impl BunzipStream {
+    const PIECE: usize = 1 << 20;
+
+    pub(crate) fn new() -> Self {
+        Self {
+            decoder: Decoder::new(),
+            stream: None,
+            started: false,
+            bit: 0,
+            block: Vec::new(),
+            given: 0,
+            failed: None,
+            ended: false,
+        }
+    }
+
+    pub(crate) const fn ended(&self) -> bool {
+        self.ended
+    }
+
+    // Appends at most 1 MiB to `out` and returns the bytes of `input` it
+    // used. `input` has `MAX_BLOCK_INPUT` bytes unless it is all that is left.
+    pub(crate) fn next(&mut self, input: &[u8], out: &mut Vec<u8>) -> Result<usize> {
+        let mut used = 0;
+        if self.given == self.block.len() {
+            if let Some(error) = self.failed.take() {
+                self.ended = true;
+                return Err(error);
+            }
+            self.block.clear();
+            self.given = 0;
+            used = self.decode(input).or_else(|error| {
+                if self.block.is_empty() {
+                    return Err(error);
+                }
+                self.failed = Some(error);
+                Ok(0)
+            })?;
+        }
+        let rest = &self.block[self.given..];
+        let piece = &rest[..rest.len().min(Self::PIECE)];
+        out.try_reserve(piece.len()).map_err(|_| out_of_memory())?;
+        out.extend_from_slice(piece);
+        self.given += piece.len();
+        Ok(used)
+    }
+
+    // Decodes a block, or passes over the end of a stream.
+    fn decode(&mut self, input: &[u8]) -> Result<usize> {
+        let mut reader = BitReader::new(input);
+        reader.seek(self.bit)?;
+        let (block_max, mut combined) = match self.stream {
+            Some(stream) => stream,
+            None if self.started && !starts_stream(input) => {
+                self.ended = true;
+                return Ok(0);
+            }
+            None => {
+                self.started = true;
+                (Decoder::stream_header(&mut reader)?, 0)
+            }
+        };
+        let more = self.decoder.next_block(
+            &mut reader,
+            block_max,
+            &mut combined,
+            &mut self.block,
+            usize::MAX,
+        )?;
+        if more {
+            self.stream = Some((block_max, combined));
+            let bits = reader.bit_position();
+            self.bit = bits % 8;
+            Ok((bits / 8) as usize)
+        } else {
+            self.stream = None;
+            self.bit = 0;
+            Ok(reader.consumed())
+        }
     }
 }
 

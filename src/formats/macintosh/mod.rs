@@ -5,7 +5,7 @@
 //! - **`HFS`** - Hierarchical File System disk images (HFS, MFS, HFS Plus, HFSX), all
 //!   opened as [`ContainerFormat::Hfs`](crate::ContainerFormat::Hfs). HFS Plus and HFSX
 //!   are read-only without journal replay; hard links resolve to their content, and
-//!   files using transparent compression (decmpfs) are not decoded.
+//!   files using transparent compression (decmpfs) are unpacked.
 //! - **`StuffIt`** - Classic Mac compression (`.sit`)
 //! - **`BinHex 4.0`** - ASCII encoding for Mac files (`.hqx`)
 //! - **`MacBinary I/II/III`** - Binary encoding for Mac files (`.bin`)

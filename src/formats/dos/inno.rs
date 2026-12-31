@@ -314,6 +314,9 @@ impl InnoSetupContainer {
             visited: AtomicBool::new(false),
         };
         container.add_members(setup.files, header.chunks.is_some());
+        if container.members.is_empty() {
+            container.damage.push("the installer lists no files".into());
+        }
 
         if let Some(start) = header.chunks {
             container.storage = container.copy_chunks(&data[start..])?;

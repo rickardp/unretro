@@ -6,4 +6,6 @@ Each `*.img.gz` file but `fragmented.img.gz` contains a bare Macintosh volume wi
 
 The UDZO (zlib), UDBZ (bzip2) and ULMO (LZMA) fixtures each contain two compressed runs. To reproduce the source volume, decompress `mfs.img.gz`, set the four-byte big-endian logical length of `Readme` at offset `4 * 512 + 24` to 1024, and zero-pad the image to 2 MiB. Convert the resulting image using `hdiutil convert mfs.img -format FORMAT -o out.dmg` for each format, then compress with `gzip -n`.
 
+`mfs-ulfo.dmg.gz` is the UDZO fixture converted with `hdiutil convert -format ULFO` (LZFSE). It can be read but not edited.
+
 The UDBZ threshold fixture starts with the same 1024-byte logical fork. Fill its data at byte 8192 with the high byte of each successive 32-bit value of `state = 1664525 * state + 1013904223`, starting from 1 and wrapping modulo 2³². Zero-pad the volume to 17 MiB and convert to UDBZ. Append ASCII spaces after the plist until the complete DMG is 17,274 bytes, including the 512-byte trailer. Increase the trailer’s big-endian 64-bit XML length at offset 224 by the number of spaces added. Compress with `gzip -n`.

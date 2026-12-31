@@ -1,5 +1,6 @@
 // The first header, and where the parts of an installer are.
 
+use super::super::exe::pe_overlay_range;
 use super::super::listing::{le32, le32_size, slice};
 use crate::formats::common::crc32::crc32;
 
@@ -88,10 +89,13 @@ impl Front {
         if !file.starts_with(b"MZ") {
             return None;
         }
+        // Any later one belongs to an installer inside another archive.
+        let only = pe_overlay_range(file).map(|overlay| overlay.start.div_ceil(ALIGNMENT));
         file.chunks(ALIGNMENT)
             .take(MAX_BASE / ALIGNMENT + 1)
             .enumerate()
-            .skip(1)
+            .skip(only.unwrap_or(1).max(1))
+            .take(only.map_or(usize::MAX, |_| 1))
             .find_map(|(index, block)| {
                 // `NullSoftInst` or `NullsoftInst` behind one word or two.
                 let named =

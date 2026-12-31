@@ -64,6 +64,7 @@ class ContainerFormat:
     Wad2: ContainerFormat
     Grp: ContainerFormat
     Hog: ContainerFormat
+    SevenZip: ContainerFormat
     Unknown: ContainerFormat
 
     @property
@@ -423,12 +424,12 @@ class EditContainer:
 
     def add_directory(self, path: str) -> None:
         """
-        Stage a new empty folder in a ZIP, TAR, cpio, xar, LHA, ARJ, RAR,
-        StuffIt, CompactPro, FAT or ADF archive.
+        Stage a new empty folder in a ZIP, TAR, cpio, xar, LHA, ARJ, RAR, 7z,
+        StuffIt, CompactPro, FAT, ADF, HFS or HFS Plus archive.
 
         The path has no final slash. Files can be added below the folder in the
         same transaction. Missing parents stay implied, except that
-        StuffIt, CompactPro, xar, FAT and ADF store them.
+        StuffIt, CompactPro, xar, FAT, ADF, HFS and HFS Plus store them.
 
         Raises:
             EditError: Kind 'already_exists' if there is a file or a folder of

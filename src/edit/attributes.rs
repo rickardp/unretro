@@ -244,7 +244,7 @@ pub(crate) mod encode {
             .ok_or_else(range)
     }
 
-    #[cfg(any(feature = "common", feature = "macintosh"))]
+    #[cfg(any(feature = "common", feature = "dos", feature = "macintosh"))]
     pub(crate) fn utc(time: Timestamp) -> Result<i64> {
         zone(time, false)
     }

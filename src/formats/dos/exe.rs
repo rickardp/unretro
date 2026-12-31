@@ -6,6 +6,10 @@ const MAX_SECTIONS: u16 = 96;
 
 // What follows the last section, up to the signature block if there is one.
 pub(crate) fn pe_overlay(data: &[u8]) -> Option<&[u8]> {
+    data.get(pe_overlay_range(data)?)
+}
+
+pub(crate) fn pe_overlay_range(data: &[u8]) -> Option<core::ops::Range<usize>> {
     if !data.starts_with(b"MZ") {
         return None;
     }
@@ -24,7 +28,9 @@ pub(crate) fn pe_overlay(data: &[u8]) -> Option<&[u8]> {
         .take(usize::from(sections))
         .filter_map(|section| {
             let size = le32_size(section, 16).filter(|&size| size > 0)?;
-            le32_size(section, 20)?.checked_add(size)
+            // Without a place in the file it is uninitialised data.
+            let at = le32_size(section, 20).filter(|&at| at > 0)?;
+            at.checked_add(size)
         })
         .filter(|&end| end <= data.len())
         .max()?;
@@ -42,5 +48,5 @@ pub(crate) fn pe_overlay(data: &[u8]) -> Option<&[u8]> {
             le32_size(optional, directories + 32).filter(|_| size > 0)
         })
         .filter(|at| (start..=data.len()).contains(at));
-    data.get(start..signature.unwrap_or(data.len()))
+    Some(start..signature.unwrap_or(data.len()))
 }
