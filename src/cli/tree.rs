@@ -469,6 +469,12 @@ fn format_name(format: &ContainerFormat) -> &'static str {
         ContainerFormat::Wolf3d => "Wolf3D",
         #[cfg(feature = "game")]
         ContainerFormat::ImuseBundle => "iMUSE Bundle",
+        #[cfg(feature = "game")]
+        ContainerFormat::Wad2 => "WAD2/WAD3",
+        #[cfg(feature = "game")]
+        ContainerFormat::Grp => "GRP",
+        #[cfg(feature = "game")]
+        ContainerFormat::Hog => "HOG",
         #[cfg(feature = "dos")]
         ContainerFormat::Fat => "FAT",
         #[cfg(feature = "dos")]

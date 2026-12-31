@@ -59,6 +59,9 @@ class ContainerFormat:
     Cpio: ContainerFormat
     Xar: ContainerFormat
     Pbzx: ContainerFormat
+    Wad2: ContainerFormat
+    Grp: ContainerFormat
+    Hog: ContainerFormat
     Unknown: ContainerFormat
 
     @property

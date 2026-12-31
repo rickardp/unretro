@@ -1362,7 +1362,8 @@ fn print_usage(program: &str) {
     eprintln!("  AppleDouble, Mac resource forks; disk and disc images: HFS/HFS+/MFS,");
     eprintln!("  Apple Partition Map, Toast, DiskCopy, Lisa, Amiga ADF, FAT, MBR, GPT,");
     eprintln!("  ISO 9660, UDF, CUE/BIN, Nero NRG, NeXT/UFS, BeOS BFS; game data: SCUMM,");
-    eprintln!("  DOOM WAD, Quake PAK, Wolf3D.");
+    eprintln!("  DOOM WAD, Quake PAK and WAD2, Half-Life WAD3, Build GRP, Descent HOG, Wolf3D,");
+    eprintln!("  iMUSE bundles.");
     eprintln!("  What is built in depends on the enabled features; see docs/USAGE.md.");
 }
 

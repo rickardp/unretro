@@ -5,7 +5,7 @@ Open, iterate through and edit files in classic archive formats:
 - ZIP, TAR, GZIP, BZIP2, Zstandard, XZ
 - LHA/LZH (Amiga)
 - HFS disk images, StuffIt, BinHex, MacBinary (Classic Mac)
-- SCUMM, WAD, PAK, Wolf3D (Game formats)
+- SCUMM, WAD, WAD2/WAD3, PAK, GRP, HOG, Wolf3D (Game formats)
 
 Example:
     >>> import unretro

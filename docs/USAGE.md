@@ -190,6 +190,7 @@ date and time of day but not as an instant. With `local` false the value is Unix
 | UFS | i-node modification time | no |
 | BFS | i-node modification time | no |
 | Lisa FS | modification date of the file's hint entry; zero is "never" | yes |
+| Descent 3 HOG | time in the directory; zero is "not set" | no |
 
 Not set for: RAR 1.3/1.4 archives, bzip2, Zstandard, XZ/LZMA, Unix and Microsoft compress files, BinHex,
 native resource fork entries, partitions and tracks of
@@ -1489,6 +1490,31 @@ specification in [docs/lisa/](lisa/README.md).
   is still yielded and the traversal reports one recoverable `ContainerEntriesSkipped`
   diagnostic. A DART image with a chunk that does not decode fails to open.
 
+## Game Archives: WAD2/WAD3, GRP and HOG
+
+Require the `game` feature, read natively (also in `no_std` and `wasm32` builds) and
+**read-only**. An archive around one can still be edited, with the inner one kept or replaced
+as a whole.
+
+| Format | Files |
+|:--|:--|
+| `ContainerFormat::Wad2` | `WAD2` of Quake and `WAD3` of Half-Life (textures, pictures, fonts); Doom's `IWAD` and `PWAD` open as `Wad` |
+| `ContainerFormat::Grp` | group files of Build engine games (Duke Nukem 3D, Shadow Warrior, Redneck Rampage) |
+| `ContainerFormat::Hog` | `DHF` of Descent 1 and 2, `HOG2` of Descent 3 (`.hog`, `.mn3`, `.d3m`) |
+
+- Detected by content under any name. `DHF` files, whose signature has only three letters,
+  must also start with sensible records.
+- Members come in stored order, with empty ones and repeated names. Textures, pictures and
+  sounds are given as stored, and names get no extension.
+- WAD2/WAD3 lumps marked as compressed are left out as unsupported; no such file is known.
+- A member that is not complete is left out, the others are listed, and the traversal reports
+  one `ContainerEntriesSkipped` diagnostic. A `GRP` or `HOG2` file cut within its directory
+  fails to open, and so does a WAD2/WAD3 file cut almost anywhere, as its directory is
+  normally at the end.
+- A `DHF` file has no directory, so a cut between two members goes unnoticed.
+- Data after the last member of a `DHF` or `HOG2` file is reported by the same diagnostic.
+  In WAD2/WAD3 and GRP files, data that belongs to no member is ignored.
+
 ## ZIP Archives
 
 `common` feature (`ContainerFormat::Zip`).
@@ -1867,7 +1893,7 @@ tx.commit()?;
 
 `read` returns the current member bytes, including additions, replacements and edits inside a child archive. A deleted member is immediately absent from reads. Each existing member accepts one mutation per transaction. Conflicting edits to a whole member and its descendants are rejected before publication. A staged addition reserves its name until commit.
 
-Regular-file deletion is supported in TAR, cpio, xar, ZIP, LHA, ARJ, RAR, StuffIt, CompactPro, PAK, WAD, iMUSE, FAT and flat Linux directory transactions, subject to each writer’s format restrictions. A Macintosh resource map supports deletion by type and ID. Single-payload wrappers keep their required payload. Fixed-layout images and externally indexed game formats retain their existing slot and extent restrictions. See the [Python transaction example](../crates/unretro-python/README.md#editing-archives).
+Regular-file deletion is supported in TAR, cpio, xar, ZIP, LHA, ARJ, RAR, StuffIt, CompactPro, PAK, WAD, iMUSE, FAT and flat Linux directory transactions, subject to each writer’s format restrictions. A Macintosh resource map supports deletion by type and ID. Single-payload wrappers keep their required payload. Fixed-layout images and externally indexed game formats retain their existing slot and extent restrictions. WAD2/WAD3, GRP and HOG files are read-only. See the [Python transaction example](../crates/unretro-python/README.md#editing-archives).
 
 `add` accepts a path in a folder that does not exist yet. StuffIt, CompactPro, xar and FAT store the new folders. ZIP, TAR, cpio, LHA, ARJ, RAR and PAK keep only the path. WAD, iMUSE and flat Linux directories have no folders. New names are stored as given: composed and decomposed Unicode spellings are different names. `add_directory("logs")` stores an empty folder in ZIP, TAR, cpio, xar, LHA, ARJ, RAR, StuffIt, CompactPro and FAT (with mode 755 in ZIP, TAR, cpio and xar), and `delete("logs")` removes a stored folder once everything in it is deleted, which can be in the same transaction. A folder that still holds something, or (with the `macintosh` feature) that an AppleDouble file (`._logs`) describes, is refused with `Conflict`. A read-only or system folder of a FAT volume, or a folder record with contents of its own, cannot be deleted. A folder without a record of its own cannot be deleted either; it disappears with its last file, unless `add_directory` stores it after the file is deleted. Other formats refuse both calls for folders, and attributes cannot be set on folders.
 

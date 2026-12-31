@@ -242,7 +242,7 @@ UNRETRO_SAMPLES=/path/to/unretro-samples/data cargo test --all-features --lib lz
 ## Compress, CUE/BIN, NRG, NeXT/UFS, BFS and Lisa Readers
 
 These readers are clean-room implementations too, each written only from the prose
-specification in its `docs/` directory or, for cpio and xar, the published one below. Do not consult the source of other
+specification in its `docs/` directory or from the published descriptions named below. Do not consult the source of other
 implementations of these formats when changing them; if a specification is unclear or
 wrong against the test data, fix the specification first.
 
@@ -253,6 +253,9 @@ wrong against the test data, fix the specification first.
 | xar | `src/formats/macintosh/xar.rs`, `xar/` | [xar wiki](https://github.com/mackyle/xar/wiki/xarformat) | `testdata/xar/`, `tests/xar_edit.rs`, unit tests |
 | pbzx | `src/formats/macintosh/pbzx.rs` | none; derived from the output of `pkgbuild` and `aa`, see the comments in the source | `testdata/pbzx/`, `tests/pbzx_fixtures.rs`, unit tests |
 | Installer package layouts, NeXT tar | `src/formats/common/tar.rs`, `compress.rs` | none for NeXT's 225-byte names and split `.tar.Z`; derived from packages, see the comments in the source | `testdata/pkg/`, `tests/pkg_fixtures.rs`, unit tests |
+| WAD2/WAD3 | `src/formats/game/wad2.rs`, `flat.rs` | [Quake Specs 3.4, chapter 7](https://www.gamers.org/dEngine/quake/spec/quake-spec34/qkspec_7.htm), [WAD3 at TWHL](https://twhl.info/wiki/page/Specification:_WAD3), [Unofficial WAD3 specification](https://yuraj.ucoz.com/half-life-formats.pdf) | `tests/game_archive_fixtures.rs`, unit tests, `unretro-samples` `data/game/` |
+| Build GRP | `src/formats/game/grp.rs`, `flat.rs` | [Ken Silverman's Build page](https://advsys.net/ken/build.htm), [ModdingWiki](https://moddingwiki.shikadi.net/wiki/GRP_Format) | as WAD2/WAD3 |
+| Descent HOG | `src/formats/game/hog.rs`, `flat.rs` | Descent Developer Network for [Descent 1 and 2](https://web.archive.org/web/20041205130651/http://www.descent2.com/ddn/specs/hog/) and [Descent 3](https://web.archive.org/web/2005/http://www.descent-3.com/ddn/specs/hog/), [ModdingWiki](https://moddingwiki.shikadi.net/wiki/HOG_Format) | as WAD2/WAD3 |
 | CUE/BIN | `src/formats/dos/cue.rs` (track-file lookup in `src/loader.rs`) | `docs/cue/` | `testdata/cue/`, `tests/cue_fixtures.rs` |
 | Nero NRG | `src/formats/dos/nrg.rs` (probe order in `detect_format`, `src/loader.rs`) | `docs/nrg/` | `testdata/nrg/` (generated from the specification alone, independently of the reader), `tests/nrg_fixtures.rs` (those fixtures, and NRG images built around `testdata/iso/`), unit tests built from the specification's test vectors |
 | Microsoft COMPRESS | `src/formats/dos/mscompress.rs`, `mscompress/` | `docs/mscompress/` | `testdata/mscompress/`, `tests/mscompress_fixtures.rs`, unit tests |

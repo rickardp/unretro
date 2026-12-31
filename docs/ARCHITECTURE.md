@@ -242,7 +242,11 @@ Design intent:
     skipped-entry diagnostics); `lzh/` holds the header parser for levels 0 to 3 and one decoder per
     method family. `lzh/` is written only from the prose specification in `docs/lha/`
     (clean-room; see its README).
-- `game/`: scumm, wad, pak, wolf3d
+- `game/`: scumm, imuse_bundle, wad, wad2, pak, grp, hog, wolf3d
+  - `wad2.rs`, `grp.rs` and `hog.rs` parse a listing and share the container in `flat.rs`,
+    which reads members in place. They have no editor.
+    The loader probes them before the Apple partition map and HFS, whose two-byte
+    signatures their names and data can imitate.
 - `dos/`: fat, mbr, gpt, iso9660, udf, rar, arj, freearc, cab, installshield, mscompress, nsis, inno, wise, msi, cue, nrg
   - `cab.rs` and `installshield/cabinet.rs` decode members during `visit` and again on
     demand for sibling lookups. `installshield/z.rs` and `installshield/exe.rs` decode when

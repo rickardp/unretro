@@ -111,6 +111,15 @@ pub enum ContainerFormat {
     /// `LucasArts` digital iMUSE audio bundle (`*.BUN`).
     #[cfg(feature = "game")]
     ImuseBundle,
+    /// `Quake` `WAD2` or `Half-Life` `WAD3` file (textures, pictures, fonts).
+    #[cfg(feature = "game")]
+    Wad2,
+    /// `Build` engine group file (`*.GRP`, `Duke Nukem 3D` and others).
+    #[cfg(feature = "game")]
+    Grp,
+    /// `Descent` 1 to 3 `HOG` file (also `*.MN3` missions).
+    #[cfg(feature = "game")]
+    Hog,
 
     // DOS/PC formats
     /// `FAT12/FAT16/FAT32` disk image.
@@ -256,6 +265,12 @@ impl ContainerFormat {
             Self::Wolf3d => "Wolf3D Data File",
             #[cfg(feature = "game")]
             Self::ImuseBundle => "iMUSE Bundle",
+            #[cfg(feature = "game")]
+            Self::Wad2 => "Quake WAD2/WAD3 File",
+            #[cfg(feature = "game")]
+            Self::Grp => "Build GRP File",
+            #[cfg(feature = "game")]
+            Self::Hog => "Descent HOG File",
             #[cfg(feature = "dos")]
             Self::Fat => "FAT Disk Image",
             #[cfg(feature = "dos")]
@@ -375,6 +390,10 @@ impl ContainerFormat {
             "sou" => Some(Self::ScummSpeech),
             #[cfg(feature = "game")]
             "bun" => Some(Self::ImuseBundle),
+            #[cfg(feature = "game")]
+            "grp" => Some(Self::Grp),
+            #[cfg(feature = "game")]
+            "hog" => Some(Self::Hog),
             #[cfg(feature = "dos")]
             "ima" | "flp" | "vfd" => Some(Self::Fat),
             #[cfg(feature = "dos")]
@@ -443,7 +462,13 @@ impl ContainerFormat {
             #[cfg(feature = "game")]
             Self::Scumm | Self::ScummSpeech => true,
             #[cfg(feature = "game")]
-            Self::Wad | Self::Pak | Self::Wolf3d | Self::ImuseBundle => true,
+            Self::Wad
+            | Self::Pak
+            | Self::Wolf3d
+            | Self::ImuseBundle
+            | Self::Wad2
+            | Self::Grp
+            | Self::Hog => true,
             #[cfg(feature = "dos")]
             Self::Fat
             | Self::Mbr

@@ -1805,6 +1805,28 @@ def test_empty_folders_in_other_formats(tmp_path, name, source):
     assert "hollow" not in unretro.listdir(str(path))
 
 
+@pytest.mark.parametrize("data, expected, number", [
+    (b"WAD2" + struct.pack("<II", 1, 16) + b"data"
+     + struct.pack("<III4x16s", 12, 4, 4, b"A"), unretro.ContainerFormat.Wad2, 52),
+    (b"KenSilverman" + struct.pack("<I12sI", 1, b"A", 4) + b"data",
+     unretro.ContainerFormat.Grp, 53),
+    (b"DHF" + struct.pack("<13sI", b"A", 4) + b"data", unretro.ContainerFormat.Hog, 54),
+    (b"HOG2" + struct.pack("<II56x36sIII", 1, 116, b"A", 0, 4, 86400) + b"data",
+     unretro.ContainerFormat.Hog, 54),
+], ids=["wad2", "grp", "dhf", "hog2"])
+def test_game_archives_are_read_only(tmp_path, data, expected, number):
+    path = tmp_path / "game"
+    path.write_bytes(data)
+    assert unretro.detect_format(str(path)) == expected == number
+    assert expected.is_multi_file
+    time = 86400 if data.startswith(b"HOG2") else None
+    files = [(entry.name, entry.read(), entry.metadata and entry.metadata.modified)
+             for entry in unretro.Loader(path=str(path))]
+    assert files == [("A", b"data", time)]
+    with pytest.raises(Exception, match="cannot edit archive"):
+        unretro.Loader(path=str(path)).edit()
+
+
 @pytest.mark.parametrize("fixture, expected", [
     ("mscompress", unretro.ContainerFormat.MsCompress),
     ("nsis", unretro.ContainerFormat.Nsis),

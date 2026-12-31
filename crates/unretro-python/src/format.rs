@@ -113,6 +113,12 @@ pub enum PyContainerFormat {
     Xar = 50,
     /// pbzx payload of a macOS installer package.
     Pbzx = 51,
+    /// Quake WAD2 or Half-Life WAD3 file.
+    Wad2 = 52,
+    /// Build engine group file (*.GRP).
+    Grp = 53,
+    /// Descent 1 to 3 HOG file.
+    Hog = 54,
     /// Zstandard-compressed single file.
     Zstd = 55,
     /// Unknown format.
@@ -178,6 +184,9 @@ impl PyContainerFormat {
             Self::Cpio => "cpio Archive",
             Self::Xar => "xar Archive",
             Self::Pbzx => "pbzx Compressed",
+            Self::Wad2 => "Quake WAD2/WAD3 File",
+            Self::Grp => "Build GRP File",
+            Self::Hog => "Descent HOG File",
             Self::Unknown => "Unknown",
         }
     }
@@ -227,7 +236,10 @@ impl PyContainerFormat {
             | Self::InstallerVise
             | Self::AppleTome
             | Self::Cpio
-            | Self::Xar => true,
+            | Self::Xar
+            | Self::Wad2
+            | Self::Grp
+            | Self::Hog => true,
             Self::Gzip
             | Self::MsCompress
             | Self::Compress
@@ -304,6 +316,9 @@ impl From<ContainerFormat> for PyContainerFormat {
             ContainerFormat::Cpio => Self::Cpio,
             ContainerFormat::Xar => Self::Xar,
             ContainerFormat::Pbzx => Self::Pbzx,
+            ContainerFormat::Wad2 => Self::Wad2,
+            ContainerFormat::Grp => Self::Grp,
+            ContainerFormat::Hog => Self::Hog,
             ContainerFormat::Unknown => Self::Unknown,
             // `ContainerFormat` is `#[non_exhaustive]`; future variants
             // surface as `Unknown` until the Python bindings are extended.

@@ -82,6 +82,12 @@ use crate::formats::game::wad::{WadContainer, is_wad_file};
 
 #[cfg(feature = "game")]
 use crate::formats::game::pak::{PakContainer, is_pak_file};
+#[cfg(feature = "game")]
+use crate::formats::game::{
+    grp::{self, is_grp_file},
+    hog::{self, is_hog_file},
+    wad2::{self, is_wad2_file},
+};
 
 #[cfg(feature = "game")]
 use crate::formats::game::wolf3d::{Wolf3dContainer, is_wolf3d_file};
@@ -2055,6 +2061,8 @@ const fn reads_in_place(format: Option<ContainerFormat>) -> bool {
         Some(ContainerFormat::Xz) => true,
         #[cfg(feature = "macintosh")]
         Some(ContainerFormat::Pbzx | ContainerFormat::Xar) => true,
+        #[cfg(feature = "game")]
+        Some(ContainerFormat::Wad2 | ContainerFormat::Grp | ContainerFormat::Hog) => true,
         _ => false,
     }
 }
@@ -2138,6 +2146,12 @@ fn open_in_place<'a, D: AsRef<[u8]> + Send + Sync + 'a>(
             prefix.to_string(),
             depth,
         )?)),
+        #[cfg(feature = "game")]
+        Some(ContainerFormat::Wad2) => Ok(Box::new(wad2::open(data, prefix.to_string(), depth)?)),
+        #[cfg(feature = "game")]
+        Some(ContainerFormat::Grp) => Ok(Box::new(grp::open(data, prefix.to_string(), depth)?)),
+        #[cfg(feature = "game")]
+        Some(ContainerFormat::Hog) => Ok(Box::new(hog::open(data, prefix.to_string(), depth)?)),
         _ => Err(Error::unsupported("this format is not read in place")),
     }
 }
@@ -3157,6 +3171,16 @@ pub fn detect_format(path: &str, data: Option<&[u8]>) -> Option<ContainerFormat>
             ContainerFormat::ImuseBundle => {
                 try_format!(is_imuse_bundle, ContainerFormat::ImuseBundle);
             }
+            // Quake took the extension over from Doom.
+            #[cfg(feature = "game")]
+            ContainerFormat::Wad => {
+                try_format!(is_wad_file, ContainerFormat::Wad);
+                try_format!(is_wad2_file, ContainerFormat::Wad2);
+            }
+            #[cfg(feature = "game")]
+            ContainerFormat::Grp => try_format!(is_grp_file, ContainerFormat::Grp),
+            #[cfg(feature = "game")]
+            ContainerFormat::Hog => try_format!(is_hog_file, ContainerFormat::Hog),
             #[cfg(feature = "dos")]
             ContainerFormat::Fat => try_format!(is_fat_image, ContainerFormat::Fat),
             #[cfg(feature = "dos")]
@@ -3277,6 +3301,21 @@ pub fn detect_format(path: &str, data: Option<&[u8]>) -> Option<ContainerFormat>
     #[cfg(feature = "lisa")]
     if is_lisa_image(data) {
         return Some(ContainerFormat::LisaFs);
+    }
+
+    // Before the partition map and HFS, whose two-byte signatures at 512 and
+    // 1024 can occur in the names and data of these.
+    #[cfg(feature = "game")]
+    {
+        if is_wad2_file(data) {
+            return Some(ContainerFormat::Wad2);
+        }
+        if is_grp_file(data) {
+            return Some(ContainerFormat::Grp);
+        }
+        if is_hog_file(data) {
+            return Some(ContainerFormat::Hog);
+        }
     }
 
     #[cfg(feature = "macintosh")]

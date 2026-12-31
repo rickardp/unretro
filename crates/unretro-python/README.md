@@ -261,6 +261,9 @@ Invalid combinations raise `ValueError`:
   header). Images without tag data are not Lisa volumes; a Macintosh disk in a `.dc42`
   file opens as `Hfs`. Entries carry the modification date only (no file labels); see
   the Apple Lisa section of the usage guide.
+- `ContainerFormat.Wad2` covers Quake `WAD2` and Half-Life `WAD3` files, `Grp` the group
+  files of Build engine games and `Hog` those of Descent 1 to 3 (also `.mn3`). They are
+  read-only; see the Game Archives section of the usage guide.
 - `Entry.metadata` exposes optional structured metadata when available.
 - `Metadata.modified` is the modification time in seconds since 1970-01-01 00:00:00, or
   `None`. `Metadata.modified_is_local` is `True` when the container stores zone-less
