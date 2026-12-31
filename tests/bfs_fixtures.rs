@@ -39,6 +39,9 @@ struct Content {
     mode: u32,
 }
 
+// Type code, size and hash of the value by name.
+type Attributes = BTreeMap<String, (u32, usize, u64)>;
+
 #[derive(Default)]
 struct Expected {
     files: BTreeMap<String, Content>,
@@ -46,6 +49,8 @@ struct Expected {
     empty: BTreeSet<String>,
     // Folders, symbolic links and deleted paths: never entries.
     unlisted: Vec<String>,
+    // By owner, file or folder, and name.
+    attributes: BTreeMap<String, Attributes>,
 }
 
 // The crate sanitises every path component it yields.
@@ -81,7 +86,7 @@ fn expected(manifest: &str, image: &str, escapes: bool) -> Expected {
     let mut out = Expected::default();
     for line in manifest.lines().skip(1).filter(|line| !line.is_empty()) {
         let cells: Vec<&str> = line.split('\t').collect();
-        let [row_image, path, kind, size, hash, mode, _detail] = cells[..] else {
+        let [row_image, path, kind, size, hash, mode, detail] = cells[..] else {
             panic!("manifest row: {line}");
         };
         if row_image != image {
@@ -110,8 +115,17 @@ fn expected(manifest: &str, image: &str, escapes: bool) -> Expected {
                 }
             }
             "dir" | "symlink" | "deleted" => out.unlisted.push(path),
-            // Attributes cannot be surfaced through the public metadata yet.
-            "attr" => {}
+            "attr" => {
+                let (code, name) = detail.split_at(4);
+                let value = (
+                    u32::from_be_bytes(code.as_bytes().try_into().unwrap()),
+                    size.parse().unwrap(),
+                    u64::from_str_radix(hash, 16).unwrap(),
+                );
+                let list = out.attributes.entry(path).or_default();
+                let previous = list.insert(name[1..].to_string(), value);
+                assert!(previous.is_none(), "duplicate manifest row: {line}");
+            }
             other => panic!("manifest kind {other}"),
         }
     }
@@ -154,6 +168,8 @@ struct Listing {
     // Formats of the containers above and including the volume.
     formats: Vec<ContainerFormat>,
     files: BTreeMap<String, Content>,
+    // Of the files that have any.
+    attributes: BTreeMap<String, Attributes>,
     report: VisitReport,
 }
 
@@ -164,6 +180,7 @@ fn list(loader: Loader, bare: bool, what: &str) -> Listing {
     let mut roots: Vec<String> = Vec::new();
     let mut formats = Vec::new();
     let mut files = BTreeMap::new();
+    let mut attributes = BTreeMap::new();
     let report = loader
         .visit_with_report(EntryType::All, |entry| {
             if bare && roots.is_empty() {
@@ -197,6 +214,18 @@ fn list(loader: Loader, bare: bool, what: &str) -> Listing {
                 },
             );
             assert!(previous.is_none(), "{path} was yielded twice");
+            let list = entry.metadata.and_then(|m| m.extended_attributes.as_ref());
+            if let Some(list) = list {
+                assert!(list.is_sorted_by(|a, b| a.name < b.name), "{path}");
+                let list: Attributes = list
+                    .iter()
+                    .map(|a| {
+                        let value = (a.type_code.unwrap(), a.value.len(), fnv1a(&a.value));
+                        (a.name.clone(), value)
+                    })
+                    .collect();
+                attributes.insert(path.to_string(), list);
+            }
             Ok(VisitAction::Handled)
         })
         .unwrap_or_else(|e| panic!("{what}: {e}"));
@@ -216,6 +245,7 @@ fn list(loader: Loader, bare: bool, what: &str) -> Listing {
         root: roots.pop().unwrap(),
         formats,
         files,
+        attributes,
         report,
     }
 }
@@ -236,6 +266,10 @@ fn assert_listing(listing: &Listing, want: &Expected, what: &str) {
     for (path, content) in &want.files {
         assert_eq!(listing.files[path], *content, "{path} in {what}");
     }
+    // Folders are not entries, so theirs are not reported.
+    let mut attributes = want.attributes.clone();
+    attributes.retain(|path, _| want.files.contains_key(path));
+    assert_eq!(listing.attributes, attributes, "attributes in {what}");
     for path in &want.unlisted {
         assert!(!listing.files.contains_key(path), "{path} listed in {what}");
     }
@@ -379,8 +413,12 @@ fn names_modes_links_and_deleted_entries() {
         .collect();
     assert_eq!(links, ["Links/target.txt"]);
     // Attributes are neither entries nor part of the data.
-    assert!(files.contains_key("Attrs/typed.txt"));
-    assert!(files.contains_key("Attrs/many.txt"));
+    assert_eq!(listing.attributes["Attrs/typed.txt"].len(), 6);
+    assert_eq!(listing.attributes["Attrs/many.txt"].len(), 80);
+    assert_eq!(
+        listing.attributes["Attrs/large.bin"]["demo:blob"].1,
+        3 * 4096 + 517
+    );
     assert_eq!(files["Attrs/empty-with-attr"].size, 0);
 
     let deleted: Vec<&String> = files

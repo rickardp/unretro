@@ -432,9 +432,8 @@ mod tests {
     }
 
     #[test]
-    fn reports_bcj_filters_as_unsupported() {
-        let message = error(XZ_TEXT_X86);
-        assert!(message.contains("BCJ filter is not supported"), "{message}");
+    fn decodes_branch_filters() {
+        assert_eq!(decode(XZ_TEXT_X86), TEXT);
     }
 
     // TEXT from `xz --format=lzma`.

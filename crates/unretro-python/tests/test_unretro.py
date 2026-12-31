@@ -1139,6 +1139,22 @@ class TestAppleDoubleAndResourceForks:
 # =============================================================================
 
 @pytest.mark.skipif(not has_testdata(), reason="Test data not available")
+def test_beos_attributes():
+    image = UNRETRO_TESTDATA / "bfs" / "tiny.img.gz"
+    metadata = {
+        entry.path.rsplit("/", 1)[-1]: entry.metadata
+        for entry in unretro.Loader(path=str(image))
+    }
+    [attribute] = metadata["typed.txt"].extended_attributes
+    assert isinstance(attribute, unretro.ExtendedAttribute)
+    assert attribute.name == "BEOS:TYPE"
+    assert attribute.type_code == int.from_bytes(b"MIMS", "big")
+    assert attribute.value == b"text/plain\0"
+    assert repr(attribute) == 'ExtendedAttribute("BEOS:TYPE", MIMS, 11 bytes)'
+    assert metadata["data.bin"].extended_attributes == []
+
+
+@pytest.mark.skipif(not has_testdata(), reason="Test data not available")
 class TestRealFiles:
     """Tests using real test files from testdata directory."""
 

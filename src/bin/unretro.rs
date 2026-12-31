@@ -627,6 +627,28 @@ fn extract_files(
                 }
             }
 
+            if options.preserve_attributes {
+                let list = entry
+                    .metadata
+                    .and_then(|m| m.extended_attributes.as_deref())
+                    .unwrap_or_default();
+                let failures: Vec<String> = list
+                    .iter()
+                    .filter_map(|a| {
+                        attributes::set_extended_attribute_file(&output_file, &a.name, &a.value)
+                            .err()
+                            .map(|e| format!("'{}': {e}", a.name.escape_debug()))
+                    })
+                    .collect();
+                if let Some(first) = failures.first() {
+                    nonfatal_warnings.push(format!(
+                        "{}: {} extended attribute(s) not stored, first: {first}",
+                        out_path.display(),
+                        failures.len()
+                    ));
+                }
+            }
+
             // Preserve Unix permissions
             if options.preserve_permissions {
                 if let Some(mode) = entry.metadata.as_ref().and_then(|m| m.mode.as_deref()) {
@@ -1107,6 +1129,7 @@ fn print_list_json(path: &str, numeric: bool) -> Result<VisitReport, Box<dyn std
         size: u64,
         format: Option<ContainerFormat>,
         metadata: Option<String>,
+        attributes: Vec<String>,
         is_folder: bool,
         children: Vec<JsonNode>,
     }
@@ -1125,6 +1148,14 @@ fn print_list_json(path: &str, numeric: bool) -> Result<VisitReport, Box<dyn std
 
             if let Some(ref meta) = self.metadata {
                 parts.push(format!("{}\"metadata\": {}", pad1, json_string(meta)));
+            }
+
+            if !self.attributes.is_empty() {
+                let pad2 = "  ".repeat(indent + 2);
+                parts.push(format!(
+                    "{pad1}\"extended_attributes\": [\n{pad2}{}\n{pad1}]",
+                    self.attributes.join(&format!(",\n{pad2}"))
+                ));
             }
 
             if self.is_folder && self.children.is_empty() {
@@ -1218,6 +1249,22 @@ fn print_list_json(path: &str, numeric: bool) -> Result<VisitReport, Box<dyn std
                     .as_ref()
                     .map(|m| m.to_string())
                     .filter(|text| !text.is_empty()),
+                attributes: entry
+                    .metadata
+                    .and_then(|m| m.extended_attributes.as_deref())
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|a| {
+                        let code = a
+                            .type_code_text()
+                            .map_or_else(|| "null".into(), |text| json_string(&text));
+                        format!(
+                            "{{\"name\": {}, \"type_code\": {code}, \"size\": {}}}",
+                            json_string(&a.name),
+                            a.value.len()
+                        )
+                    })
+                    .collect(),
                 ..Default::default()
             };
 
@@ -1340,7 +1387,10 @@ fn print_usage(program: &str) {
     eprintln!("      --preserve-resource-fork   write HFS resource forks (macOS only)");
     eprintln!("                                 fails if filesystem doesn't support them");
     eprintln!("      --preserve-attributes      preserve Finder metadata (type/creator codes,");
-    eprintln!("                                 file flags). Warns if attribute not supported");
+    eprintln!(
+        "                                 file flags) and BeOS attributes as user.unretro.NAME."
+    );
+    eprintln!("                                 Warns if attribute not supported");
     eprintln!("      --preserve-all             enable all preservation options");
     eprintln!();
     eprintln!(" Execution:");

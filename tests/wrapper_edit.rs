@@ -191,6 +191,105 @@ fn mixed_wrappers_support_nested_batch_edits() {
     );
 }
 
+// Bytes that are mostly parts of branch instructions.
+fn code(len: usize) -> Vec<u8> {
+    const OPCODES: &[u8; 16] = b"\xE8\xE9\x00\xFF\xEB\x94\x90\x17\xEF\x48\x01\x40\x7F\xF0\xF8\x97";
+    let mut state = 1u32;
+    (0..len)
+        .map(|_| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            match state >> 24 {
+                byte @ 0..=31 => byte as u8,
+                byte => OPCODES[byte as usize % 16],
+            }
+        })
+        .collect()
+}
+
+#[test]
+#[ignore = "independent XZ branch filter audit requires xz"]
+fn audit_xz_branch_filters() {
+    use std::fs;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("payload.xz");
+    let plain = dir.path().join("payload");
+    let run = |cmd: &mut Command| {
+        let result = cmd.output().unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        result.stdout
+    };
+    let chains = || {
+        let listing = run(Command::new("xz").args(["--robot", "-lvv"]).arg(&path));
+        String::from_utf8(listing)
+            .unwrap()
+            .lines()
+            .filter(|line| line.starts_with("block\t"))
+            .map(|line| line.rsplit('\t').next().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let source = code(300_001);
+    let replacement = code(400_000)[99_990..].to_vec();
+    for filters in [
+        &["--x86"][..],
+        &["--x86=start=4294950913"],
+        &["--powerpc"],
+        &["--powerpc=start=4294950912"],
+        &["--ia64"],
+        &["--ia64=start=4294950912"],
+        &["--arm"],
+        &["--arm=start=4294950912"],
+        &["--armthumb"],
+        &["--armthumb=start=4294950914"],
+        &["--sparc"],
+        &["--sparc=start=4294950912"],
+        &["--arm64"],
+        &["--arm64=start=4294950912"],
+        &["--riscv"],
+        &["--riscv=start=4294950914"],
+        &["--delta=dist=4", "--x86=start=7"],
+        &["--riscv=start=2", "--delta=dist=3"],
+        &["--x86", "--arm=start=4096", "--x86=start=16"],
+        &["--ia64=start=16", "--delta=dist=256", "--armthumb"],
+    ] {
+        fs::write(&plain, &source).unwrap();
+        // Several blocks: the position starts again in each.
+        let packed = run(Command::new("xz")
+            .args(["-c", "-T1", "--block-size=100001"])
+            .args(filters)
+            .arg("--lzma2=preset=0")
+            .arg(&plain));
+        fs::write(&path, &packed).unwrap();
+        let expected = chains();
+        assert_eq!(expected.len(), 3);
+        for chain in &expected {
+            // Some start offsets are listed in KiB, so only the names count.
+            let names = |chain: &str| {
+                chain
+                    .split(' ')
+                    .map(|filter| filter.split('=').next().unwrap().to_owned())
+                    .collect::<Vec<_>>()
+            };
+            let given = [&filters.join(" "), "--lzma2"].join(" ");
+            assert_eq!(names(chain), names(&given));
+        }
+        for contents in [&replacement[..], &replacement[..100_013], b"\xE8", b""] {
+            let mut tx = Loader::from_bytes(packed.clone(), "payload.xz")
+                .edit()
+                .unwrap();
+            assert!(tx.read("payload").unwrap() == source, "{filters:?}");
+            tx.replace("payload", contents).unwrap();
+            fs::write(&path, tx.commit_bytes().unwrap()).unwrap();
+            let unpacked = run(Command::new("xz").arg("-dc").arg(&path));
+            assert!(unpacked == contents, "{filters:?}, {}", contents.len());
+            assert_eq!(chains(), expected);
+        }
+    }
+}
+
 #[test]
 #[ignore = "independent XZ filter audit requires xz"]
 fn audit_xz_filters() {

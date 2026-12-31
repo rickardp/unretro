@@ -337,8 +337,28 @@ pub(crate) mod encode {
         }
     }
 
+    /// Days since 1978, minutes and ticks of 1/50 second.
+    #[cfg(feature = "amiga")]
+    pub(crate) fn amiga(time: Timestamp, max_day: u32) -> Result<[u32; 3]> {
+        let seconds = zone(time, true)?
+            .checked_sub(crate::formats::amiga::adf::AMIGA_EPOCH_OFFSET)
+            .and_then(|seconds| u64::try_from(seconds).ok())
+            .ok_or_else(range)?;
+        let day = u32::try_from(seconds / 86_400).map_err(|_| range())?;
+        if day > max_day {
+            return Err(range());
+        }
+        let (minutes, seconds) = (seconds % 86_400 / 60, seconds % 60);
+        Ok([day, minutes as u32, seconds as u32 * 50])
+    }
+
     /// Validate a format that only stores a modification time.
-    #[cfg(any(feature = "common", feature = "dos", feature = "macintosh"))]
+    #[cfg(any(
+        feature = "common",
+        feature = "amiga",
+        feature = "dos",
+        feature = "macintosh"
+    ))]
     pub(crate) fn check_modified<T>(
         attributes: &FileAttributes,
         encode: impl FnOnce(Timestamp) -> Result<T>,

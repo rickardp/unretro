@@ -29,6 +29,61 @@ fn mbr(kind: u8, start: u32, size: u32) -> Vec<u8> {
 fn primary_mbr() {
     verify(mbr(0x83, 2, 3), "p0.img", 1024, 2560);
 }
+// A primary partition at sector 2 and an extended one at 10 with three logical
+// drives, the last two of 3 sectors at 21 and 41.
+fn extended() -> Vec<u8> {
+    let mut disk = mbr(0x83, 2, 3);
+    for (lba, entries) in [
+        (0usize, &[(1usize, 0x05u8, 10u32, 90u32)][..]),
+        (10, &[(0, 0x83, 1, 2), (1, 0x05, 10, 10)]),
+        (20, &[(0, 0x83, 1, 3), (1, 0x05, 30, 10)]),
+        (40, &[(0, 0x83, 1, 3)]),
+    ] {
+        let sector = &mut disk[lba * 512..][..512];
+        sector[510..].copy_from_slice(&[0x55, 0xaa]);
+        for &(slot, kind, start, size) in entries {
+            let entry = &mut sector[446 + slot * 16..][..16];
+            entry[4] = kind;
+            entry[8..12].copy_from_slice(&start.to_le_bytes());
+            entry[12..].copy_from_slice(&size.to_le_bytes());
+        }
+    }
+    disk
+}
+#[test]
+fn logical_drives() {
+    verify(extended(), "p0.img", 2 * 512, 5 * 512);
+    verify(extended(), "p5.img", 21 * 512, 24 * 512);
+    verify(extended(), "p6.img", 41 * 512, 44 * 512);
+
+    // The reader has the same names, and none for the extended partition.
+    let image = extended();
+    let mut tx = Loader::from_bytes(image.clone(), "disk.img")
+        .edit()
+        .unwrap();
+    assert!(tx.replace("p1.img", vec![0; 90 * 512]).is_err());
+    let mut names = Vec::new();
+    Loader::from_bytes(image, "disk.img")
+        .visit(unretro::EntryType::All, |entry| {
+            names.push(format!("{} {}", entry.path, entry.data.len() / 512));
+            Ok(unretro::VisitAction::Continue)
+        })
+        .unwrap();
+    assert_eq!(
+        names,
+        [
+            "disk.img/p0.img 3",
+            "disk.img/p4.img 2",
+            "disk.img/p5.img 3",
+            "disk.img/p6.img 3"
+        ]
+    );
+
+    // A damaged chain cannot be edited.
+    let mut disk = extended();
+    disk[40 * 512 + 510] = 0;
+    assert!(Loader::from_bytes(disk, "disk.img").edit().is_err());
+}
 #[test]
 fn primary_and_backup_gpt() {
     let mut disk = mbr(0xee, 1, 127);

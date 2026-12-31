@@ -499,8 +499,9 @@ An i-node read from block *n* is accepted when all of these hold:
   the two BeOS volumes and for every i-node of the crafted volumes, and
   it means a directory value that points into the middle of file data
   is rejected even when the data happens to contain the magic number.
-- PARENT and ATTRIBUTES are not checked: the reader never follows them
-  (sections 7.5 and 9.4).
+- PARENT is not checked: the reader never follows it (section 9.4).
+  ATTRIBUTES is checked when it is followed (section 7.6); a bad value
+  does not make the i-node invalid.
 - An i-node that fails is not listed, and what refers to it is treated
   as section 9.4 says.
 
@@ -722,8 +723,8 @@ not the file).
   volumes, the name item equals the key under which the i-node is
   entered in its directory.
 - DECISION D10: the reader takes names from directory keys (section 9)
-  and does not need the name item. It may ignore the small-data area
-  completely.
+  and does not need the name item. The item is not an attribute and is
+  not reported.
 
 ### 7.4 Attributes in the small-data area
 
@@ -751,8 +752,8 @@ were seen). The type code does not affect parsing.
 Attribute values are application data in the byte order of the machine
 that wrote them.
 
-This repository's entry metadata cannot carry attributes; a reader does
-not surface them (section 18 lists this as a follow-up).
+The reader reports them unchanged, with the type code as a number, in the
+entry's metadata (section 7.6).
 
 ### 7.5 The attribute directory
 
@@ -775,7 +776,33 @@ not surface them (section 18 lists this as a follow-up).
   keys `BEOS:L:STD_ICON` → 2614 and
   `BEOS:L:application/x-vnd.be.3dsoundmixer_master` → 2615; i-node 2614
   has MODE 0o2000100666, TYPE 0x49434F4E (`ICON`), SIZE 1024.
-- A reader that does not surface attributes never follows ATTRIBUTES.
+
+### 7.6 Reading the attributes of a file
+
+- The attributes of a regular file are the items of its small-data area
+  without the name item, then the entries of its attribute directory, if
+  it has one. The attributes of directories are not reported, because
+  directories are not listed (section 9.3).
+- An attribute name may contain `/`. A name that is empty, longer than
+  255 bytes or contains a zero byte is damaged.
+- ATTRIBUTES must be a valid run of one block (section 4.2) that names a
+  valid i-node (section 5.5) with S_ATTR_DIR set. Each value in its tree
+  must name a valid i-node with S_ATTR set. The value of the attribute is
+  the whole stream, read like a file's.
+- DECISION D25: a damaged attribute is left out and reported; the other
+  attributes and the file are kept. The same holds for a damaged
+  attribute directory or tree node and the attributes below it, and for
+  D9.
+- DECISION D26: when a name occurs twice, the first attribute in the
+  order above is kept and the other is reported as damaged. Names are
+  compared as they are reported, so a name with a byte that is not UTF-8
+  can meet one that spells out its `%XX` form.
+- CONFIRMED (BeOS): in R5-x86, the 2,149 files with attributes have 5,098
+  of them, without damage. In AA-PPC, 3,452 files have 4,134, 21 of
+  them with an attribute directory. (Read by this repository's reader
+  from the cut-down images in `unretro-samples`; for AA-PPC with blocks
+  5200 to 5699 and 133,200 to 133,799 taken from the original disc, as
+  the attribute directories are zeroed in the cut-down one.)
 
 ## 8. The B+tree file
 
@@ -1101,7 +1128,7 @@ file systems:
 | Directory | Traversed; its files are listed under its path. |
 | Symbolic link | No (section 10.1). |
 | Special node | No (section 10.3). |
-| Attribute directory, attribute, index directory, index | No. They are not reachable from the root directory; if a directory entry names one, the entry is skipped as corrupt. |
+| Attribute directory, attribute, index directory, index | No. They are not reachable from the root directory; if a directory entry names one, the entry is skipped as corrupt. Attributes of a listed file are reported with it (section 7.6). |
 
 Entries are delivered in tree order within a directory. Paths use `/`
 between components and do not include the volume name.
@@ -1630,12 +1657,14 @@ Nothing in this section is to be imitated.
 | D16 | Tree depth is limited to 16. | 8.8 |
 | D17 | A corrupt node loses its subtree only. | 8.8 |
 | D18 | `.` and `..` are skipped; empty names and names with a zero byte or `/` are corrupt entries. | 9.2 |
-| D19 | Only regular files are listed; directories are traversed; symbolic links, special nodes, attributes and indices are not listed. | 9.3 |
+| D19 | Only regular files are listed; directories are traversed; symbolic links, special nodes and indices are not listed; attributes are metadata of their file, not entries. | 9.3 |
 | D20 | An invalid entry is skipped and the walk continues. | 9.4 |
 | D21 | Each directory i-node is traversed at most once per volume. | 9.4 |
 | D22 | Directory nesting is limited to 128 levels. | 9.4 |
 | D23 | A short symbolic link without a zero byte in its 144 bytes is corrupt. | 10.1 |
 | D24 | The Trash directory is listed like any other. | 10.5 |
+| D25 | A damaged attribute or attribute directory is left out and reported; the file is kept. | 7.6 |
+| D26 | Of two attributes of a file with one name, the first is kept, small data before the attribute directory. | 7.6 |
 
 ## 17. Safety requirements
 
@@ -1675,7 +1704,9 @@ controlled, including the ones that passed detection.
    stream is rejected outright when SIZE exceeds NUM_BLOCKS · B or
    exceeds L (a file cannot be larger than its volume). Buffers are
    sized with the repository's checked helpers, never directly from
-   SIZE.
+   SIZE. Attribute names and values are charged to the same budget, after
+   all files, so that they cannot cost a file; attributes beyond the
+   budget are left out and reported.
 7. **Container streams.** A container's stream is bounded the same way
    before its tree is read: SIZE at most L and at most NUM_BLOCKS · B.
    Tree nodes are read one at a time; the whole stream is not copied
@@ -1702,12 +1733,12 @@ controlled, including the ones that passed detection.
     255 bytes.
 13. **Kinds.** The kind of an i-node is decided from MODE before any
     other field is interpreted (section 5.3). In particular the 144
-    bytes at offset 72 of a short symbolic link are text, and the
-    stream of an attribute, attribute directory or index is never read
-    by a reader that does not surface them.
-14. **Small data.** If the small-data area is parsed at all, each item
-    is bounds-checked against INODE_SIZE before use (section 7.2), and
-    the walk ends at the first violation.
+    bytes at offset 72 of a short symbolic link are text, the stream of
+    an attribute or attribute directory is read only through the
+    ATTRIBUTES field of a file, and that of an index never.
+14. **Small data.** Each item of the small-data area is bounds-checked
+    against INODE_SIZE before use (section 7.2), and the walk ends at the
+    first violation.
 15. **Failure is local.** A corrupt file fails alone; a corrupt node
     loses its subtree; a corrupt directory loses its entries. Only a
     failed superblock check or a failed root i-node makes the volume
@@ -1725,5 +1756,5 @@ controlled, including the ones that passed detection.
 | 4 | No volume written by BeOS R4/R4.5, Dano or Zeta was examined in full, and none written by BeOS with B = 1024, 4096 or 8192 (all three BeOS volumes walked have B = 2048). | Believed none. Worth one specimen each. |
 | 5 | No big-endian volume written by Haiku was examined; whether such a volume has its superblock at 512 or 0 is unknown. | None: D1 probes both. |
 | 6 | Whether a "cooked" single-file image of a whole BeOS CD (all tracks concatenated at 2048 bytes per sector, no cue sheet) exists in the wild, and how its BFS track would be located. | Such a file is detected as ISO 9660 only; the BFS volume inside is not found, because the reader does not search. |
-| 7 | Attributes (including `BEOS:TYPE`, and `MACOS:CREATOR` and its companions on PowerPC volumes, which could feed the existing Macintosh type and creator fields) are not surfaced, because the entry metadata has no place for them. | Follow-up for the metadata design, not for this reader. |
+| 7 | `MACOS:CREATOR` and its companions on PowerPC volumes could feed the Macintosh type and creator fields of the metadata. | They are reported as attributes only. |
 | 8 | Log replay is specified only in outline (section 3.6). | A volume that was not cleanly unmounted may list stale directory contents. No specimen of an unclean volume was examined. |

@@ -74,6 +74,24 @@ class ContainerFormat:
         """Whether the format can hold multiple files."""
         ...
 
+class ExtendedAttribute:
+    """A named value stored beside a file's content, such as a BeOS attribute."""
+
+    @property
+    def name(self) -> str:
+        """Name of the attribute."""
+        ...
+
+    @property
+    def type_code(self) -> Optional[int]:
+        """32-bit type code (0x4D494D53 is 'MIMS'), or None when the container has none."""
+        ...
+
+    @property
+    def value(self) -> bytes:
+        """The value as stored, in the byte order of the volume."""
+        ...
+
 class Metadata:
     """Metadata about a container entry."""
 
@@ -138,6 +156,11 @@ class Metadata:
 
         Edits take None as "keep", so pass 0 to clear them.
         """
+        ...
+
+    @property
+    def extended_attributes(self) -> List[ExtendedAttribute]:
+        """Extended attributes (BFS), sorted by name; empty when there are none."""
         ...
 
     def is_empty(self) -> bool:
@@ -325,11 +348,11 @@ class EditContainer:
     def add_directory(self, path: str) -> None:
         """
         Stage a new empty folder in a ZIP, TAR, cpio, xar, LHA, ARJ, RAR,
-        StuffIt, CompactPro or FAT archive.
+        StuffIt, CompactPro, FAT or ADF archive.
 
         The path has no final slash. Files can be added below the folder in the
         same transaction. Missing parents stay implied, except that
-        StuffIt, CompactPro, xar and FAT store them.
+        StuffIt, CompactPro, xar, FAT and ADF store them.
 
         Raises:
             EditError: Kind 'already_exists' if there is a file or a folder of

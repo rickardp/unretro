@@ -285,7 +285,7 @@ impl PyEditContainer {
     }
 
     /// Stage a new empty folder in a ZIP, TAR, cpio, xar, LHA, ARJ, RAR, StuffIt,
-    /// CompactPro or FAT archive. Files can be added below it in the same transaction.
+    /// CompactPro, FAT or ADF archive. Files can be added below it in the same transaction.
     ///
     /// Raises `EditError` with kind `already_exists` if there is a file or a folder
     /// of this name, also one that only its remaining members imply, and `unsupported_member`

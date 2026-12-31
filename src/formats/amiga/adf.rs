@@ -41,6 +41,16 @@ const OFF_SEC_TYPE: usize = 508;
 
 const MAX_NAME_LEN: usize = 30;
 
+// Long name volumes (DOS\6, DOS\7) keep an entry's name and comment as two
+// counted strings back to back in one 112-byte field.
+const T_COMMENT: u32 = 64;
+const OFF_LONG_NAME_LEN: usize = 328;
+const LONG_NAME_FIELD: usize = 112;
+const MAX_LONG_NAME_LEN: usize = LONG_NAME_FIELD - 2;
+const MAX_COMMENT_LEN: usize = 79;
+const OFF_COMMENT_BLOCK: usize = 440;
+const OFF_LONG_DAYS: usize = 452;
+
 /// OFS data blocks carry a 24-byte header before the payload.
 const OFS_DATA_HEADER: usize = 24;
 
@@ -48,6 +58,10 @@ const DD_ROOT_BLOCK: u32 = 880;
 const HD_ROOT_BLOCK: u32 = 1760;
 
 const MAX_DIR_DEPTH: u32 = 32;
+
+// Path bytes held per image byte. Names of at most 30 characters cannot reach
+// this; long names in nested directories could.
+const PATH_RATIO: u64 = 4;
 
 // =============================================================================
 // Block helpers
@@ -77,6 +91,38 @@ fn checksum_ok(block: &[u8]) -> bool {
     block.chunks_exact(4).fold(0u32, |sum, c| {
         sum.wrapping_add(u32::from_be_bytes([c[0], c[1], c[2], c[3]]))
     }) == 0
+}
+
+/// `DOS\6` and `DOS\7`. The bits of these two types are not separate flags.
+const fn has_long_names(dos_type: u8) -> bool {
+    matches!(dos_type, 6 | 7)
+}
+
+/// The counted name of an entry block; `None` when empty or over-long.
+fn raw_name(header: &[u8], long_names: bool) -> Option<&[u8]> {
+    let (at, max) = if long_names {
+        (OFF_LONG_NAME_LEN, MAX_LONG_NAME_LEN)
+    } else {
+        (OFF_NAME_LEN, MAX_NAME_LEN)
+    };
+    let len = usize::from(header[at]);
+    (1..=max)
+        .contains(&len)
+        .then(|| &header[at + 1..at + 1 + len])
+}
+
+/// Length of the comment stored after a long name; `None` when it is invalid.
+fn inline_comment_len(header: &[u8], name_len: usize) -> Option<usize> {
+    let len = usize::from(header[OFF_LONG_NAME_LEN + 1 + name_len]);
+    (len <= MAX_COMMENT_LEN && name_len + 2 + len <= LONG_NAME_FIELD).then_some(len)
+}
+
+fn comment_block_ok(b: &[u8], number: u32, entry: u32) -> bool {
+    be32(b, OFF_TYPE) == T_COMMENT
+        && checksum_ok(b)
+        && be32(b, 4) == number
+        && be32(b, 8) == entry
+        && usize::from(b[OFF_TABLE]) <= MAX_COMMENT_LEN
 }
 
 fn block_count(data: &[u8]) -> u32 {
@@ -136,14 +182,11 @@ struct AdfFileEntry {
 // Last change of a file header: days since 1978-01-01, minutes past
 // midnight and ticks of 1/50 second, in zone-less local time.
 const OFF_DAYS: usize = 420;
-const AMIGA_EPOCH_OFFSET: i64 = 252_460_800;
+pub(crate) const AMIGA_EPOCH_OFFSET: i64 = 252_460_800;
 
-fn header_time(header: &[u8]) -> Option<Timestamp> {
-    let (days, minutes, ticks) = (
-        be32(header, OFF_DAYS),
-        be32(header, OFF_DAYS + 4),
-        be32(header, OFF_DAYS + 8),
-    );
+fn header_time(header: &[u8], long_names: bool) -> Option<Timestamp> {
+    let at = if long_names { OFF_LONG_DAYS } else { OFF_DAYS };
+    let (days, minutes, ticks) = (be32(header, at), be32(header, at + 4), be32(header, at + 8));
     (minutes < 24 * 60 && ticks < 60 * 50).then(|| {
         Timestamp::local(
             AMIGA_EPOCH_OFFSET
@@ -158,10 +201,12 @@ struct Walk<'a> {
     data: &'a [u8],
     blocks: u32,
     ffs: bool,
+    long_names: bool,
     // One bit per block. Every metadata block is claimed at most once, which
     // bounds the walk and breaks hash-chain, extension and directory cycles.
     claimed: Vec<u8>,
     budget: OutputBudget,
+    path_budget: OutputBudget,
     exhausted: bool,
     entries: Vec<AdfFileEntry>,
     damage_count: usize,
@@ -169,16 +214,18 @@ struct Walk<'a> {
 }
 
 impl<'a> Walk<'a> {
-    fn new(data: &'a [u8], ffs: bool) -> Self {
+    fn new(data: &'a [u8], dos_type: u8) -> Self {
         let blocks = block_count(data);
         Self {
             data,
             blocks,
-            ffs,
+            ffs: dos_type & 1 != 0,
+            long_names: has_long_names(dos_type),
             claimed: vec![0u8; blocks as usize / 8 + 1],
             // File data is copied verbatim, so a sane volume never yields
             // more than it holds; aliased data blocks would.
             budget: OutputBudget::for_input(data.len(), 1),
+            path_budget: OutputBudget::for_input(data.len(), PATH_RATIO),
             exhausted: false,
             entries: Vec::new(),
             damage_count: 0,
@@ -240,30 +287,67 @@ impl<'a> Walk<'a> {
                     let next = be32(header, OFF_HASH_CHAIN);
                     let kind = sec_type(header);
 
-                    match (kind, entry_name(header)) {
+                    match (kind, raw_name(header, self.long_names)) {
                         // Links alias other headers; following them could loop.
                         (ST_SOFTLINK | ST_LINKDIR | ST_LINKFILE, _) => {}
                         (ST_USERDIR | ST_FILE, None) => self.damage(key, "invalid entry name"),
                         (ST_USERDIR, Some(name)) => {
-                            if depth > 1 {
-                                pending.push((key, join_path(&dir_path, &name), depth - 1));
-                            } else {
+                            self.check_comment(header, key, name.len());
+                            if depth <= 1 {
                                 self.damage(key, "directory nesting too deep");
+                            } else if let Some(path) = self.entry_path(&dir_path, name, key) {
+                                pending.push((key, path, depth - 1));
                             }
                         }
                         (ST_FILE, Some(name)) => {
-                            let data = self.read_file(header, key);
-                            self.entries.push(AdfFileEntry {
-                                path: join_path(&dir_path, &name),
-                                data,
-                                modified: header_time(header),
-                            });
+                            self.check_comment(header, key, name.len());
+                            if let Some(path) = self.entry_path(&dir_path, name, key) {
+                                let data = self.read_file(header, key);
+                                self.entries.push(AdfFileEntry {
+                                    path,
+                                    data,
+                                    modified: header_time(header, self.long_names),
+                                });
+                            }
                         }
                         _ => self.damage(key, "unknown entry type"),
                     }
                     key = next;
                 }
             }
+        }
+    }
+
+    fn entry_path(&mut self, parent: &str, name: &[u8], key: u32) -> Option<String> {
+        let name = latin1_name(name);
+        let len = parent.len() + 1 + name.len();
+        if self.path_budget.charge(len, "ADF").is_err() {
+            self.exhausted = true;
+            self.damage(key, "paths exceed the size budget");
+            return None;
+        }
+        Some(join_path(parent, &name))
+    }
+
+    // Comments are not surfaced, so a bad one is only reported. The block is
+    // not claimed: a wrong pointer must not hide the entry it points at, and
+    // the back pointer already ties a comment block to one entry.
+    fn check_comment(&mut self, header: &[u8], key: u32, name_len: usize) {
+        if !self.long_names {
+            return;
+        }
+        let number = be32(header, OFF_COMMENT_BLOCK);
+        match inline_comment_len(header, name_len) {
+            None => self.damage(key, "invalid comment length"),
+            Some(0) if number != 0 => {
+                let valid = number >= 2
+                    && number < self.blocks
+                    && block(self.data, number).is_some_and(|b| comment_block_ok(b, number, key));
+                if !valid {
+                    self.damage(number, "invalid comment block");
+                }
+            }
+            Some(_) => {}
         }
     }
 
@@ -326,18 +410,10 @@ impl<'a> Walk<'a> {
     }
 }
 
-/// Latin-1 entry name; `None` when empty or over-long.
-fn entry_name(header: &[u8]) -> Option<String> {
-    let len = header[OFF_NAME_LEN] as usize;
-    if len == 0 || len > MAX_NAME_LEN {
-        return None;
-    }
-    let raw = &header[OFF_NAME_LEN + 1..OFF_NAME_LEN + 1 + len];
-    Some(
-        raw.iter()
-            .map(|&b| if b == b'/' { '_' } else { char::from(b) })
-            .collect(),
-    )
+fn latin1_name(raw: &[u8]) -> String {
+    raw.iter()
+        .map(|&b| if b == b'/' { '_' } else { char::from(b) })
+        .collect()
 }
 
 fn join_path(parent: &str, name: &str) -> String {
@@ -368,14 +444,8 @@ impl AdfContainer {
 
         let root = find_root_block(data)
             .ok_or_else(|| Error::invalid_format("No AmigaDOS filesystem found"))?;
-        let flags = data[3];
-        if flags >= 6 {
-            return Err(Error::unsupported(
-                "AmigaDOS long-filename filesystem (DOS\\6, DOS\\7)",
-            ));
-        }
 
-        let mut walk = Walk::new(data, flags & 1 != 0);
+        let mut walk = Walk::new(data, data[3]);
         walk.walk(root);
 
         let damage = walk.first_damage.take().map(|first| {
@@ -462,6 +532,8 @@ mod tests {
     const FFS: u8 = 1;
     const FFS_INTL: u8 = 3;
     const FFS_DIRCACHE: u8 = 5;
+    const OFS_LONG: u8 = 6;
+    const FFS_LONG: u8 = 7;
 
     struct Builder {
         image: Vec<u8>,
@@ -504,7 +576,12 @@ mod tests {
         }
 
         fn set_name(&mut self, block: u32, name: &[u8]) {
-            let at = block as usize * BLOCK_SIZE + OFF_NAME_LEN;
+            let offset = if has_long_names(self.flags) && block != self.root {
+                OFF_LONG_NAME_LEN
+            } else {
+                OFF_NAME_LEN
+            };
+            let at = block as usize * BLOCK_SIZE + offset;
             self.image[at] = name.len() as u8;
             self.image[at + 1..at + 1 + name.len()].copy_from_slice(name);
         }
@@ -569,7 +646,7 @@ mod tests {
 
         fn dir(&mut self, parent: u32, name: &[u8]) -> u32 {
             let block = self.header(parent, name, ST_USERDIR);
-            if self.flags & 4 != 0 {
+            if matches!(self.flags, 4 | 5) {
                 // Directory cache block, which readers may ignore.
                 let cache = self.alloc();
                 self.put(cache, OFF_TYPE, 33);
@@ -580,6 +657,29 @@ mod tests {
                 self.seal(block);
             }
             block
+        }
+
+        // Long name volumes only. Returns the comment block, if one is needed.
+        fn comment(&mut self, entry: u32, text: &[u8]) -> Option<u32> {
+            let at = entry as usize * BLOCK_SIZE + OFF_LONG_NAME_LEN;
+            let name_len = self.image[at] as usize;
+            let (at, own) = if name_len + text.len() <= MAX_LONG_NAME_LEN {
+                (at + 1 + name_len, None)
+            } else {
+                let own = self.alloc();
+                self.put(own, OFF_TYPE, T_COMMENT);
+                self.put(own, 4, own);
+                self.put(own, 8, entry);
+                self.put(entry, OFF_COMMENT_BLOCK, own);
+                (own as usize * BLOCK_SIZE + OFF_TABLE, Some(own))
+            };
+            self.image[at] = text.len() as u8;
+            self.image[at + 1..at + 1 + text.len()].copy_from_slice(text);
+            if let Some(own) = own {
+                self.seal(own);
+            }
+            self.seal(entry);
+            own
         }
 
         fn file(&mut self, parent: u32, name: &[u8], content: &[u8]) -> u32 {
@@ -715,7 +815,7 @@ mod tests {
 
     #[test]
     fn reads_files_and_nested_directories() {
-        for flags in [OFS, FFS, FFS_INTL, FFS_DIRCACHE] {
+        for flags in [OFS, FFS, FFS_INTL, FFS_DIRCACHE, OFS_LONG, FFS_LONG] {
             let mut b = Builder::new(flags, DD_BLOCKS);
             let root = b.root;
             b.file(root, b"readme", b"hello amiga");
@@ -764,7 +864,7 @@ mod tests {
 
     #[test]
     fn reads_files_spanning_extension_blocks() {
-        for flags in [OFS, FFS] {
+        for flags in [OFS, FFS, OFS_LONG, FFS_LONG] {
             let mut b = Builder::new(flags, DD_BLOCKS);
             let root = b.root;
             // Needs two extension blocks in either filesystem.
@@ -795,22 +895,24 @@ mod tests {
 
     #[test]
     fn skips_links() {
-        let mut b = Builder::new(FFS, DD_BLOCKS);
-        let root = b.root;
-        let target = b.file(root, b"real", b"content");
-        for (name, kind) in [
-            (&b"hard"[..], ST_LINKFILE),
-            (b"dirlink", ST_LINKDIR),
-            (b"soft", ST_SOFTLINK),
-        ] {
-            let link = b.header(root, name, kind);
-            b.put(link, 468, target);
-            b.seal(link);
-        }
+        for flags in [FFS, FFS_LONG] {
+            let mut b = Builder::new(flags, DD_BLOCKS);
+            let root = b.root;
+            let target = b.file(root, b"real", b"content");
+            for (name, kind) in [
+                (&b"hard"[..], ST_LINKFILE),
+                (b"dirlink", ST_LINKDIR),
+                (b"soft", ST_SOFTLINK),
+            ] {
+                let link = b.header(root, name, kind);
+                b.put(link, 468, target);
+                b.seal(link);
+            }
 
-        let c = open(&b.image);
-        assert_eq!(paths(&c), ["real"]);
-        assert_eq!(visit_all(&c).1, None);
+            let c = open(&b.image);
+            assert_eq!(paths(&c), ["real"]);
+            assert_eq!(visit_all(&c).1, None);
+        }
     }
 
     #[test]
@@ -896,7 +998,7 @@ mod tests {
 
     #[test]
     fn extension_chain_loop_terminates() {
-        for flags in [OFS, FFS] {
+        for flags in [OFS, FFS, OFS_LONG, FFS_LONG] {
             let mut b = Builder::new(flags, DD_BLOCKS);
             let root = b.root;
             let content = pattern(80_001);
@@ -992,13 +1094,246 @@ mod tests {
     }
 
     #[test]
-    fn long_filename_filesystems_are_unsupported() {
-        for flags in [6, 7] {
-            let b = Builder::new(flags, DD_BLOCKS);
-            assert!(is_adf_image(&b.image));
-            let result = AdfContainer::from_bytes(&b.image, "disk.adf".to_string(), 32);
-            assert!(matches!(result, Err(Error::UnsupportedFormat { .. })));
+    fn hash_slots_of_long_names_match_the_specification() {
+        let b = Builder::new(FFS_LONG, DD_BLOCKS);
+        let digits = "0123456789".repeat(10);
+        for (name, slot) in [
+            ("A name that is longer than thirty characters.txt", 51),
+            ("docs", 25),
+            ("12345678901234567890123456789012345678901234567890.txt", 1),
+            (&format!("{}.txt", "1234567890".repeat(10)), 64),
+            (&format!("xxxx{digits}012"), 56),
+        ] {
+            assert_eq!(b.hash(name.as_bytes()), slot, "{name}");
         }
+    }
+
+    #[test]
+    fn reads_long_names_dates_and_comments_of_every_length() {
+        for flags in [OFS_LONG, FFS_LONG] {
+            let mut b = Builder::new(flags, DD_BLOCKS);
+            let mut dir = b.root;
+            let mut parent = String::new();
+            let mut expected = Vec::new();
+            for len in [1, 30, 31, 60, 107, 110] {
+                let name = "n".repeat(len - 1) + "\u{e9}";
+                let raw: Vec<u8> = name.chars().map(|c| c as u8).collect();
+                for comment in [0, 1, 49, 50, 51, 79] {
+                    let mut file_raw = raw.clone();
+                    file_raw[0] = b'A' + (comment % 26) as u8;
+                    let file = b.file(dir, &file_raw, &file_raw);
+                    b.put(file, OFF_LONG_DAYS, 16_369);
+                    b.put(file, OFF_LONG_DAYS + 4, 825);
+                    b.put(file, OFF_LONG_DAYS + 8, 682);
+                    b.seal(file);
+                    let own = b.comment(file, &vec![b'c'; comment]);
+                    assert_eq!(own.is_some(), len + comment > 110);
+                    expected.push((format!("{parent}{}", latin1_name(&file_raw)), file_raw));
+                }
+                let next = b.dir(dir, &raw);
+                b.comment(next, &[b'c'; 79]);
+                parent = format!("{parent}{name}/");
+                dir = next;
+            }
+
+            let c = open(&b.image);
+            assert_eq!(visit_all(&c).1, None);
+            assert_eq!(c.entries.len(), expected.len());
+            for (path, data) in &expected {
+                assert_eq!(c.get_file(path), Some(data.as_slice()), "{path}");
+            }
+            // 2022-10-26 13:45:13
+            let time = Some(Timestamp::local(1_666_791_913));
+            assert!(c.entries.iter().all(|e| e.modified == time));
+        }
+    }
+
+    // The complete example of docs/adf/lnfs.md, section 9.1.
+    #[test]
+    fn reads_the_worked_example_of_the_specification() {
+        let name = b"A name that is longer than thirty characters.txt";
+        let comment =
+            b"This comment does not fit beside the name, so it is kept in a block of its own.";
+        let mut image = vec![0u8; DD_BLOCKS as usize * BLOCK_SIZE];
+        image[..4].copy_from_slice(b"DOS\x07");
+        let mut bytes = |block: usize, offset: usize, bytes: &[u8]| {
+            let at = block * BLOCK_SIZE + offset;
+            image[at..at + bytes.len()].copy_from_slice(bytes);
+        };
+        let date = [0, 0, 0x45, 0xE1, 0, 0, 4, 0x56, 0, 0, 3, 7];
+        for (offset, long) in [
+            (0, 2),
+            (4, 0x362),
+            (8, 1),
+            (16, 0x363),
+            (20, 0x0356_747D),
+            (308, 0x363),
+            (324, 12),
+            (440, 0x364),
+            (500, 0x370),
+            (508, 0xFFFF_FFFD),
+        ] {
+            bytes(866, offset, &u32::to_be_bytes(long));
+        }
+        bytes(866, 328, &[48]);
+        bytes(866, 329, name);
+        bytes(866, 452, &date);
+        bytes(867, 0, b"hello world\n");
+        for (offset, long) in [(0, 64), (4, 0x364), (8, 0x362), (20, 0x7E41_65CD)] {
+            bytes(868, offset, &u32::to_be_bytes(long));
+        }
+        bytes(868, 24, &[79]);
+        bytes(868, 25, comment);
+        for (offset, long) in [
+            (0, 2),
+            (4, 0x365),
+            (20, 0x1923_551E),
+            (500, 0x370),
+            (508, 2),
+        ] {
+            bytes(869, offset, &u32::to_be_bytes(long));
+        }
+        bytes(869, 328, b"\x04docs\x05short");
+        bytes(869, 452, &date);
+        for (offset, long) in [
+            (0, 2),
+            (12, 72),
+            (20, 0x46F9_D3D5),
+            (124, 0x365),
+            (228, 0x362),
+            (312, u32::MAX),
+            (316, 0x371),
+            (468, 6),
+            (496, 0x444F_5307),
+            (508, 1),
+        ] {
+            bytes(880, offset, &u32::to_be_bytes(long));
+        }
+        for offset in [420, 472, 484] {
+            bytes(
+                880,
+                offset,
+                &[0, 0, 0x45, 0xE8, 0, 0, 2, 0x92, 0, 0, 5, 0x78],
+            );
+        }
+        bytes(880, 432, b"\x07Example");
+
+        let c = open(&image);
+        assert_eq!(visit_all(&c).1, None);
+        assert_eq!(paths(&c), [core::str::from_utf8(name).unwrap()]);
+        assert_eq!(c.entries[0].data, b"hello world\n");
+        // 2026-12-24 18:30:15
+        assert_eq!(c.entries[0].modified, Some(Timestamp::local(1_798_137_015)));
+    }
+
+    // Damages a volume, given the header and the comment block of a file.
+    type Change<'a> = &'a dyn Fn(&mut Builder, u32, u32);
+
+    #[test]
+    fn damaged_comments_are_reported_and_keep_the_file() {
+        let name = [b'n'; 100];
+        let build = |change: Change<'_>| {
+            let mut b = Builder::new(FFS_LONG, DD_BLOCKS);
+            let root = b.root;
+            let file = b.file(root, &name, b"data");
+            let comment = b.comment(file, b"eleven char").unwrap();
+            b.file(root, b"other", b"other");
+            change(&mut b, file, comment);
+            let c = open(&b.image);
+            assert_eq!(c.entries.len(), 2);
+            assert_eq!(c.entries[0].data, b"data");
+            visit_all(&c).1
+        };
+        let point = |b: &mut Builder, file: u32, to: u32| {
+            b.put(file, OFF_COMMENT_BLOCK, to);
+            b.seal(file);
+        };
+        assert_eq!(build(&|_, _, _| {}), None);
+        let bad: [Change<'_>; 8] = [
+            &|b, _, c| b.put(c, 20, 1),
+            &|b, _, c| {
+                b.put(c, OFF_TYPE, T_HEADER);
+                b.seal(c);
+            },
+            &|b, _, c| {
+                b.put(c, 4, c + 1);
+                b.seal(c);
+            },
+            &|b, _, c| {
+                b.put(c, 8, c);
+                b.seal(c);
+            },
+            &|b, _, c| {
+                b.put(c, OFF_TABLE, 80 << 24);
+                b.seal(c);
+            },
+            // The header of the other file must stay readable.
+            &|b, f, c| point(b, f, c + 1),
+            &|b, f, _| point(b, f, u32::MAX),
+            &|b, f, _| point(b, f, 1),
+        ];
+        for change in bad {
+            assert!(build(change).unwrap().contains("invalid comment block"));
+        }
+        // 100 + 2 + 11 is one byte more than the field holds.
+        let error = build(&|b, f, _| {
+            b.image[f as usize * BLOCK_SIZE + OFF_LONG_NAME_LEN + 101] = 11;
+            b.seal(f);
+        });
+        assert!(error.unwrap().contains("invalid comment length"));
+        // A comment beside the name wins over the block number.
+        assert_eq!(
+            build(&|b, f, c| {
+                b.image[f as usize * BLOCK_SIZE + OFF_LONG_NAME_LEN + 101] = 10;
+                b.put(c, 20, 1);
+                b.seal(f);
+            }),
+            None
+        );
+    }
+
+    #[test]
+    fn invalid_long_name_lengths_skip_the_entry() {
+        for len in [0, 111, 255] {
+            let mut b = Builder::new(FFS_LONG, DD_BLOCKS);
+            let root = b.root;
+            b.file(root, b"good", b"good");
+            let bad = b.file(root, b"bad", b"bad");
+            b.image[bad as usize * BLOCK_SIZE + OFF_LONG_NAME_LEN] = len;
+            b.seal(bad);
+            let c = open(&b.image);
+            assert_eq!(paths(&c), ["good"]);
+            assert!(visit_all(&c).1.unwrap().contains("invalid entry name"));
+        }
+    }
+
+    #[test]
+    fn nested_long_names_are_bounded_by_the_path_budget() {
+        // 30 nested directories of 110 two-byte characters give paths of 6,850
+        // bytes, 13 times the size of the block that names each file.
+        let mut b = Builder::new(FFS_LONG, 8192);
+        let mut dir = b.root;
+        for _ in 0..30 {
+            dir = b.dir(dir, &[0xE9; 110]);
+        }
+        let mut previous = 0;
+        for index in 0..4000 {
+            let file = b.alloc();
+            b.put(file, OFF_TYPE, T_HEADER);
+            b.set_name(file, format!("{index:0110}").as_bytes());
+            b.put(file, OFF_SEC_TYPE, ST_FILE as u32);
+            b.put(file, OFF_HASH_CHAIN, previous);
+            b.seal(file);
+            previous = file;
+        }
+        b.put(dir, OFF_TABLE, previous);
+        b.seal(dir);
+
+        let c = open(&b.image);
+        let held: usize = c.entries.iter().map(|e| e.path.len()).sum();
+        assert!(held as u64 <= crate::limits::BUDGET_FLOOR);
+        assert!(!c.entries.is_empty() && c.entries.len() < 4000);
+        assert!(c.damage.as_deref().unwrap().contains("paths exceed"));
     }
 
     #[test]

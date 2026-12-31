@@ -159,8 +159,8 @@ Invalid combinations raise `ValueError`:
   read as well.
 - `ContainerFormat.Xz` covers `.xz` files (and `.tar.xz`/`.txz`, whose payload opens as
   TAR) and legacy `.lzma` files (and `.tar.lzma`/`.tlz`), decoded natively; LZMA and XZ
-  entries in ZIP archives and LZMA blocks in UDIF disk images are read as well. Files
-  using BCJ filters are not supported.
+  entries in ZIP archives and LZMA blocks in UDIF disk images are read as well,
+  including XZ data with Delta and BCJ filters.
 - Besides `max_depth`, nested containers are opened only within a cumulative size budget
   per input (64 times its size, at least 8 GiB); see "Max recursion depth" in the usage
   guide.
@@ -191,7 +191,8 @@ Invalid combinations raise `ValueError`:
   RAR 1.50 to 4.x and RAR 5/7, solid archives, self-extracting archives and multi-volume
   sets joined through their first volume. Encrypted files are left out and reported;
   see the RAR section of the usage guide.
-- `ContainerFormat.Arj` covers ARJ archives (methods 0-4, decoded natively). Garbled
+- `ContainerFormat.Arj` covers ARJ archives (methods 0-4, decoded natively), also in DOS
+  and Windows self-extractors. Garbled
   (password-protected) files are left out and reported; multi-volume sets are joined
   through their first volume when the later volumes sit next to it; see the ARJ
   section of the usage guide.
@@ -219,16 +220,15 @@ Invalid combinations raise `ValueError`:
   their last segment, with the earlier ones found beside it; see the CompactPro section
   of the usage guide.
 - `ContainerFormat.Adf` covers Amiga disk images (OFS and FFS, including the
-  international and directory-cache variants; `.adz` and `.adf.gz` through the gzip
-  layer). Long-filename volumes are not supported and links are not listed; see the ADF
-  section of the usage guide.
+  international, directory-cache and long-filename variants; `.adz` and `.adf.gz` through
+  the gzip layer). Links are not listed; see the ADF section of the usage guide.
 - `ContainerFormat.StuffIt` covers classic and StuffIt 5 archives, decoded natively
   (written from the specification in [docs/stuffit/](../../docs/stuffit/README.md)).
   Files with an unreadable data fork (encrypted, corrupt, unsupported method) are left
   out with a warning; see the StuffIt section of the usage guide.
 - `ContainerFormat.Lha` covers LHA/LZH archives (header levels 0-3; methods `-lh0-`,
-  `-lh1-`, `-lh4-` to `-lh7-`, `-lz4-`, `-lzs-`, `-lz5-`) and self-extracting DOS and
-  Amiga programs, also cut into `NAME.1`, `NAME.2`, ..., decoded natively (written from the specification in [docs/lha/](../../docs/lha/README.md)). Entries that are
+  `-lh1-`, `-lh4-` to `-lh7-`, `-lz4-`, `-lzs-`, `-lz5-`) and self-extracting DOS,
+  Windows and Amiga programs, also cut into `NAME.1`, `NAME.2`, ..., decoded natively (written from the specification in [docs/lha/](../../docs/lha/README.md)). Entries that are
   corrupt or use an unsupported method are left out with a warning; see the LHA
   section of the usage guide.
 - `ContainerFormat.Compress` covers Unix `compress` (`.Z`) files, decoded natively: one
@@ -254,7 +254,9 @@ Invalid combinations raise `ValueError`:
   nodes are not listed, and UFS2 is not read. See the UFS section of the usage guide.
 - `ContainerFormat.Bfs` covers Be File System volumes of BeOS (Intel and PowerPC) and
   Haiku, bare or inside an MBR partition. `Metadata.mode` carries the permission bits;
-  BeOS attributes are not exposed and symbolic links are not listed. See the BeOS
+  `Metadata.extended_attributes` lists a file's BeOS attributes, each with `name`,
+  `type_code` (an integer) and `value` (bytes in the byte order of the volume); for other
+  formats it is empty. Symbolic links are not listed. See the BeOS
   section of the usage guide.
 - `ContainerFormat.LisaFs` covers Apple Lisa file system volumes in DiskCopy 4.2 images
   with tag data, DART images and raw 532-byte-block ProFile dumps (with or without a BLU
@@ -302,7 +304,7 @@ Project metadata and test defaults are defined in `pyproject.toml`.
 
 ## Editing archives
 
-Open a transaction with `Loader.edit()`. Each `container()` call opens one nested archive. Each path is relative to its archive and can include directories. Root and nested views share the staged changes. Where an archive format has folders, `add` creates the missing ones in the path. In ZIP, TAR, cpio, xar, LHA, ARJ, RAR, StuffIt, CompactPro, FAT, HFS and HFS Plus, `add_directory(path)` adds an empty folder and `delete(path)` also removes an empty one. For a TAR split across concatenated BZIP2, Zstandard or XZ streams, open the TAR once with `container("name.tar")`. The transaction preserves the stream count when it rebuilds the wrapper.
+Open a transaction with `Loader.edit()`. Each `container()` call opens one nested archive. Each path is relative to its archive and can include directories. Root and nested views share the staged changes. Where an archive format has folders, `add` creates the missing ones in the path. In ZIP, TAR, cpio, xar, LHA, ARJ, RAR, StuffIt, CompactPro, FAT, ADF, HFS and HFS Plus, `add_directory(path)` adds an empty folder and `delete(path)` also removes an empty one. For a TAR split across concatenated BZIP2, Zstandard or XZ streams, open the TAR once with `container("name.tar")`. The transaction preserves the stream count when it rebuilds the wrapper.
 
 ```python
 tx = unretro.Loader(path="release.zip").edit()

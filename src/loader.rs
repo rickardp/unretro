@@ -96,7 +96,7 @@ use crate::formats::game::wolf3d::{Wolf3dContainer, is_wolf3d_file};
 use crate::formats::game::imuse_bundle::{ImuseBundleContainer, is_imuse_bundle};
 
 #[cfg(feature = "dos")]
-use crate::formats::dos::arj::{self, ArjContainer, is_arj_archive};
+use crate::formats::dos::arj::{self, ArjContainer, is_arj_archive, is_arj_self_extractor};
 #[cfg(feature = "dos")]
 use crate::formats::dos::cab::{self, CabContainer, is_cab_archive};
 #[cfg(feature = "dos")]
@@ -897,18 +897,29 @@ impl Loader {
                     // Later volumes of an ARJ set sit next to the first one.
                     #[cfg(feature = "dos")]
                     if let Some(number) = arj::volume_number(&path_str) {
-                        if is_arj_archive(source.as_slice()) {
+                        let data = source.as_slice();
+                        if is_arj_archive(data)
+                            || is_arj_self_extractor(data)
+                                && detect_format(&path_str, Some(data))
+                                    == Some(ContainerFormat::Arj)
+                        {
+                            let spellings = |name: &str| {
+                                [name.to_string(), name.to_lowercase(), name.to_uppercase()]
+                                    .map(|name| path.with_file_name(name))
+                            };
+                            let name = path.file_name().and_then(|name| name.to_str());
+                            let set = arj::set_name(name.unwrap_or_default(), &|name| {
+                                spellings(name).iter().any(|path| path.is_file())
+                            });
                             let container = Box::new(ArjContainer::from_bytes_with_volumes(
                                 source.as_slice(),
                                 path_str.clone(),
                                 self.max_depth,
                                 number,
                                 &|number| {
-                                    let name =
-                                        arj::volume_name(path.file_name()?.to_str()?, number)?;
-                                    [name.clone(), name.to_lowercase(), name.to_uppercase()]
+                                    spellings(&arj::volume_name(&set, number)?)
                                         .iter()
-                                        .find_map(|name| fs::read(path.with_file_name(name)).ok())
+                                        .find_map(|path| fs::read(path).ok())
                                 },
                             )?);
                             return Ok((Some(source), container));
@@ -1339,9 +1350,8 @@ where
                     let position = if is_arj_archive(entry.data) {
                         arj::volume_number(&rel)
                             .filter(|&number| number > 0)
-                            .filter(|&number| {
-                                arj::volume_name(&rel, number - 1)
-                                    .is_some_and(|name| container.has_file(&name))
+                            .filter(|_| {
+                                arj::volumes_before(&rel).any(|name| container.has_file(&name))
                             })
                     } else if is_rar_archive(entry.data) {
                         rar::volume_position(&rel).filter(|_| {
@@ -2548,17 +2558,18 @@ where
     if let Some(number) = arj::volume_number(path) {
         let format = pre_detected_format.or_else(|| detect_format(path, Some(data)));
         if matches!(format, Some(ContainerFormat::Arj)) {
+            let set = arj::set_name(path, &|name| get_sibling(name).is_some());
             let opened = ArjContainer::from_bytes_with_volumes(
                 data,
                 prefix.to_string(),
                 depth,
                 number,
-                &|number| arj::volume_name(path, number).and_then(|name| get_sibling(&name)),
+                &|number| arj::volume_name(&set, number).and_then(|name| get_sibling(&name)),
             )?;
             let consumed = opened
                 .consumed_volumes()
                 .iter()
-                .filter_map(|&number| arj::volume_name(path, number))
+                .filter_map(|&number| arj::volume_name(&set, number))
                 .collect();
             return Ok(Box::new(MultipartContainer {
                 inner: Box::new(opened),
@@ -3417,6 +3428,14 @@ pub fn detect_format(path: &str, data: Option<&[u8]>) -> Option<ContainerFormat>
         if is_wise_installer(data) {
             return Some(ContainerFormat::Wise);
         }
+        // Directly behind a program, so before the formats that search it.
+        #[cfg(feature = "amiga")]
+        if is_lha_self_extractor(data) {
+            return Some(ContainerFormat::Lha);
+        }
+        if is_arj_self_extractor(data) {
+            return Some(ContainerFormat::Arj);
+        }
         if is_rar_archive(data) {
             return Some(ContainerFormat::Rar);
         }
@@ -3437,8 +3456,7 @@ pub fn detect_format(path: &str, data: Option<&[u8]>) -> Option<ContainerFormat>
         }
     }
 
-    // After the installers, which are more specific programs.
-    #[cfg(feature = "amiga")]
+    #[cfg(all(feature = "amiga", not(feature = "dos")))]
     if is_lha_self_extractor(data) {
         return Some(ContainerFormat::Lha);
     }

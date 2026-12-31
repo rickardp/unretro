@@ -1,7 +1,7 @@
 use super::{
     FLAG_EXTFILE, FLAG_PATHSYM, FLAG_VOLUME, HEADER_ID, HOST_MSDOS, HOST_NEXT, HOST_OS2, HOST_UNIX,
     Header, MAX_BASIC_HEADER, MIN_FIRST_HEADER, Next, TYPE_BINARY, TYPE_DIRECTORY, TYPE_TEXT,
-    crc32, entry_path, is_dos_host, le16, main_header, read_header, unpack,
+    crc32, entry_path, is_arj_self_extractor, is_dos_host, le16, main_header, read_header, unpack,
 };
 use crate::edit::attributes::{AttributeEdits, FileAttributes, encode, unsupported};
 use crate::edit::{
@@ -45,8 +45,11 @@ fn supported_archive(bytes: &[u8], main: &Header<'_>) -> bool {
 
 impl ArjEditor {
     pub(crate) fn open_limited(bytes: &[u8], budget: &mut Budget) -> Result<Self> {
-        let main =
-            main_header(bytes).ok_or_else(|| Error::invalid_format("invalid ARJ main header"))?;
+        if is_arj_self_extractor(bytes) {
+            return Err(Error::unsupported("self-extracting ARJ archive"));
+        }
+        let main = main_header(bytes, 0)
+            .ok_or_else(|| Error::invalid_format("invalid ARJ main header"))?;
         if !supported_archive(bytes, &main) {
             return Err(Error::unsupported(
                 "extended, multi-volume or secured ARJ archive",

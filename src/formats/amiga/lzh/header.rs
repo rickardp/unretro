@@ -4,6 +4,7 @@
 
 use crate::compat::{String, Vec, format};
 use crate::error::{Error, Result};
+use crate::formats::common::program::{mz_image_end, windows_image_end};
 
 use super::{EntryKind, LzhArchive, LzhEntry, Method, crc};
 
@@ -627,22 +628,6 @@ fn search(data: &[u8]) -> (Option<usize>, u64) {
     (None, work)
 }
 
-// End of the load image of an MZ program, if the input goes on behind it.
-fn mz_image_end(data: &[u8]) -> Option<usize> {
-    let head = data.first_chunk::<6>()?;
-    if !head.starts_with(b"MZ") {
-        return None;
-    }
-    let last = usize::from(u16::from_le_bytes([head[2], head[3]]));
-    let pages = usize::from(u16::from_le_bytes([head[4], head[5]]));
-    let end = match last {
-        0 => pages * 512,
-        1..=511 => pages.checked_sub(1)? * 512 + last,
-        _ => return None,
-    };
-    (end >= 28 && end < data.len()).then_some(end)
-}
-
 // The names by which the small self-extractors of LHarc and LHA (DOS) and
 // LhA (Amiga) show themselves.
 fn has_banner(data: &[u8]) -> bool {
@@ -670,7 +655,10 @@ pub(super) fn self_extractor(data: &[u8]) -> Option<usize> {
         rest.get(..SEARCH_LIMIT).unwrap_or(rest)
     };
     let mut work = 0u64;
-    if let Some(end) = mz_image_end(data) {
+    for end in [mz_image_end(data), windows_image_end(data)]
+        .into_iter()
+        .flatten()
+    {
         let found = (end..=end + IMAGE_GAP).find(|&offset| {
             quick_test(data, offset, false) && strict_test(rest(offset), SEARCH_LIMIT, &mut work)
         });

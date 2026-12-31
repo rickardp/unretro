@@ -10,6 +10,21 @@
 //! - **cpio** - Unix copy-in/copy-out archive format (`common` feature)
 //! - **XZ** - Single-file compression (`xz` feature)
 
+#[cfg(any(
+    feature = "common",
+    feature = "xz",
+    feature = "macintosh",
+    feature = "dos"
+))]
+// `dos` alone has no user yet, and only the XZ editor encodes.
+#[cfg_attr(
+    not(all(
+        feature = "edit",
+        any(feature = "common", feature = "xz", feature = "macintosh")
+    )),
+    allow(dead_code)
+)]
+pub(crate) mod bcj;
 #[cfg(any(feature = "common", feature = "macintosh", feature = "dos"))]
 pub(crate) mod bzip2;
 #[cfg(feature = "common")]
@@ -57,6 +72,8 @@ pub(crate) mod md5;
 #[cfg(feature = "common")]
 #[cfg_attr(not(any(feature = "macintosh", feature = "dos")), allow(dead_code))]
 pub(crate) mod pieces;
+#[cfg(any(feature = "amiga", feature = "dos"))]
+pub(crate) mod program;
 #[cfg(feature = "macintosh")]
 pub(crate) mod sha;
 #[cfg(feature = "common")]

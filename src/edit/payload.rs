@@ -46,6 +46,7 @@ impl Payload<'_> {
         feature = "game",
         feature = "xz",
         feature = "common",
+        feature = "amiga",
         feature = "dos",
         feature = "macintosh"
     ))]

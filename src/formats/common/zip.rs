@@ -2322,12 +2322,42 @@ mod tests {
             assert_eq!(open(out).edit().unwrap().read("song").unwrap(), b"changed");
         }
 
+        #[cfg(feature = "edit")]
+        #[test]
+        fn edits_xz_entry_and_keeps_its_branch_filter() {
+            use crate::formats::common::bcj::tests::{FILES, hex};
+            // LZMA2 stores data this short, so the filtered bytes show.
+            let (_, plain, packed) = FILES[0];
+            let (plain, packed) = (hex(plain), hex(packed));
+            let source = archive(&[TestEntry::compressed("x", METHOD_XZ, &packed, &plain)]);
+            let open = |bytes| crate::Loader::from_bytes(bytes, "code.zip");
+            let mut tx = open(source).edit().unwrap();
+            assert_eq!(tx.read("x").unwrap(), plain);
+            let changed = [0xE8, 0, 0, 0, 0, 0xE8, 0, 0, 0];
+            tx.replace("x", changed).unwrap();
+            let out = tx.commit_bytes().unwrap();
+            find(&out, &[0xE8, 5, 0, 0, 0, 0xE8, 0, 0, 0]);
+            assert_eq!(open(out).edit().unwrap().read("x").unwrap(), changed);
+        }
+
         #[test]
         fn extracts_xz_entry() {
             let entry = TestEntry::compressed("x.txt", METHOD_XZ, TEXT_XZ, TEXT);
             let container = open(&archive(&[entry]));
             assert_eq!(container.get_file("x.txt"), Some(TEXT));
             assert_eq!(listing(&container)[0].2.as_deref(), Some("xz"));
+        }
+
+        #[test]
+        fn extracts_xz_entries_with_branch_filters() {
+            use crate::formats::common::bcj::tests::{FILES, hex};
+            for &(name, plain, packed) in FILES {
+                let (plain, packed) = (hex(plain), hex(packed));
+                let entry = TestEntry::compressed("x.bin", METHOD_XZ, &packed, &plain);
+                let archive = archive(&[entry]);
+                let container = open(&archive);
+                assert_eq!(container.get_file("x.bin"), Some(&plain[..]), "{name}");
+            }
         }
 
         #[test]

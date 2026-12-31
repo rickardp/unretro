@@ -27,6 +27,8 @@ from these documents rather than from existing code.
 - Statements carry evidence labels, defined in section 1.2 of
   [`bfs.md`](bfs.md). A statement labelled **DECISION** is a choice made
   by the specification, not a fact about the format.
+- The reader reports the attributes of files as metadata
+  ([`bfs.md`](bfs.md) sections 7.4 to 7.6).
 - Real disk images and the results expected for them are kept outside the
   repository and are never committed.
 

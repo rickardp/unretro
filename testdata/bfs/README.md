@@ -130,7 +130,7 @@ Tab-separated, UTF-8, one header line, no quoting or escaping (no fixture name c
 | `empty` | a regular file of 0 bytes; the test accepts it listed with no data or not listed, whichever the container does for other file systems |
 | `dir` | not an entry of its own; appears only as a path prefix. `Empty Folder` appears nowhere |
 | `symlink` | not listed. `size` and `fnv64` cover the target bytes, for a reader that resolves or reports links later |
-| `attr` | not visible in any entry today (the public metadata has no place for attributes). `path` is the file or folder that owns the attribute; `size` and `fnv64` cover the attribute's value bytes, which for `CSTR` and `MIMS` include the terminating zero byte |
+| `attr` | in the metadata of the entry at `path`, never an entry; not reported when `path` is a folder. `size` and `fnv64` cover the attribute's value bytes, which for `CSTR` and `MIMS` include the terminating zero byte |
 | `deleted` | `path` must not be listed |
 
 Each row was written from the bytes, link targets, modes and attribute values the generator had put into the staging tree, not from a reader's output. Row counts: 1697 rows; `file` 827, `empty` 345, `dir` 81, `symlink` 43, `attr` 354, `deleted` 47. The `deleted` rows also name some of the removed scaffolding (`fill`, `fill/x0000`, `ballast0`, `ballast1`, `ballast2`).

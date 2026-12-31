@@ -904,6 +904,10 @@ these cases (**DECISION 34**). "Strict test" is that of section 9.2.
    E = 512 N if B = 0, else E = 512 (N - 1) + B; B above 511 is invalid. E
    lies inside the input, and a header at E + g, 0 <= g <= 16, passes the
    strict test.
+   For a Windows program the same holds with E as the end of its image: in a
+   PE program the furthest end of a section's raw data, in an NE program the
+   furthest end of its segments with their relocations, its resources and
+   its table of non-resident names.
 2. **By name, DOS.** The first 96 bytes hold the letters "LH" in any case,
    followed within ten bytes by " SFX". The first header below offset 16,384
    that passes the strict test starts the archive. If none does, the first
@@ -919,12 +923,14 @@ Observed (EXPERIMENT, 139 real files):
 | LHarc 1.13 large, MZ | "LHarc's SFX 1.13L" at offset 37 | E + 1, once E + 6 (E = 1869) |
 | LHarc 1.12 to 1.14 small, `.COM` | "LHarc's SFX 1.13S", "LHARC SFX  v1.14" at offset 6 | 1260 or 1263 |
 | the same with a 32-byte MZ header | at offset 38 | 1295; E is the end of the file |
+| Windows, PE (8 files, 1997 to 2007) | none | E exactly (19456, 24576 or 27648) |
 | Amiga LhA, load file | "SFX!" at offset 44 | 5352 or 5596, behind an overlay block (`00 00 03 F5`) |
 
 The byte or bytes between E and the header in the LHarc 1.13 large form are
 a stored command name and its terminator.
 
-Windows self-extractors (NE, PE) are not recognised; no specimen was found.
+No NE self-extractor was found. The end of the image was checked on 8 real NE
+programs, to which an archive was joined.
 
 ### 9.4 Archives cut into numbered files
 

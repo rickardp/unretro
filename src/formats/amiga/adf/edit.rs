@@ -1,209 +1,266 @@
+mod disk;
+mod scan;
+
 use super::*;
-use crate::edit::{
-    ArchiveEditor, MemberData, MemberName, Payload,
-    budget::{Budget, limit_error},
+use crate::{
+    EditErrorKind,
+    edit::{
+        ArchiveEditor, MemberData, MemberName, Payload,
+        attributes::{AttributeEdits, FileAttributes, encode},
+        budget::{Budget, limit_error},
+    },
+    sanitize_path_component,
 };
+use disk::Disk;
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, BTreeSet},
     io::Write,
 };
 
-struct Record {
-    name: String,
-    blocks: Vec<u32>,
-    size: usize,
-    directory: bool,
-    locked: bool,
+// Longest name that AmigaDOS returns for an entry of a long name volume.
+const MAX_NEW_LONG_NAME_LEN: usize = 107;
+// Larger sizes are negative numbers to some software.
+const MAX_FILE_SIZE: usize = i32::MAX as usize;
+
+const T_DATA: u32 = 8;
+const T_CACHE: u32 = 33;
+const OFF_OWN: usize = 4;
+const OFF_COUNT: usize = 8;
+const OFF_FIRST: usize = 16;
+const OFF_CHECKSUM: usize = 20;
+const OFF_PROTECTION: usize = 320;
+const OFF_COMMENT: usize = 328;
+const OFF_REAL_ENTRY: usize = 468;
+const OFF_LINK_CHAIN: usize = 472;
+const OFF_PARENT: usize = 500;
+// Fields of the root block.
+const OFF_VOLUME_DATE: usize = 472;
+const OFF_USED_BLOCKS: usize = 468;
+
+const PROTECT_DELETE: u32 = 1;
+const PROTECT_WRITE: u32 = 4;
+const ARCHIVED: u32 = 16;
+
+// Block 0 and 1 have no bit in the bitmap. The first long of a bitmap block is
+// its checksum.
+const RESERVED: u32 = 2;
+const BITS_PER_BITMAP: u32 = 127 * 32;
+
+fn invalid(reason: &str) -> Error {
+    Error::invalid_format(format!("ADF: {reason}"))
 }
-pub(crate) struct AdfEditor {
-    records: Vec<Record>,
+
+struct Layout {
+    // Blocks of the volume. The image can be longer.
+    blocks: u32,
+    root: u32,
     ffs: bool,
+    international: bool,
+    long_names: bool,
+    cached: bool,
+    bitmap: Vec<u32>,
 }
-fn invalid() -> Error {
-    Error::invalid_format("inconsistent or unsupported ADF layout")
+
+impl Layout {
+    fn data_start(&self) -> usize {
+        if self.ffs { 0 } else { OFS_DATA_HEADER }
+    }
+
+    fn data_size(&self) -> usize {
+        BLOCK_SIZE - self.data_start()
+    }
+
+    fn date_at(&self, block: u32) -> usize {
+        if self.long_names && block != self.root {
+            OFF_LONG_DAYS
+        } else {
+            OFF_DAYS
+        }
+    }
+
+    fn name_at(&self) -> usize {
+        if self.long_names {
+            OFF_LONG_NAME_LEN
+        } else {
+            OFF_NAME_LEN
+        }
+    }
+
+    fn fold(&self, c: u8) -> u8 {
+        match c {
+            b'a'..=b'z' => c - 32,
+            0xe0..=0xfe if self.international && c != 0xf7 => c - 32,
+            _ => c,
+        }
+    }
+
+    // Offset of the slot of a name in the hash table of its directory.
+    fn slot(&self, name: &[u8]) -> usize {
+        let hash = name.iter().fold(name.len(), |hash, &c| {
+            (hash * 13 + usize::from(self.fold(c))) & 0x7ff
+        });
+        OFF_TABLE + hash % TABLE_ENTRIES * 4
+    }
+
+    // Names are equal by the rule of the volume when their keys are. Keys are
+    // in lower case, which the transaction needs to recognise fork paths.
+    fn key(&self, path: &str) -> String {
+        path.chars()
+            .map(|c| match c {
+                'A'..='Z' => c.to_ascii_lowercase(),
+                '\u{c0}'..='\u{de}' if self.international && c != '\u{d7}' => {
+                    char::from(c as u8 + 32)
+                }
+                _ => c,
+            })
+            .collect()
+    }
 }
-struct Index<'a, 'b> {
-    bytes: &'a [u8],
-    budget: &'b mut Budget,
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    File,
+    Directory,
+    Link,
+}
+
+struct Record {
+    // As the reader shows it.
+    name: String,
+    addressable: bool,
+    kind: Kind,
+    block: u32,
+    parent: u32,
+    size: usize,
+    data: Vec<u32>,
+    // Extension blocks of a file, cache blocks of a directory.
+    lists: Vec<u32>,
+    comment: Option<u32>,
+    // Protected against writing, itself or by a directory above it.
+    locked: bool,
+    // Itself protected against deletion.
+    undeletable: bool,
+    // A directory above it is protected against writing.
+    inside_locked: bool,
+}
+
+struct Directory {
+    block: u32,
+    writable: bool,
+}
+
+pub(crate) struct AdfEditor {
+    layout: Layout,
+    // Every directory comes after its contents.
+    records: Vec<Record>,
+    // By key; the root is the empty one.
+    directories: BTreeMap<String, Directory>,
+    // Files and directories that hard links point at.
+    linked: BTreeSet<u32>,
     used: Vec<bool>,
-    names: HashSet<String>,
-    editor: AdfEditor,
+    // Counts the folders that a commit creates.
+    budget: Budget,
+}
+
+fn latin1(name: &str) -> Vec<u8> {
+    name.chars().filter_map(|c| u8::try_from(c).ok()).collect()
+}
+
+// A path inside `parent`, which is a key and empty for the root.
+fn child_key(layout: &Layout, parent: &str, name: &str) -> String {
+    join_path(parent, &layout.key(name))
 }
 
 impl AdfEditor {
-    pub(crate) fn open(bytes: &[u8], budget: &mut Budget) -> Result<Self> {
-        if ![1760 * 512, 3520 * 512].contains(&bytes.len()) || bytes[3] > 3 {
+    fn max_name(&self) -> usize {
+        if self.layout.long_names {
+            MAX_NEW_LONG_NAME_LEN
+        } else {
+            MAX_NAME_LEN
+        }
+    }
+
+    // Directory caches store 16 bits.
+    fn max_day(&self) -> u32 {
+        if self.layout.cached {
+            u16::MAX.into()
+        } else {
+            u32::MAX
+        }
+    }
+
+    // The deepest stored directory above `path`, and the rest of the path.
+    fn split_stored<'p>(&self, path: &'p str) -> (&Directory, &'p str) {
+        path.rmatch_indices('/')
+            .find_map(|(i, _)| {
+                let directory = self.directories.get(&self.layout.key(&path[..i]))?;
+                Some((directory, &path[i + 1..]))
+            })
+            .unwrap_or_else(|| (&self.directories[""], path))
+    }
+
+    fn check_links(&self, i: usize, edits_directory: bool) -> Result<()> {
+        let r = &self.records[i];
+        if r.kind == Kind::Link {
+            return Err(Error::unsupported("Amiga link"));
+        }
+        if self.linked.contains(&r.block) {
             return Err(Error::unsupported(
-                "expected an OFS or FFS floppy without a directory cache",
+                "Amiga file or folder with hard links to it",
             ));
         }
-        let root = find_root_block(bytes).ok_or_else(invalid)?;
-        let r = block(bytes, root).unwrap();
-        if be32(r, 312) != u32::MAX || r[320..420].iter().any(|b| *b != 0) || be32(r, 504) != 0 {
-            return Err(invalid());
-        }
-        let mut ix = Index {
-            bytes,
-            budget,
-            used: vec![false; bytes.len() / 512],
-            names: HashSet::new(),
-            editor: Self {
-                records: Vec::new(),
-                ffs: bytes[3] & 1 != 0,
-            },
-        };
-        let map = ix.claim(be32(r, 316))?;
-        if !checksum_ok(map) {
-            return Err(invalid());
-        }
-        ix.claim(root)?;
-        ix.dir("", root, r, 0, false)?;
-        for (n, &used) in ix.used.iter().enumerate().skip(2) {
-            let i = n - 2;
-            let free = be32(map, 4 + 4 * (i / 32)) & (1u32 << (i % 32)) != 0;
-            if free == used {
-                return Err(invalid());
-            }
-        }
-        Ok(ix.editor)
-    }
-}
-
-impl<'a> Index<'a, '_> {
-    fn claim(&mut self, n: u32) -> Result<&'a [u8]> {
-        if n < 2 || std::mem::replace(self.used.get_mut(n as usize).ok_or_else(invalid)?, true) {
-            return Err(invalid());
-        }
-        block(self.bytes, n).ok_or_else(invalid)
-    }
-    fn dir(
-        &mut self,
-        parent: &str,
-        dir: u32,
-        table: &[u8],
-        depth: u32,
-        protected: bool,
-    ) -> Result<()> {
-        if depth >= MAX_DIR_DEPTH {
-            return Err(invalid());
-        }
-        for slot in 0..TABLE_ENTRIES {
-            let mut number = be32(table, OFF_TABLE + slot * 4);
-            while number != 0 {
-                let h = self.claim(number)?;
-                if !checksum_ok(h)
-                    || be32(h, 0) != T_HEADER
-                    || be32(h, 4) != number
-                    || be32(h, 500) != dir
-                {
-                    return Err(invalid());
-                }
-                let n = h[OFF_NAME_LEN] as usize;
-                if !(1..=30).contains(&n) {
-                    return Err(invalid());
-                }
-                let raw = &h[OFF_NAME_LEN + 1..OFF_NAME_LEN + 1 + n];
-                let name = std::str::from_utf8(raw).map_err(|_| invalid())?;
-                if !raw.is_ascii()
-                    || name == "."
-                    || name == ".."
-                    || name.contains(['/', ':', '\\'])
-                    || name.chars().any(|c| c.is_control())
-                {
-                    return Err(invalid());
-                }
-                let hash = raw.iter().fold(n, |v, b| {
-                    (v * 13 + usize::from(b.to_ascii_uppercase())) & 0x7ff
-                }) % TABLE_ENTRIES;
-                if hash != slot {
-                    return Err(invalid());
-                }
-                let name = join_path(parent, name);
-                self.budget.charge(1, name.len(), 0)?;
-                if !self.names.insert(name.to_ascii_lowercase()) {
-                    return Err(invalid());
-                }
-                let locked = protected || be32(h, 320) & 4 != 0;
-                let kind = sec_type(h);
-                let size = be32(h, OFF_BYTE_SIZE) as usize;
-                let blocks = match kind {
-                    ST_USERDIR => {
-                        self.dir(&name, number, h, depth + 1, locked)?;
-                        Vec::new()
-                    }
-                    ST_FILE => self.file(number, h, size)?,
-                    _ => return Err(Error::unsupported("ADF links or special records")),
-                };
-                self.editor.records.push(Record {
-                    name,
-                    blocks,
-                    size,
-                    directory: kind == ST_USERDIR,
-                    locked,
-                });
-                number = be32(h, OFF_HASH_CHAIN);
-            }
+        if edits_directory && self.linked.contains(&r.parent) {
+            return Err(Error::unsupported(
+                "entry of an Amiga folder with hard links to it",
+            ));
         }
         Ok(())
     }
-    fn file(&mut self, head: u32, header: &[u8], size: usize) -> Result<Vec<u32>> {
-        let step = if self.editor.ffs { 512 } else { 488 };
-        let mut remaining = size.div_ceil(step);
-        let mut blocks = Vec::new();
-        let mut list = header;
-        loop {
-            let n = remaining.min(TABLE_ENTRIES);
-            if be32(list, 8) as usize != n {
-                return Err(invalid());
-            }
-            for i in 0..n {
-                let pointer = be32(list, OFF_TABLE_LAST - 4 * i);
-                let data = self.claim(pointer)?;
-                if !self.editor.ffs {
-                    let count = (size - blocks.len() * step).min(step);
-                    if !checksum_ok(data)
-                        || be32(data, 0) != 8
-                        || be32(data, 4) != head
-                        || be32(data, 8) as usize != blocks.len() + 1
-                        || be32(data, 12) as usize != count
-                    {
-                        return Err(invalid());
-                    }
-                    if let Some(&last) = blocks.last() {
-                        if be32(block(self.bytes, last).unwrap(), 16) != pointer {
-                            return Err(invalid());
-                        }
-                    }
+
+    fn check_delete(&self, i: usize) -> Result<()> {
+        self.check_links(i, true)?;
+        let r = &self.records[i];
+        if r.undeletable || r.inside_locked {
+            return Err(Error::unsupported(
+                "Amiga entry that is protected against deletion or in a write-protected folder",
+            ));
+        }
+        Ok(())
+    }
+
+    fn add_entries(&self, disk: &mut Disk<'_>, adds: &[(String, Vec<u8>)]) -> Result<()> {
+        let mut budget = self.budget.child();
+        let mut created = BTreeMap::<String, u32>::new();
+        for (path, data) in adds {
+            let folder = path.ends_with('/');
+            let mut parts = path.trim_end_matches('/').split('/').peekable();
+            let mut parent = self.layout.root;
+            let mut key = String::new();
+            while let Some(name) = parts.next() {
+                key = child_key(&self.layout, &key, name);
+                let last = parts.peek().is_none();
+                if last && !folder {
+                    let block = disk.create(parent, &latin1(name), ST_FILE)?;
+                    disk.store(block, &Payload::Slice(data), Vec::new(), Vec::new())?;
+                    disk.cache_entry(parent, block)?;
+                    continue;
                 }
-                blocks.push(pointer);
-            }
-            remaining -= n;
-            let ext = be32(list, OFF_EXTENSION);
-            if remaining == 0 {
-                if ext != 0 {
-                    return Err(invalid());
-                }
-                break;
-            }
-            list = self.claim(ext)?;
-            if !checksum_ok(list)
-                || be32(list, 0) != T_LIST
-                || be32(list, 4) != ext
-                || sec_type(list) != ST_FILE
-                || be32(list, 500) != head
-            {
-                return Err(invalid());
+                let stored = self.directories.get(&key).map(|d| d.block);
+                parent = if let Some(block) = stored.or_else(|| created.get(&key).copied()) {
+                    block
+                } else {
+                    // The transaction counts what is staged on its own.
+                    if !last {
+                        budget.charge(1, key.len(), 0)?;
+                    }
+                    let block = disk.create(parent, &latin1(name), ST_USERDIR)?;
+                    disk.cache_entry(parent, block)?;
+                    created.insert(key.clone(), block);
+                    block
+                };
             }
         }
-        if !self.editor.ffs
-            && (be32(header, 16) != blocks.first().copied().unwrap_or(0)
-                || blocks
-                    .last()
-                    .is_some_and(|&n| be32(block(self.bytes, n).unwrap(), 16) != 0))
-        {
-            return Err(invalid());
-        }
-        Ok(blocks)
+        Ok(())
     }
 }
 
@@ -212,39 +269,119 @@ impl ArchiveEditor for AdfEditor {
         Box::new(self.records.iter().map(|r| MemberName {
             path: &r.name,
             alternate: None,
-            directory: r.directory,
-            lossless: true,
+            directory: r.kind == Kind::Directory,
+            lossless: r.addressable,
         }))
     }
     fn key(&self, name: &str) -> String {
-        name.to_ascii_lowercase()
+        self.layout.key(name)
     }
-    fn validate_add(&self, _: &str) -> Result<()> {
-        Err(Error::unsupported("adding files to ADF"))
+    fn validate_add(&self, path: &str) -> Result<()> {
+        let fail = |reason: &str| Err(Error::edit(EditErrorKind::InvalidPath, path, reason));
+        if path.split('/').count() > MAX_DIR_DEPTH as usize {
+            return fail("folders are nested too deeply");
+        }
+        let (directory, rest) = self.split_stored(path);
+        for name in rest.split('/') {
+            if name
+                .chars()
+                .any(|c| u32::from(c) > 0xff || c.is_control() || c == ':')
+            {
+                return fail("expected names in Latin-1 without colons and control characters");
+            }
+            let (len, max) = (name.chars().count(), self.max_name());
+            if len > max {
+                return fail(&format!("names on this volume have up to {max} characters"));
+            }
+        }
+        if !directory.writable {
+            return fail("the folder is write-protected");
+        }
+        if self.linked.contains(&directory.block) {
+            return fail("the folder has hard links to it");
+        }
+        Ok(())
+    }
+    fn validate_add_data(&self, _: &str, data: &[u8]) -> Result<()> {
+        self.validate_size(0, data.len())
+    }
+    fn validate_add_directory(&self, path: &str) -> Result<()> {
+        if path.split('/').count() >= MAX_DIR_DEPTH as usize {
+            return Err(Error::edit(
+                EditErrorKind::InvalidPath,
+                path,
+                "folders are nested too deeply",
+            ));
+        }
+        Ok(())
+    }
+    fn can_delete_directory(&self, i: usize) -> Result<()> {
+        self.check_delete(i)
+    }
+    fn can_delete(&self, i: usize) -> Result<()> {
+        self.check_delete(i)
     }
     fn can_replace(&self, i: usize) -> Result<()> {
-        if self.records[i].directory || self.records[i].locked {
+        self.check_links(i, false)?;
+        if self.records[i].kind != Kind::File || self.records[i].locked {
             return Err(Error::unsupported(
                 "directory or write-protected Amiga file",
             ));
         }
         Ok(())
     }
-    fn validate_size(&self, i: usize, len: usize) -> Result<()> {
-        if self.records[i].size != len {
-            return Err(Error::unsupported("ADF replacement must keep its size"));
+    fn validate_size(&self, _: usize, len: usize) -> Result<()> {
+        if len > MAX_FILE_SIZE {
+            return Err(limit_error("ADF file size"));
         }
         Ok(())
     }
+    fn check_attributes(
+        &self,
+        _: &[u8],
+        _: Option<usize>,
+        attributes: &FileAttributes,
+    ) -> Result<FileAttributes> {
+        encode::check_modified(attributes, |time| encode::amiga(time, self.max_day()))
+    }
+    fn set_attributes(
+        &self,
+        mut archive: Vec<u8>,
+        mut edits: AttributeEdits,
+        budget: &mut Budget,
+    ) -> Result<Vec<u8>> {
+        let written = Self::open(&archive, budget)?;
+        let mut disk = Disk::new(&written, &archive);
+        for r in written.records.iter().filter(|r| r.kind == Kind::File) {
+            let Some(time) = edits.take(&written, &r.name).and_then(|a| a.modified) else {
+                continue;
+            };
+            // An equal time can hold more ticks than `time` tells.
+            if header_time(disk.block(r.block), self.layout.long_names) != Some(time) {
+                disk.set_date(r.block, encode::amiga(time, self.max_day())?);
+                disk.cache_entry(r.parent, r.block)?;
+            }
+        }
+        edits.finish()?;
+        for (block, contents) in disk.finish()? {
+            archive[block as usize * BLOCK_SIZE..][..BLOCK_SIZE].copy_from_slice(&*contents);
+        }
+        Ok(archive)
+    }
     fn member(&self, bytes: &[u8], i: usize, limit: u64) -> Result<MemberData> {
         let r = &self.records[i];
+        if r.kind != Kind::File {
+            return Err(Error::unsupported("Amiga link or folder"));
+        }
         if r.size as u64 > limit {
             return Err(limit_error("decoded ADF file"));
         }
-        let mut contents = Vec::with_capacity(r.size);
-        let start = if self.ffs { 0 } else { 24 };
-        for &id in &r.blocks {
-            let payload = &block(bytes, id).unwrap()[start..];
+        let mut contents = Vec::new();
+        contents
+            .try_reserve_exact(r.size)
+            .map_err(|_| limit_error("decoded ADF file"))?;
+        for &id in &r.data {
+            let payload = &block(bytes, id).unwrap()[self.layout.data_start()..];
             contents.extend_from_slice(&payload[..payload.len().min(r.size - contents.len())]);
         }
         Ok(MemberData::Owned(contents))
@@ -253,35 +390,35 @@ impl ArchiveEditor for AdfEditor {
         &self,
         bytes: &[u8],
         changes: &BTreeMap<usize, Payload<'_>>,
-        _: &[(String, Vec<u8>)],
-        _deleted: &std::collections::BTreeSet<usize>,
+        adds: &[(String, Vec<u8>)],
+        deleted: &BTreeSet<usize>,
         out: &mut dyn Write,
     ) -> Result<()> {
-        // DD/HD floppy images are at most 1.76 MiB.
-        let mut image = bytes.to_vec();
-        let start = if self.ffs { 0 } else { 24 };
-        for (&i, p) in changes {
-            self.validate_size(i, p.len())?;
-            let mut contents = Vec::with_capacity(p.len());
-            p.write_to(&mut contents)?;
-            for (&id, src) in self.records[i]
-                .blocks
-                .iter()
-                .zip(contents.chunks(512 - start))
-            {
-                let offset = id as usize * 512;
-                let b = &mut image[offset..offset + 512];
-                b[start..start + src.len()].copy_from_slice(src);
-                if !self.ffs {
-                    b[20..24].fill(0);
-                    let sum = (0..512)
-                        .step_by(4)
-                        .fold(0u32, |s, n| s.wrapping_sub(be32(b, n)));
-                    b[20..24].copy_from_slice(&sum.to_be_bytes());
-                }
-            }
+        let mut disk = Disk::new(self, bytes);
+        // Contents go before their directory, as in `records`.
+        for &i in deleted {
+            disk.delete(&self.records[i])?;
         }
-        out.write_all(&image)?;
+        // Free everything that can be freed before anything is allocated.
+        disk.write_caches()?;
+        for (&i, data) in changes {
+            self.validate_size(i, data.len())?;
+            disk.shrink(&self.records[i], data.len());
+        }
+        for (&i, data) in changes {
+            let r = &self.records[i];
+            disk.store(r.block, data, r.data.clone(), r.lists.clone())?;
+            disk.cache_entry(r.parent, r.block)?;
+        }
+        self.add_entries(&mut disk, adds)?;
+        let mut at = 0;
+        for (block, contents) in disk.finish()? {
+            let start = block as usize * BLOCK_SIZE;
+            out.write_all(&bytes[at..start])?;
+            out.write_all(&*contents)?;
+            at = start + BLOCK_SIZE;
+        }
+        out.write_all(&bytes[at..])?;
         Ok(())
     }
 }

@@ -59,11 +59,42 @@ fn replaces_contiguous_ufs1_file() {
     assert!(Loader::from_bytes(dirty, "unix.img").edit().is_err());
 }
 #[cfg(feature = "beos")]
+fn bfs_attributes(image: &[u8]) -> Vec<(String, Vec<unretro::ExtendedAttribute>)> {
+    let mut found = Vec::new();
+    Loader::from_bytes(image.to_vec(), "be.img")
+        .with_max_depth(1)
+        .visit(EntryType::All, |e| {
+            if let Some(list) = e.metadata.and_then(|m| m.extended_attributes.as_ref()) {
+                found.push((e.path.to_string(), list.to_vec()));
+            }
+            Ok(VisitAction::Handled)
+        })
+        .unwrap();
+    found
+}
+
+#[cfg(feature = "beos")]
+#[test]
+fn bfs_files_with_attributes_are_only_copied() {
+    let bytes = image(include_bytes!("../testdata/bfs/bs4096.img.gz"));
+    let mut tx = Loader::from_bytes(bytes.clone(), "be.img").edit().unwrap();
+    for path in ["Attrs/typed.txt", "Attrs/large.bin"] {
+        assert!(
+            matches!(tx.replace(path, []), Err(unretro::Error::Edit(e)) if e.kind == unretro::EditErrorKind::UnsupportedMember)
+        );
+    }
+    assert!(tx.commit_bytes().unwrap() == bytes);
+}
+
+#[cfg(feature = "beos")]
 #[test]
 fn replaces_contiguous_bfs_file() {
     let gz = include_bytes!("../testdata/bfs/bs4096.img.gz");
     let bytes = image(gz);
-    let _updated = replace(bytes.clone(), "be.img", "Docs/readme.txt");
+    let updated = replace(bytes.clone(), "be.img", "Docs/readme.txt");
+    let before = bfs_attributes(&bytes);
+    assert_eq!(before.len(), 4);
+    assert_eq!(bfs_attributes(&updated), before);
     let mut dirty = bytes;
     dirty[512 + 96] ^= 1;
     assert!(Loader::from_bytes(dirty, "be.img").edit().is_err());

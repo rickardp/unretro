@@ -1,18 +1,18 @@
 //! Be File System (`BFS1`) volumes.
 //!
 //! Read-only: regular files reachable from the root directory are listed with
-//! their Unix mode. Symbolic links, special nodes, attributes and indices are
-//! not listed. The format is described in `docs/bfs/bfs.md`.
+//! their Unix mode and attributes. Symbolic links, special nodes and indices
+//! are not listed. The format is described in `docs/bfs/bfs.md`.
 
 #[cfg(feature = "edit")]
 pub(crate) mod edit;
 
-use crate::compat::{Cow, FastMap, String, Vec, format, vec};
+use crate::compat::{Arc, Cow, FastMap, String, Vec, format, vec};
 use crate::error::{Error, Result};
 use crate::format::ContainerFormat;
 use crate::limits::{OutputBudget, prealloc_hint};
 use crate::sanitize_archive_path;
-use crate::{Container, ContainerInfo, Entry, Metadata, Timestamp};
+use crate::{Container, ContainerInfo, Entry, ExtendedAttribute, Metadata, Timestamp};
 
 // =============================================================================
 // Constants
@@ -57,10 +57,19 @@ const OFF_INODE_FLAGS: usize = 24;
 // Seconds since 1970 UTC in the upper 48 bits (bfs.md 5.4).
 const OFF_INODE_MODIFIED: usize = 36;
 const OFF_INODE_SIZE: usize = 64;
+const OFF_ATTRIBUTES: usize = 52;
+const OFF_TYPE: usize = 60;
 const OFF_DIRECT: usize = 72;
 const OFF_INDIRECT: usize = 176;
 const OFF_DOUBLE_INDIRECT: usize = 192;
 const OFF_STREAM_SIZE: usize = 208;
+const OFF_SMALL_DATA: usize = 232;
+
+const ITEM_HEADER: usize = 8;
+// Header, three zero bytes after the name and one after the value.
+const ITEM_OVERHEAD: usize = 12;
+// The i-node's own file name is kept as an item with this name.
+const FILE_NAME_ITEM: &[u8] = &[0x13];
 
 const DIRECT_RUNS: usize = 12;
 const RUN_LEN: usize = 8;
@@ -91,8 +100,8 @@ const MAX_TREE_DEPTH: u32 = 16;
 
 const MAX_DIR_DEPTH: u32 = 128;
 
-// Charged per listed file on top of its path and data, so that a directory
-// of empty files cannot cost far more memory than the image it came from.
+// Charged per listed file on top of its path and data, and per attribute, so
+// that a directory of empty files cannot cost far more memory than the image it came from.
 const ENTRY_OVERHEAD: usize = 64;
 
 const OVER_BUDGET: &str = "exceeds the size budget for this image";
@@ -600,6 +609,8 @@ struct BfsFileEntry {
     data: Vec<u8>,
     mode: u32,
     modified: i64,
+    inode: u64,
+    attributes: Arc<[ExtendedAttribute]>,
 }
 
 #[derive(Default)]
@@ -878,7 +889,7 @@ impl<'v, 'a> Walk<'v, 'a> {
                     });
                 }
             }
-            Kind::File => self.read_file(child, &dir.path, key, mode),
+            Kind::File => self.read_file(value, child, &dir.path, key, mode),
         }
     }
 
@@ -899,7 +910,7 @@ impl<'v, 'a> Walk<'v, 'a> {
         TreeFile::open(volume.order, pieces, size)
     }
 
-    fn read_file(&mut self, inode: &'a [u8], dir_path: &str, key: &[u8], mode: u32) {
+    fn read_file(&mut self, number: u64, inode: &'a [u8], dir_path: &str, key: &[u8], mode: u32) {
         let volume = self.volume;
         let size = match volume.stream_size(inode) {
             Ok(size) => size,
@@ -932,6 +943,8 @@ impl<'v, 'a> Walk<'v, 'a> {
                 data,
                 mode,
                 modified: volume.order.i64(inode, OFF_INODE_MODIFIED) >> 16,
+                inode: number,
+                attributes: Arc::default(),
             }),
             Err(_) if over_budget => {
                 self.exhausted = true;
@@ -941,6 +954,30 @@ impl<'v, 'a> Walk<'v, 'a> {
             // No zero filling and no short files.
             Err(what) => self.damage.note(|| format!("'{path}' {what}")),
         }
+    }
+
+    // After the files, from what they left of the budget, so that attributes
+    // never cost a file.
+    fn read_attributes(&mut self) {
+        self.exhausted = false;
+        let mut entries = core::mem::take(&mut self.entries);
+        for entry in &mut entries {
+            if self.exhausted {
+                break;
+            }
+            let Some(inode) = self.volume.inode(entry.inode) else {
+                continue;
+            };
+            let mut attributes = Attributes {
+                walk: self,
+                path: &entry.path,
+                found: Vec::new(),
+            };
+            attributes.small_data(inode);
+            attributes.directory(inode);
+            entry.attributes = attributes.finish();
+        }
+        self.entries = entries;
     }
 
     // Two entries can still share a path: a damaged directory may hold one
@@ -956,6 +993,181 @@ impl<'v, 'a> Walk<'v, 'a> {
             repeated
         });
     }
+}
+
+// =============================================================================
+// Attributes
+// =============================================================================
+
+// Reads the attributes of one file (bfs.md section 7).
+struct Attributes<'w, 'v, 'a> {
+    walk: &'w mut Walk<'v, 'a>,
+    // Path of the file, for diagnostics.
+    path: &'w str,
+    found: Vec<ExtendedAttribute>,
+}
+
+impl<'a> Attributes<'_, '_, 'a> {
+    fn damaged(&mut self, key: &[u8], what: &str) {
+        let path = self.path;
+        self.walk
+            .damage
+            .note(|| format!("attribute '{}' of '{path}' {what}", shown_name(key)));
+    }
+
+    // Charges the name in the form it is kept in: escapes make it longer.
+    fn charge_new(&mut self, key: &[u8], value_len: usize) -> bool {
+        self.charge(key, ENTRY_OVERHEAD + name_text(key).len() + value_len)
+    }
+
+    // False when the budget is used up; that is noted once.
+    fn charge(&mut self, key: &[u8], bytes: usize) -> bool {
+        if self.walk.exhausted {
+            return false;
+        }
+        if self.walk.budget.charge(bytes, "BFS").is_err() {
+            self.walk.exhausted = true;
+            self.damaged(key, "and later ones exceed the size budget for this image");
+            return false;
+        }
+        true
+    }
+
+    fn add(&mut self, key: &[u8], type_code: u32, value: Vec<u8>) {
+        self.found.push(ExtendedAttribute::new(
+            name_text(key),
+            Some(type_code),
+            value,
+        ));
+    }
+
+    fn small_data(&mut self, inode: &'a [u8]) {
+        let order = self.walk.volume.order;
+        let mut rest = &inode[OFF_SMALL_DATA..];
+        while rest.len() >= ITEM_HEADER {
+            let name_len = usize::from(order.u16(rest, 4));
+            let value_len = usize::from(order.u16(rest, 6));
+            if name_len == 0 {
+                return;
+            }
+            let Some((item, after)) = rest.split_at_checked(name_len + value_len + ITEM_OVERHEAD)
+            else {
+                let path = self.path;
+                return self
+                    .walk
+                    .damage
+                    .note(|| format!("'{path}' has a damaged small-data area"));
+            };
+            rest = after;
+            let name = &item[ITEM_HEADER..ITEM_HEADER + name_len];
+            if name == FILE_NAME_ITEM {
+                continue;
+            }
+            if !valid_attribute_name(name) {
+                self.damaged(name, "has an invalid name");
+                continue;
+            }
+            let value = &item[item.len() - 1 - value_len..item.len() - 1];
+            if !self.charge_new(name, value_len) {
+                return;
+            }
+            self.add(name, order.u32(item, 0), value.to_vec());
+        }
+    }
+
+    fn directory(&mut self, inode: &'a [u8]) {
+        let volume = self.walk.volume;
+        let run = &inode[OFF_ATTRIBUTES..OFF_ATTRIBUTES + RUN_LEN];
+        if is_zero_run(run) {
+            return;
+        }
+        let tree = match volume.run_blocks(run) {
+            Some((number, 1)) => volume.inode(number),
+            _ => None,
+        }
+        .filter(|dir| volume.order.u32(dir, OFF_INODE_MODE) & S_ATTR_DIR != 0)
+        .ok_or("is not a valid i-node")
+        .and_then(|dir| self.walk.open_tree(dir));
+        let path = self.path;
+        match tree {
+            Ok(tree) => tree.enumerate(&mut |item| {
+                match item {
+                    Item::Entry(key, value) => self.entry(key, value),
+                    Item::Damaged(offset, what) => self.walk.damage.note(|| {
+                        format!("attribute directory of '{path}': tree node {offset} {what}")
+                    }),
+                }
+                !self.walk.exhausted
+            }),
+            Err(what) => self
+                .walk
+                .damage
+                .note(|| format!("attribute directory of '{path}' {what}")),
+        }
+    }
+
+    fn entry(&mut self, key: &[u8], number: u64) {
+        let volume = self.walk.volume;
+        if !valid_attribute_name(key) {
+            return self.damaged(key, "has an invalid name");
+        }
+        // Numbers with the duplicate bits set lie outside every volume.
+        let Some(inode) = volume
+            .inode(number)
+            .filter(|inode| volume.order.u32(inode, OFF_INODE_MODE) & S_ATTR != 0)
+        else {
+            return self.damaged(key, "names an invalid i-node");
+        };
+        let size = match volume.stream_size(inode) {
+            Ok(size) => size,
+            Err(what) => return self.damaged(key, what),
+        };
+        if !self.charge_new(key, 0) {
+            return;
+        }
+        let mut value = Vec::with_capacity(prealloc_hint(size));
+        let read = volume.walk_stream(inode, size, &mut |bytes| {
+            if !self.charge(key, bytes.len()) {
+                return Err(OVER_BUDGET);
+            }
+            value.extend_from_slice(bytes);
+            Ok(())
+        });
+        match read {
+            Ok(()) => self.add(key, volume.order.u32(inode, OFF_TYPE), value),
+            Err(_) if self.walk.exhausted => {}
+            Err(what) => self.damaged(key, what),
+        }
+    }
+
+    // A name belongs to one attribute; the first one found is kept.
+    fn finish(mut self) -> Arc<[ExtendedAttribute]> {
+        self.found.sort_by(|a, b| a.name.cmp(&b.name));
+        let (damage, path) = (&mut self.walk.damage, self.path);
+        self.found.dedup_by(|later, first| {
+            let repeated = later.name == first.name;
+            if repeated {
+                damage.note(|| {
+                    format!(
+                        "attribute '{}' of '{path}' is stored more than once",
+                        first.name.escape_debug()
+                    )
+                });
+            }
+            repeated
+        });
+        self.found.into()
+    }
+}
+
+// For messages: unlike a path, a name can hold control characters.
+fn shown_name(key: &[u8]) -> String {
+    name_text(key).escape_debug().collect()
+}
+
+// `/` is allowed: names like `BEOS:L:text/html` hold a MIME type.
+fn valid_attribute_name(name: &[u8]) -> bool {
+    !name.is_empty() && name.len() <= MAX_NAME_LEN && !name.contains(&0)
 }
 
 const HEX: &[u8; 16] = b"0123456789ABCDEF";
@@ -1089,6 +1301,7 @@ impl BfsContainer {
         // of two entries with one path is the first.
         walk.entries.sort_by(|a, b| a.path.cmp(&b.path));
         walk.drop_repeated_paths();
+        walk.read_attributes();
         let entries = walk.entries;
 
         let name_index = crate::formats::PathIndex::new(entries.iter().map(|e| e.path.as_str()));
@@ -1112,7 +1325,8 @@ impl Container for BfsContainer {
             let path = format!("{}/{}", self.prefix, sanitize_archive_path(&entry.path));
             let metadata = Metadata::new()
                 .with_mode(unix_mode(entry.mode))
-                .with_modified(Some(Timestamp::utc(entry.modified)));
+                .with_modified(Some(Timestamp::utc(entry.modified)))
+                .with_extended_attributes(entry.attributes.clone());
             let e = Entry::new(&path, &self.prefix, &entry.data).with_metadata(&metadata);
 
             if !visitor(&e)? {
@@ -1354,6 +1568,38 @@ mod tests {
             self.tree(DIR | S_STR_INDEX, &[leaf], 1024)
         }
 
+        // Fills the start of the small-data area; returns the offset behind it.
+        fn small_data(&mut self, inode: u64, items: &[(&[u8; 4], &[u8], &[u8])]) -> usize {
+            let mut at = self.at(inode) + OFF_SMALL_DATA;
+            for (code, name, value) in items {
+                self.w32(at, u32::from_be_bytes(**code));
+                put16(self.order, &mut self.data, at + 4, name.len() as u16);
+                put16(self.order, &mut self.data, at + 6, value.len() as u16);
+                let name_at = at + ITEM_HEADER;
+                self.data[name_at..name_at + name.len()].copy_from_slice(name);
+                let value_at = name_at + name.len() + 3;
+                self.data[value_at..value_at + value.len()].copy_from_slice(value);
+                at = value_at + value.len() + 1;
+            }
+            assert!(at <= self.at(inode) + self.bs);
+            at
+        }
+
+        fn attribute(&mut self, code: &[u8; 4], value: &[u8]) -> u64 {
+            let inode = self.file_with_mode(0o100_666 | S_ATTR, value);
+            let at = self.at(inode);
+            self.w32(at + OFF_TYPE, u32::from_be_bytes(*code));
+            inode
+        }
+
+        fn attribute_dir(&mut self, file: u64, entries: &[(&[u8], u64)]) -> u64 {
+            let leaf = node(self.order, entries, -1);
+            let dir = self.tree(0o040_666 | S_ATTR_DIR | S_STR_INDEX, &[leaf], 1024);
+            let at = self.at(file);
+            self.w_run(at + OFF_ATTRIBUTES, dir, 1);
+            dir
+        }
+
         // Stream offset 1024 of a single-leaf directory made by `dir`.
         fn leaf_at(&self, dir: u64) -> usize {
             let run = self.at(dir) + OFF_DIRECT;
@@ -1397,6 +1643,298 @@ mod tests {
 
     fn damage(container: &BfsContainer) -> &str {
         container.damage.as_deref().unwrap_or("")
+    }
+
+    // Name, type code as text and value of each attribute of the file `path`.
+    fn attributes(container: &BfsContainer, path: &str) -> Vec<(String, String, Vec<u8>)> {
+        let mut found = None;
+        container
+            .visit(&mut |entry| {
+                if entry.path == format!("vol/{path}") {
+                    let list = entry
+                        .metadata
+                        .and_then(|m| m.extended_attributes.as_deref())
+                        .unwrap_or_default();
+                    found = Some(
+                        list.iter()
+                            .map(|a| {
+                                let code = a.type_code_text().unwrap();
+                                (a.name.clone(), code, a.value.clone())
+                            })
+                            .collect(),
+                    );
+                }
+                Ok(true)
+            })
+            .unwrap();
+        found.unwrap_or_else(|| panic!("{path} is not listed"))
+    }
+
+    fn attribute(name: &str, code: &str, value: &[u8]) -> (String, String, Vec<u8>) {
+        (name.into(), code.into(), value.to_vec())
+    }
+
+    // f: two attributes in the i-node, two in an attribute directory.
+    fn with_attributes(order: Order, bs: usize) -> (Img, u64, u64) {
+        let mut img = Img::small(order, bs);
+        let file = img.file(b"data");
+        img.small_data(
+            file,
+            &[
+                (b"MIMS", b"BEOS:TYPE", b"text/plain\0"),
+                (b"CSTR", FILE_NAME_ITEM, b"f"),
+                (b"LONG", b"demo:n", &[1, 2, 3, 4]),
+            ],
+        );
+        let icon = img.attribute(b"ICON", &pattern(2 * bs + 5));
+        let empty = img.attribute(b"RAWT", b"");
+        let dir = img.attribute_dir(file, &[(b"BEOS:L:text/html", icon), (b"caf\xE9", empty)]);
+        (img, file, dir)
+    }
+
+    #[test]
+    fn attributes_are_read_from_the_inode_and_the_attribute_directory() {
+        for order in ORDERS {
+            for bs in BLOCK_SIZES {
+                let (mut img, file, _) = with_attributes(order, bs);
+                let plain = img.file(b"plain");
+                let root = img.dir(&[(b"f", file), (b"plain", plain)]);
+                let c = open(&img.finish(root));
+                assert_eq!(c.damage, None, "{order:?} {bs}");
+                assert_eq!(paths(&c), ["f", "plain"]);
+                assert_eq!(
+                    attributes(&c, "f"),
+                    [
+                        attribute("BEOS:L:text/html", "ICON", &pattern(2 * bs + 5)),
+                        attribute("BEOS:TYPE", "MIMS", b"text/plain\0"),
+                        attribute("caf%E9", "RAWT", b""),
+                        // As stored, whatever the byte order.
+                        attribute("demo:n", "LONG", &[1, 2, 3, 4]),
+                    ],
+                    "{order:?} {bs}"
+                );
+                assert!(attributes(&c, "plain").is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn small_data_may_end_with_a_free_space_item_or_with_the_inode() {
+        let mut img = Img::small(Order::Big, 1024);
+        let free = img.file(b"");
+        let at = img.small_data(free, &[(b"CSTR", b"a", b"1")]);
+        let left = img.at(free) + 1024 - at;
+        put16(Order::Big, &mut img.data, at + 6, (left - 12) as u16);
+
+        let full = img.file(b"");
+        let rest = [7u8; 1024 - OFF_SMALL_DATA - 13 - 13];
+        let at = img.small_data(full, &[(b"CSTR", b"a", b""), (b"RAWT", b"b", &rest)]);
+        assert_eq!(at, img.at(full) + 1024);
+
+        let root = img.dir(&[(b"free", free), (b"full", full)]);
+        let c = open(&img.finish(root));
+        assert_eq!(c.damage, None);
+        assert_eq!(attributes(&c, "free"), [attribute("a", "CSTR", b"1")]);
+        assert_eq!(
+            attributes(&c, "full"),
+            [attribute("a", "CSTR", b""), attribute("b", "RAWT", &rest)]
+        );
+    }
+
+    #[test]
+    fn damaged_attributes_are_left_out_alone() {
+        // Of the attribute directory's leaf, behind 20 key bytes.
+        const FIRST_VALUE: usize = 52;
+        type Damager = fn(&mut Img, u64, u64);
+        const ALL: [&str; 4] = ["BEOS:L:text/html", "BEOS:TYPE", "caf%E9", "demo:n"];
+        // (what, change to the file and its attribute directory, attributes
+        // left, message)
+        let cases: [(&str, Damager, &[&str], &str); 11] = [
+            (
+                "item longer than the area",
+                |img, file, _| {
+                    let at = img.at(file) + OFF_SMALL_DATA + 6;
+                    put16(img.order, &mut img.data, at, 0xFFFF);
+                },
+                &["BEOS:L:text/html", "caf%E9"],
+                "small-data area",
+            ),
+            (
+                "zero byte in an item name",
+                |img, file, _| {
+                    let at = img.at(file) + OFF_SMALL_DATA + ITEM_HEADER;
+                    img.data[at] = 0;
+                },
+                &["BEOS:L:text/html", "caf%E9", "demo:n"],
+                "invalid name",
+            ),
+            (
+                "run of two blocks",
+                |img, file, dir| {
+                    let at = img.at(file) + OFF_ATTRIBUTES;
+                    img.w_run(at, dir, 2);
+                },
+                &["BEOS:TYPE", "demo:n"],
+                "attribute directory of 'f' is not a valid i-node",
+            ),
+            (
+                "not an attribute directory",
+                |img, file, _| {
+                    let at = img.at(file) + OFF_ATTRIBUTES;
+                    img.w_run(at, file, 1);
+                },
+                &["BEOS:TYPE", "demo:n"],
+                "is not a valid i-node",
+            ),
+            (
+                "directory tree without its magic",
+                |img, _, dir| {
+                    let at = img.leaf_at(dir) - NODE_SIZE;
+                    img.w32(at, 0);
+                },
+                &["BEOS:TYPE", "demo:n"],
+                "attribute directory of 'f'",
+            ),
+            (
+                "damaged leaf",
+                |img, _, dir| {
+                    let at = img.leaf_at(dir) + 24;
+                    put16(img.order, &mut img.data, at, 0xFFFF);
+                },
+                &["BEOS:TYPE", "demo:n"],
+                "tree node 1024",
+            ),
+            (
+                "entry that names the file",
+                |img, file, dir| {
+                    let at = img.leaf_at(dir) + FIRST_VALUE;
+                    img.w64(at, file);
+                },
+                &["BEOS:TYPE", "caf%E9", "demo:n"],
+                "'BEOS:L:text/html' of 'f' names an invalid i-node",
+            ),
+            (
+                "duplicate link",
+                |img, _, dir| {
+                    let at = img.leaf_at(dir) + FIRST_VALUE;
+                    let value = img.order.u64(&img.data, at);
+                    img.w64(at, value | (1 << 63));
+                },
+                &["BEOS:TYPE", "caf%E9", "demo:n"],
+                "names an invalid i-node",
+            ),
+            (
+                "negative size",
+                |img, _, dir| {
+                    let at = img.leaf_at(dir) + FIRST_VALUE;
+                    let value = img.order.u64(&img.data, at);
+                    img.set_size(value, u64::MAX);
+                },
+                &["BEOS:TYPE", "caf%E9", "demo:n"],
+                "negative size",
+            ),
+            (
+                "size beyond the runs",
+                |img, _, dir| {
+                    let at = img.leaf_at(dir) + FIRST_VALUE;
+                    let value = img.order.u64(&img.data, at);
+                    img.set_size(value, 4 * 1024);
+                },
+                &["BEOS:TYPE", "caf%E9", "demo:n"],
+                "fewer blocks",
+            ),
+            (
+                "one name twice",
+                |img, file, _| {
+                    // As long as the item it replaces.
+                    img.small_data(file, &[(b"MIMS", b"caf\xE9", b"text/plain\0.....")]);
+                },
+                &["BEOS:L:text/html", "caf%E9", "demo:n"],
+                "'caf%E9' of 'f' is stored more than once",
+            ),
+        ];
+        let names = |c: &BfsContainer| -> Vec<String> {
+            attributes(c, "f").into_iter().map(|a| a.0).collect()
+        };
+        for order in ORDERS {
+            for (what, change, left, message) in cases {
+                let (mut img, file, dir) = with_attributes(order, 1024);
+                change(&mut img, file, dir);
+                let root = img.dir(&[(b"f", file)]);
+                let c = open(&img.finish(root));
+                assert_eq!(c.get_file("f"), Some(&b"data"[..]), "{what}");
+                assert_eq!(names(&c), left, "{what}");
+                assert!(damage(&c).contains("skipped 1 damaged"), "{what}");
+                assert!(damage(&c).contains(message), "{what}: {}", damage(&c));
+            }
+            let (mut img, file, _) = with_attributes(order, 1024);
+            let root = img.dir(&[(b"f", file)]);
+            assert_eq!(names(&open(&img.finish(root))), ALL);
+        }
+    }
+
+    #[test]
+    fn attributes_are_bounded_by_the_budget_and_cost_no_file() {
+        // 40 names for one value of 900 KiB, more than the 16 MiB floor, on a
+        // file that comes before the others.
+        let mut img = Img::new(Order::Little, 1024, 512, 1024);
+        let value = img.attribute(b"RAWT", &pattern(900 * 1024));
+        let first = img.file(b"first");
+        let last = img.file(b"last");
+        let names: Vec<[u8; 2]> = (0..40u8).map(|i| [b'a' + i / 10, b'0' + i % 10]).collect();
+        let entries: Vec<(&[u8], u64)> = names.iter().map(|n| (&n[..], value)).collect();
+        img.attribute_dir(first, &entries);
+        img.small_data(last, &[(b"CSTR", b"note", b"n")]);
+        let root = img.dir(&[(b"a", first), (b"z", last)]);
+        let c = open(&img.finish(root));
+        assert_eq!(paths(&c), ["a", "z"]);
+        let read = attributes(&c, "a");
+        assert!((1..40).contains(&read.len()), "{}", read.len());
+        assert!(read.iter().all(|a| a.2.len() == 900 * 1024));
+        assert!(damage(&c).contains("skipped 1 damaged"), "{}", damage(&c));
+        assert!(damage(&c).contains("budget"), "{}", damage(&c));
+    }
+
+    #[test]
+    fn escaped_attribute_names_are_charged_as_kept() {
+        let mut img = Img::small(Order::Little, 1024);
+        let file = img.file(b"");
+        let value = img.attribute(b"RAWT", b"");
+        let names: [Vec<u8>; 2] = [vec![0xFE; 255], vec![0xFF; 255]];
+        img.attribute_dir(file, &[(&names[0], value), (&names[1], value)]);
+        img.small_data(file, &[(b"CSTR", &[0xFD; 200], b"")]);
+        let root = img.dir(&[(b"f", file)]);
+        let image = img.finish(root);
+        let volume = Volume::locate(&image).unwrap();
+        let mut walk = Walk::new(&volume);
+        walk.walk();
+        let before = walk.budget.remaining();
+        walk.read_attributes();
+        let kept: usize = walk.entries[0]
+            .attributes
+            .iter()
+            .map(|a| ENTRY_OVERHEAD + a.name.len())
+            .sum();
+        assert_eq!(kept, 3 * (ENTRY_OVERHEAD + 2 * 255 + 200));
+        assert_eq!(before - walk.budget.remaining(), kept as u64);
+    }
+
+    #[test]
+    fn control_characters_of_attribute_names_do_not_reach_messages() {
+        let name = b"\x1b[2Jname\nx";
+        for twice in [true, false] {
+            let mut img = Img::small(Order::Big, 1024);
+            let file = img.file(b"");
+            if twice {
+                img.small_data(file, &[(b"CSTR", name, b"1"), (b"CSTR", name, b"2")]);
+            } else {
+                img.attribute_dir(file, &[(name, 0)]);
+            }
+            let root = img.dir(&[(b"f", file)]);
+            let c = open(&img.finish(root));
+            assert!(damage(&c).contains("[2Jname\\nx' of 'f'"), "{}", damage(&c));
+            assert!(!damage(&c).contains(char::is_control));
+        }
     }
 
     // root: hello.txt, sub/inner.bin, sub/deeper/x
@@ -2474,7 +3012,13 @@ mod tests {
                 img.set_size(file, 1);
                 img.finish(dir)
             };
-            for base in [&image[..used], &big[..]] {
+            let attributes = {
+                let (mut img, file, _) = with_attributes(order, 1024);
+                let root = img.dir(&[(b"f", file)]);
+                let used = img.next as usize * 1024;
+                img.finish(root)[..used].to_vec()
+            };
+            for base in [&image[..used], &big[..], &attributes[..]] {
                 for _ in 0..4000 {
                     let mut copy = base.to_vec();
                     for _ in 0..1 + next() % 4 {
@@ -2488,7 +3032,14 @@ mod tests {
                         };
                     }
                     if let Ok(c) = BfsContainer::from_bytes(&copy, "vol".into(), 8) {
-                        let total: usize = c.entries.iter().map(|e| e.data.len()).sum();
+                        let total: usize = c
+                            .entries
+                            .iter()
+                            .flat_map(|e| {
+                                let values = e.attributes.iter().map(|a| a.value.len());
+                                values.chain([e.data.len()])
+                            })
+                            .sum();
                         assert!(total as u64 <= crate::limits::BUDGET_FLOOR);
                     }
                 }

@@ -211,6 +211,27 @@ DOS, OS/2 or Windows, for RAR 1.3/1.4, and for LHA entries with an MS-DOS attrib
 or 1 header from such a system. The CLI neither shows it nor applies it on extraction.
 Neither value is derived from the other.
 
+### Extended Attributes
+
+`Metadata::extended_attributes` lists the named values that a file system keeps beside a
+file's content, sorted by name, or is `None` when the file has none. It is set for BFS
+(BeOS attributes). Each `ExtendedAttribute` has a `name`, the 32-bit `type_code` if the
+format stores one, and the `value` as stored, with numbers in the byte order of the
+volume:
+
+```rust
+let list = entry.metadata.and_then(|m| m.extended_attributes.as_deref());
+for attribute in list.unwrap_or_default() {
+    let kind = attribute.type_code_text(); // Some("MIMS")
+    println!("{} {kind:?} {}", attribute.name, attribute.value.len());
+}
+```
+
+They are not entries. The list is shared, so cloning a `Metadata` does not copy the
+values. `FileAttributes::from(&metadata)` leaves them out, as no writer stores them. The
+CLI lists them in `json` and stores them on extraction with
+[`--preserve-attributes`](#extraction-semantics).
+
 ### Creation Times, Finder Flags and Empty Folders
 
 `Metadata::created` is an `Option<Timestamp>` like `modified`. It is set for FAT, HFS, MFS,
@@ -535,6 +556,27 @@ Requires the `macintosh` feature (`ContainerFormat::Apm`).
 - Exception: a wrapped image that decodes to more than 1032 times the size of its file
   (at least 16 MiB) is nearly all zero-fill; it opens as `Hfs`, presenting its first
   HFS partition, because only that reader avoids committing memory for zero-fill.
+
+## MBR Disk Images
+
+Requires the `dos` feature (`ContainerFormat::Mbr`).
+
+- Each partition is one entry holding its bytes. It is named after its FAT, ISO 9660 or
+  UDF volume label; without one, or with `with_numeric_identifiers`, the four slots of
+  the partition table are `p0.img` to `p3.img`. A label that an earlier partition has as
+  well, or that looks like `p4.img`, is not used either.
+- The logical drives of extended partitions (types 0x05, 0x0F and 0x85) follow the
+  primary partitions as `p4.img`, `p5.img`, ... in the order of their chain of boot
+  records. The extended partition itself is not an entry.
+- An extended partition stored as a file of its own opens in the same way: its first
+  drive is `p0.img`, the next ones are `p4.img`, `p5.img`, ...
+- A chain ends at a missing boot record, at a loop and after 256 records. That, and a
+  partition behind the end of the image, a logical drive that overlaps another
+  partition (left out) or one cut off by the end of the image, or a partition that runs
+  over a boot record of the chain, is reported as
+  `ContainerEntriesSkipped`; the rest stays readable. The number of a drive that is left
+  out is not given to another one.
+- Editing uses the names `p0.img`, ... and refuses disks with such damage.
 
 ## ISO 9660 CD-ROM Images
 
@@ -1109,8 +1151,13 @@ Requires the `dos` feature (`ContainerFormat::Arj`), decoded natively (also in `
 and `wasm32` builds).
 
 - Detected by the `60 EA` header id at offset 0 followed by a main header of plausible
-  size whose CRC-32 matches. Self-extracting archives (an `.EXE` stub before the main
-  header) are not recognised.
+  size whose CRC-32 matches.
+- Self-extracting archives for DOS and Windows (`.exe`) are read like the archive they
+  carry; the program itself is not listed. The archive has to start within 4096 bytes
+  behind the end of the program image. Programs that hold an ARJ archive elsewhere, such
+  as among their resources, are plain files, and so is `ARJ.EXE`, which keeps its help
+  texts in one. An ARJ archive stored inside another self-extractor (RAR, ZIP, CAB) is an
+  entry of that one. Self-extracting archives cannot be edited.
 - Methods 0 (stored), 1-3 (LZ77 with Huffman coding) and 4 (fastest). Every file is
   checked against its CRC-32. `Metadata::compression_method` is `stored` or
   `arj1`-`arj4`; archives written on Unix also carry the permission bits as `mode`.
@@ -1122,7 +1169,9 @@ and `wasm32` builds).
   line-ending conversion. Directory entries, volume labels and chapter labels are not
   entries. Archive and file comments, timestamps and extended headers are ignored.
 - Multi-volume sets (`name.arj`, `name.a01`, `name.a02`, ... up to `.a99`) are read
-  through their first volume: it lists the files of every volume and joins files split
+  through their first volume. If that is a self-extractor, `name.exe`, the others are
+  `name.e01`, `name.e02`, ..., or `name.a01`, ... when there is no `name.e01`. The first
+  volume lists the files of every volume and joins files split
   across them. Later volumes are looked up next to it — in the same directory for a
   file on disk, in the same parent container when nested — and are not listed again
   when an opened archive reader consumed them. A missing volume leaves out the files that
@@ -1228,9 +1277,10 @@ and `wasm32` builds; the reader was written from the format specification in
   CRC), not by the `-lh` / `-lz` signature alone. Files with other data before the first
   header are not detected, except self-extractors, nor are archives whose first entry
   uses a `-pm` method.
-- Self-extracting archives of LHarc and LHA for DOS (`.exe`, `.com`) and of LhA for the
-  Amiga (`.run`) are read like the archive they carry; the program itself is not listed.
-  They cannot be edited. Windows (NE, PE) self-extractors are not detected.
+- Self-extracting archives of LHarc and LHA for DOS (`.exe`, `.com`), of Windows tools
+  (`.exe`, 16-bit and 32-bit) and of LhA for the Amiga (`.run`) are read like the archive
+  they carry; the program itself is not listed. In a Windows program the archive has to
+  start directly behind the program image. They cannot be edited.
 - An archive cut into `NAME.1`, `NAME.2`, ... (or `NAME.001`, ...) opens as one archive
   from its first file when all parts are there (with the `dos` feature as well). If a part
   is missing, the first file yields what it holds and reports the rest, and the other
@@ -1267,10 +1317,13 @@ Requires the `amiga` feature (`ContainerFormat::Adf`).
 - Detected by a `DOS\0`–`DOS\7` boot block plus a checksum-valid root block; DD, HD and
   other sizes with 512-byte blocks. Gzip-wrapped images (`.adz`, `.adf.gz`) work through
   the gzip layer.
-- OFS and FFS, including the international and directory-cache variants. Names are
-  converted from Latin-1.
-- Not supported: long-filename volumes (`DOS\6`/`DOS\7`), RDB-partitioned hardfiles,
-  DMS, non-DOS (trackloader) disks. Hard and soft links are not listed.
+- OFS and FFS, including the international, directory-cache and long-filename
+  (`DOS\6`/`DOS\7`, names of up to 110 characters) variants. Names are converted from
+  Latin-1. File comments are not exposed; on long-filename volumes a damaged comment is
+  reported and its file is still yielded. The long-filename support was written from the
+  specification in [docs/adf/](adf/README.md). [Editing](#amiga-volumes) covers all variants.
+- Not supported: other block sizes, RDB-partitioned hardfiles, DMS, non-DOS
+  (trackloader) disks. Hard and soft links are not listed.
 - Damaged blocks (bad checksums, pointers outside the image, loops) are left out; every
   readable file is still yielded and the traversal reports one recoverable
   `ContainerEntriesSkipped` diagnostic.
@@ -1403,13 +1456,14 @@ specification in [docs/bfs/](bfs/README.md).
 - `Metadata::mode` holds the permission bits as an `ls`-style string (`-rwxr-xr-x`)
   and `Metadata::modified` the modification time. Owner, group and creation time are
   not reported.
+- `Metadata::extended_attributes` holds the file's BeOS attributes (`BEOS:TYPE`, icons and
+  so on), whether they are stored in the i-node or in an attribute directory. The item in
+  which the i-node repeats the file name is left out. Bytes of a name that are not valid
+  UTF-8 are written as `%XX`. Attributes of directories are not reported.
 - Not listed: directories as such (an empty folder leaves no trace), symbolic links
   (never followed), special nodes, deleted files, attribute directories, the index
   directory and its indices.
 - Not supported:
-  - BeOS attributes, in the i-node's small-data area or in an attribute directory:
-    `BEOS:TYPE` and every other attribute are ignored and are neither entries nor
-    metadata.
   - Log replay. The volume is read as it is on disk, so an image of a volume that was
     not unmounted cleanly can show the state before its last changes; nothing is
     reported.
@@ -1424,7 +1478,11 @@ specification in [docs/bfs/](bfs/README.md).
   tree node. File data, paths and 64 bytes per file together may not exceed the image
   size (at least 16 MiB), and neither may the directory trees read; the listing ends
   where the first limit is reached, or when more i-nodes were read than the volume has
-  blocks. Every other file is still yielded and the traversal reports one recoverable
+  blocks. Attributes are read after all files, from what the files left of these limits,
+  with 64 bytes per attribute on top of its name and value. A damaged attribute, a second
+  one with the same name and those beyond the limit are left out and counted as skipped
+  items; the file is kept.
+  Every other file is still yielded and the traversal reports one recoverable
   `ContainerEntriesSkipped` diagnostic that counts the skipped items and spells out the
   first. Only a volume that fails the detection checks fails to open.
 
@@ -1699,11 +1757,13 @@ builds.
 - Concatenated streams are decoded as one file and stream padding between or after them
   is skipped. Any other bytes after a stream make the file invalid, as they do for the
   `xz` tool.
-- The LZMA2 and Delta filters are decoded. The CRC32, CRC64 and SHA-256 integrity checks,
+- The LZMA2 and Delta filters and the BCJ (branch/call/jump) filters for executables
+  (`xz --x86`, `--powerpc`, `--ia64`, `--arm`, `--armthumb`, `--arm64`, `--sparc`,
+  `--riscv`) are decoded in every combination that the format allows, with their start
+  offsets. The CRC32, CRC64 and SHA-256 integrity checks,
   the header and index CRCs and the index contents are verified; a file failing any of
   them, or one that is truncated, is rejected as a whole.
-- Not supported: the BCJ (branch/call/jump) filters for executables (`xz --x86`,
-  `--arm64`, ...) and reserved integrity check types.
+- Not supported: reserved integrity check types.
 - Legacy `.lzma` files (`xz --format=lzma`, LZMA Utils) have no magic and are opened
   only under a `.lzma` or `.tlz` extension; `.tlz` yields `<name>.tar` like `.txz`. The
   stream ends at its end marker or at the size in its header, and any byte after it
@@ -1748,7 +1808,10 @@ unretro --list=json -f archive.sit.hqx
 - `--exec=COMMAND`
 
 `--list=json` nests every resource fork (`"name": "rsrc"`) in the `children` of the file
-it belongs to, whichever format supplied the fork.
+it belongs to, whichever format supplied the fork. A file with
+[extended attributes](#extended-attributes) has an `extended_attributes` array of
+`{"name": ..., "type_code": ..., "size": ...}`. `type_code` is a string of four characters,
+or `0xXXXXXXXX` when they are not printable, or `null`; `size` is the length of the value.
 
 The [empty folders](#creation-times-finder-flags-and-empty-folders) that a format reports
 are listed in `tree` and `json`, after the files. The tree shows them as `name/ - 0 B`. In
@@ -1773,6 +1836,12 @@ ignores empty folders.
 With `--preserve-permissions`, files that deny their owner write access get that mode after
 all files and forks are written, also when extraction stops early. Extracting again over
 such files fails.
+
+With `--preserve-attributes`, extended attributes of the archive are stored with their raw
+values as `user.unretro.<name>` on macOS and Linux, so that an archive cannot set
+attributes with a meaning to the system, such as `com.apple.quarantine`. Their type codes
+are not stored. Attributes that the system refuses, for example because of the length of
+the name or value, are reported as a non-fatal warning.
 
 Resource forks are not exploded into per-resource files next to their owner:
 
@@ -1893,9 +1962,9 @@ tx.commit()?;
 
 `read` returns the current member bytes, including additions, replacements and edits inside a child archive. A deleted member is immediately absent from reads. Each existing member accepts one mutation per transaction. Conflicting edits to a whole member and its descendants are rejected before publication. A staged addition reserves its name until commit.
 
-Regular-file deletion is supported in TAR, cpio, xar, ZIP, LHA, ARJ, RAR, StuffIt, CompactPro, PAK, WAD, iMUSE, FAT, HFS, HFS Plus and flat Linux directory transactions, subject to each writer’s format restrictions. A Macintosh resource map supports deletion by type and ID. Single-payload wrappers keep their required payload. Fixed-layout images and externally indexed game formats retain their existing slot and extent restrictions. WAD2/WAD3, GRP and HOG files are read-only. See the [Python transaction example](../crates/unretro-python/README.md#editing-archives).
+Regular-file deletion is supported in TAR, cpio, xar, ZIP, LHA, ARJ, RAR, StuffIt, CompactPro, PAK, WAD, iMUSE, FAT, ADF, HFS, HFS Plus and flat Linux directory transactions, subject to each writer’s format restrictions. A Macintosh resource map supports deletion by type and ID. Single-payload wrappers keep their required payload. Fixed-layout images and externally indexed game formats retain their existing slot and extent restrictions. WAD2/WAD3, GRP and HOG files are read-only. See the [Python transaction example](../crates/unretro-python/README.md#editing-archives).
 
-`add` accepts a path in a folder that does not exist yet. StuffIt, CompactPro, xar, FAT, HFS and HFS Plus store the new folders. ZIP, TAR, cpio, LHA, ARJ, RAR and PAK keep only the path. WAD, iMUSE and flat Linux directories have no folders. New names are stored as given: composed and decomposed Unicode spellings are different names. HFS Plus is the exception: it stores names decomposed, so both spellings name the same file, and a reader reports the decomposed one. `add_directory("logs")` stores an empty folder in ZIP, TAR, cpio, xar, LHA, ARJ, RAR, StuffIt, CompactPro, FAT, HFS and HFS Plus (with mode 755 in ZIP, TAR, cpio and xar), and `delete("logs")` removes a stored folder once everything in it is deleted, which can be in the same transaction. A folder that still holds something, or (with the `macintosh` feature) that an AppleDouble file (`._logs`) describes, is refused with `Conflict`. A read-only or system folder of a FAT volume, or a folder record with contents of its own, cannot be deleted. Neither can a folder of an HFS or HFS Plus volume that is locked, holds the system to start up from or has unknown flags. A folder without a record of its own cannot be deleted either; it disappears with its last file, unless `add_directory` stores it after the file is deleted. Other formats refuse both calls for folders, and attributes cannot be set on folders.
+`add` accepts a path in a folder that does not exist yet. StuffIt, CompactPro, xar, FAT, ADF, HFS and HFS Plus store the new folders. ZIP, TAR, cpio, LHA, ARJ, RAR and PAK keep only the path. WAD, iMUSE and flat Linux directories have no folders. New names are stored as given: composed and decomposed Unicode spellings are different names. HFS Plus is the exception: it stores names decomposed, so both spellings name the same file, and a reader reports the decomposed one. `add_directory("logs")` stores an empty folder in ZIP, TAR, cpio, xar, LHA, ARJ, RAR, StuffIt, CompactPro, FAT, ADF, HFS and HFS Plus (with mode 755 in ZIP, TAR, cpio and xar), and `delete("logs")` removes a stored folder once everything in it is deleted, which can be in the same transaction. A folder that still holds something, or (with the `macintosh` feature) that an AppleDouble file (`._logs`) describes, is refused with `Conflict`. A read-only or system folder of a FAT volume, a protected or hard-linked one of an Amiga volume, or a folder record with contents of its own, cannot be deleted. Neither can a folder of an HFS or HFS Plus volume that is locked, holds the system to start up from or has unknown flags. A folder without a record of its own cannot be deleted either; it disappears with its last file, unless `add_directory` stores it after the file is deleted. Other formats refuse both calls for folders, and attributes cannot be set on folders.
 
 | Format | Editable members and lookup | Output |
 | --- | --- | --- |
@@ -1911,9 +1980,10 @@ Regular-file deletion is supported in TAR, cpio, xar, ZIP, LHA, ARJ, RAR, StuffI
 | MacBinary I–III, AppleSingle, standalone AppleDouble and BinHex | Replace an existing fork or delete its resource fork. AppleSingle and standalone AppleDouble can also add missing fork descriptors, except where that would move records with unknown contents. | Preserves the other fork and supported Finder metadata. A standalone AppleDouble keeps an empty resource fork after deletion, because macOS rejects sidecars without the descriptor. Use `name/..namedfork/rsrc` for the resource fork, or `..namedfork/rsrc` in a standalone AppleDouble. |
 | Resource fork | Add, replace or delete by type and signed ID, for example `TEXT/#128`. | Retains names, IDs and map attributes. Edits that make the fork larger than 16 MiB are rejected, because the Resource Manager cannot open it. |
 | StuffIt and CompactPro | Add files and empty folders in classic StuffIt, StuffIt 5 and CompactPro; missing folders in the path are created. Delete empty folders. Replace individual forks, delete a resource fork, or delete a file with both forks. | StuffIt retains fork methods 0, 1, 2, 3, 13, 15, and the verified raw-Deflate variant of method 14. CompactPro retains RLE or RLE+LZH. |
-| MBR, GPT, Apple Partition Map, NeXT disk labels | Replace a partition with exactly as many bytes, or enter its filesystem. | Use zero-based slot names such as `p0.img`. Partition tables remain in place. GPT requires consistent primary and backup tables. |
+| MBR, GPT, Apple Partition Map, NeXT disk labels | Replace a partition with exactly as many bytes, or enter its filesystem. | Use zero-based slot names such as `p0.img`; the logical drives of an MBR are `p4.img` and up. Partition tables remain in place. GPT requires consistent primary and backup tables. |
 | FAT12/16/32 | Add, delete or resize regular files in supported writable directories, and add or delete empty ones; missing directories in the path of an added file are created. | Retains the disk size and updates allocation metadata. Replacements keep the stored modification date. Added files are dated 1980-01-01 unless a date is given, so that edits are reproducible. Names that are not 8.3 get a unique alias such as `LONGNA~1.TXT`. Adding to a directory clears any leftover bytes after its end marker. |
-| ADF, UFS1, BFS and Lisa FS | Same-size replacements on supported layouts. | For Lisa FS, the writable layouts are tagged DiskCopy (whose checksums are updated) and direct raw dumps. |
+| ADF | Add, delete or resize files, and add or delete empty folders, on `DOS\0` to `DOS\7` volumes of every size that can be read; missing folders in the path of an added file are created. Names are looked up by the volume's own case rule, which covers accented letters except on `DOS\0` and `DOS\1`. | Retains the image size, comments and protection bits (except the archive bit of a replaced file) and updates the bitmap, hash chains, directory caches and checksums. Added entries are dated 1978-01-01 unless a date is given, and replacements keep the stored date. See [Amiga volumes](#amiga-volumes). |
+| UFS1, BFS and Lisa FS | Same-size replacements on supported layouts. | BFS files with BeOS attributes cannot be replaced; the attributes of all files are kept. For Lisa FS, the writable layouts are tagged DiskCopy (whose checksums are updated) and direct raw dumps. |
 | HFS, HFS Plus and HFSX | Add, delete or resize files and their resource forks, fragmented ones too, and add or delete empty folders; missing folders in the path of an added file are created. Names are found as the volume compares them: without regard to case, except on a case-sensitive HFSX volume. | Retains the volume size and updates the catalog, extents overflow file, attributes file, bitmap and both copies of the master directory block or volume header. New items have unset dates unless a date is given, so that edits are reproducible; replacements keep the stored dates, and folders and the volume keep theirs. See [HFS volumes](#hfs-volumes), [HFS Plus volumes](#hfs-plus-volumes) and the wrappers in the next row. An HFS Plus volume in an HFS wrapper is edited in place. |
 | MFS | Same-size replacement of supported contiguous forks. | The editor preserves the volume layout. Supported wrappers of MFS, HFS and HFS Plus volumes include DiskCopy 4.2 images (whose data checksum is updated and whose tags are kept), and compressed wrappers include standalone DART data forks (with the `lisa` feature) and single-segment, single-table whole-volume UDIF with raw, ADC, zlib, bzip2 or LZMA (XZ) runs and CRC32 checksums. When recompression would exceed the reader’s expansion limit, the writer adds whitespace to the image’s XML property list. |
 | RAR | Regular files and empty folders in supported old-format, classic and RAR5 single-volume archives. | Replacement retains the compression method. The editor reconstructs dependent solid members and regenerates their checksums. Supported profiles include RAR 1.5, 2.0, 2.9 LZ and PPMd, and RAR5 algorithms 0 and 1. Encrypted, split, active recovery and quick-open layouts are outside this profile. |
@@ -1932,6 +2002,16 @@ A pbzx payload cannot be edited, only replaced as a whole or kept. An edit insid
 Use a normalized relative path with `add`. Existing spellings such as `./notes` reserve the same name as `notes`. The editor reserves implicit directories and rejects file/directory conflicts, ambiguous targets, and overlapping edits. When an unflagged ZIP name has different UTF-8 and code page 437 spellings, both are reserved. Path-addressed edits require an unambiguous stored identity. Traversal includes empty PAK files.
 
 `Loader::edit_with_limits` takes an `EditLimits`: start from `EditLimits::default()` and assign the fields to change. It sets transaction-wide limits for the root snapshot, retained decoded and staged data, member count, member names, and bytes emitted during a commit. Setting attributes stored by the format holds one or two extra copies of the encoded archive in memory during the commit; the output limit bounds each, the retained-data limit does not. Edited child archives can spill to temporary storage. Dropping the transaction discards staged changes. For a single-file root, `commit_bytes()` returns the complete edited file on every platform.
+
+### Amiga volumes
+
+- New names have up to 30 characters, or 107 on long-filename volumes. They are stored in Latin-1 and cannot contain `:`, `\` or control characters. An accented letter must be one character: a decomposed one (letter and combining mark) is refused with `InvalidPath`, like every other character outside Latin-1.
+- Edits do not read the clock. A folder whose entries change, and the volume itself, get the date of the volume's last change that is already stored in its root block. Set the date of a file with `add_with`, `replace_with` or `set_attributes`; the volume stores no creation date for files.
+- A file or folder that is a link or has hard links to it cannot be replaced or deleted, and nothing can be added to or deleted from a folder with hard links. The rest of such a volume is writable. Whether a soft link points at an entry is not checked.
+- A file protected against writing cannot be replaced, one protected against deletion cannot be deleted, and a write-protected folder is locked with everything in it.
+- A volume is refused when its bitmap is marked invalid, when the bitmap, a directory cache or a list of links does not match the entries, or when any block in use is damaged. Values that have no meaning, such as the long at offset 504 of the root block on volumes without directory caches, are kept as they are.
+- A commit that needs more space than the volume has fails with an I/O error of the kind `StorageFull`. Space freed in the same transaction counts.
+- Traversal does not report empty Amiga folders, so a folder added with `add_directory` shows up once it holds a file.
 
 ### HFS volumes
 
@@ -1992,6 +2072,7 @@ tx.add("App/..namedfork/rsrc", std::fs::read("App.rsrc")?)?;
 | RAR 1.5 to 4.x | local | no | Unix and new entries | DOS and new entries | AppleDouble |
 | RAR 5 | UTC | no | Unix and new entries | Windows and new entries | AppleDouble |
 | FAT | local | local | no | yes | AppleDouble |
+| ADF | local, from 1978 | no | no | no | AppleDouble |
 | RAR 1.3/1.4 | no | no | no | yes | AppleDouble |
 | PAK, WAD, Linux directories | no | no | no | no | AppleDouble, where the name fits |
 

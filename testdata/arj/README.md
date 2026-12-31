@@ -40,4 +40,4 @@ Every archive here is synthetic: all file contents are generated (word-list text
 - `split.arj` and `vol.arj`, opened next to their later volumes: every file of the set is listed once, split files joined, with no diagnostic. The joined files were compared with the generator's originals (SHA-256).
 - `split.arj` on its own: `plain.txt` is listed; `split.bin` is reported as needing volume 1. `split.a02` on its own: nothing is listed and both pieces are reported. The CRC stored for a piece covers that piece only, so the flags are the only sign that it is not a whole file.
 
-No fixture has a DOS host OS, self-extractor stub, extended header, volume label or ARJ-PROTECT data; the first three header variants are covered by unit tests in `src/formats/dos/arj.rs` with headers built in code.
+No fixture has a DOS host OS, self-extractor stub, extended header, volume label or ARJ-PROTECT data; the first three variants are covered by unit tests in `src/formats/dos/arj.rs` with headers and programs built in code, and self-extractors also by `tests/arj_fixtures.rs`, which joins these fixtures to a dummy program.

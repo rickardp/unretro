@@ -545,11 +545,12 @@ fn corrupt_zip_lzma_and_xz_entries_are_skipped_not_delivered() {
 }
 
 #[test]
-fn bcj_filters_and_reserved_checks_are_rejected_as_unsupported() {
-    let message = rejection(XZ_BCJ, "t.txt.xz");
-    assert!(message.contains("not supported"), "{message}");
-    assert!(message.contains("BCJ"), "{message}");
+fn bcj_filters_are_decoded() {
+    assert_leaves(XZ_BCJ, "t.txt.xz", &[("t.txt.xz/t.txt", TEXT)]);
+}
 
+#[test]
+fn reserved_checks_are_rejected_as_unsupported() {
     let message = rejection(XZ_RESERVED_CHECK, "r.xz");
     assert!(message.contains("not supported"), "{message}");
 }

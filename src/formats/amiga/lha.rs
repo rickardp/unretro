@@ -28,7 +28,7 @@ pub fn is_lha_archive(data: &[u8]) -> bool {
     lzh::detect(data)
 }
 
-/// Check for a self-extracting program of `LHarc` or `LHA` (DOS) or `LhA`
+/// Check for a self-extracting program of `LHarc` or `LHA` (DOS, Windows) or `LhA`
 /// (Amiga) with its archive.
 #[must_use]
 pub fn is_lha_self_extractor(data: &[u8]) -> bool {
@@ -515,6 +515,25 @@ mod tests {
         hunk[2..4].copy_from_slice(&[3, 0xF3]);
         hunk[44..48].copy_from_slice(b"SFX!");
         assert_opens(&hunk, 0);
+    }
+
+    #[test]
+    fn windows_self_extractors_are_detected() {
+        use crate::formats::common::program::tests::{ne_program, pe_program};
+
+        for program in [pe_program(19456), ne_program()] {
+            assert_opens(&program, 0);
+            assert!(!is_lha_self_extractor(&program));
+
+            // An archive further behind, or among the data of the program.
+            let archive = stored_archive(b"a.txt", b"data", 4);
+            let far = [&program[..], &[0x55; 17], &archive].concat();
+            assert!(!is_lha_self_extractor(&far));
+            let mut inside = program.clone();
+            let at = inside.len() - archive.len();
+            inside[at..].copy_from_slice(&archive);
+            assert!(!is_lha_self_extractor(&inside));
+        }
     }
 
     #[test]

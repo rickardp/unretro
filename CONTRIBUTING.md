@@ -143,7 +143,9 @@ The ARJ reader (`src/formats/dos/arj.rs`) is clean-room as well: it is written f
 ARJ's `TECHNOTE` header description and from black-box experiments with the `arj`
 tool, without consulting the source of any ARJ or LHA implementation. Keep it that
 way. `testdata/arj/` holds synthetic archives (see its `README.md`);
-`tests/arj_fixtures.rs` checks them through the public API.
+`tests/arj_fixtures.rs` checks them through the public API. Self-extractors are built in
+the tests, with dummy programs of the documented shape
+(`src/formats/common/program.rs`).
 
 The FreeArc reader (`src/formats/dos/freearc.rs`) is clean-room as well: it is written
 only from the specifications in `docs/freearc/`, without consulting FreeArc's source or
@@ -258,10 +260,12 @@ wrong against the test data, fix the specification first.
 | Reader | Source | Specification | Fixtures and tests |
 |---|---|---|---|
 | Unix `compress` | `src/formats/common/compress.rs` | `docs/compress/` | `testdata/compress/`, `tests/compress_fixtures.rs` |
+| Branch (BCJ) filters of `.xz` | `src/formats/common/bcj.rs` | `docs/xz/` | unit tests with the vectors of the specification; `cargo test --test wrapper_edit -- --ignored` compares with `xz` |
 | cpio | `src/formats/common/cpio.rs` | [cpio(5)](https://man.freebsd.org/cgi/man.cgi?query=cpio&sektion=5) | `testdata/cpio/`, `tests/cpio_edit.rs`, unit tests |
 | xar | `src/formats/macintosh/xar.rs`, `xar/` | [xar wiki](https://github.com/mackyle/xar/wiki/xarformat) | `testdata/xar/`, `tests/xar_edit.rs`, unit tests |
 | pbzx | `src/formats/macintosh/pbzx.rs` | none; derived from the output of `pkgbuild` and `aa`, see the comments in the source | `testdata/pbzx/`, `tests/pbzx_fixtures.rs`, unit tests |
 | Installer package layouts, NeXT tar | `src/formats/common/tar.rs`, `compress.rs` | none for NeXT's 225-byte names and split `.tar.Z`; derived from packages, see the comments in the source | `testdata/pkg/`, `tests/pkg_fixtures.rs`, unit tests |
+| Long-filename ADF volumes (`DOS\6`, `DOS\7`) and the ADF editor | `src/formats/amiga/adf.rs`, `adf/edit.rs`, `adf/edit/` | `docs/adf/` | `testdata/adf/`, `tests/adf_folder_edit.rs` (with a volume checker of its own; also runs `xdftool` of amitools where installed), `tests/floppy_edit.rs`, unit tests |
 | WAD2/WAD3 | `src/formats/game/wad2.rs`, `flat.rs` | [Quake Specs 3.4, chapter 7](https://www.gamers.org/dEngine/quake/spec/quake-spec34/qkspec_7.htm), [WAD3 at TWHL](https://twhl.info/wiki/page/Specification:_WAD3), [Unofficial WAD3 specification](https://yuraj.ucoz.com/half-life-formats.pdf) | `tests/game_archive_fixtures.rs`, unit tests, `unretro-samples` `data/game/` |
 | Build GRP | `src/formats/game/grp.rs`, `flat.rs` | [Ken Silverman's Build page](https://advsys.net/ken/build.htm), [ModdingWiki](https://moddingwiki.shikadi.net/wiki/GRP_Format) | as WAD2/WAD3 |
 | Descent HOG | `src/formats/game/hog.rs`, `flat.rs` | Descent Developer Network for [Descent 1 and 2](https://web.archive.org/web/20041205130651/http://www.descent2.com/ddn/specs/hog/) and [Descent 3](https://web.archive.org/web/2005/http://www.descent-3.com/ddn/specs/hog/), [ModdingWiki](https://moddingwiki.shikadi.net/wiki/HOG_Format) | as WAD2/WAD3 |

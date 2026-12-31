@@ -170,6 +170,35 @@ pub fn set_finder_info_file(
     }
 }
 
+// Keeps attributes of an archive apart from those the system acts on, such as
+// `com.apple.quarantine` or `security.capability`. Linux accepts names of
+// ordinary programs only below `user.`.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+const EXTENDED_ATTRIBUTE_PREFIX: &str = "user.unretro.";
+
+/// Store the value of an archive's extended attribute as
+/// `user.unretro.<name>` through an already opened extraction target.
+#[doc(hidden)]
+pub fn set_extended_attribute_file(
+    file: &std::fs::File,
+    name: &str,
+    value: &[u8],
+) -> AttrResult<()> {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        use xattr::FileExt;
+        file.set_xattr(format!("{EXTENDED_ATTRIBUTE_PREFIX}{name}"), value)?;
+        Ok(())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = (file, name, value);
+        Err(AttrError::ExtendedAttributeError(
+            "extended attributes are only supported on macOS and Linux".into(),
+        ))
+    }
+}
+
 // ============================================================================
 // macOS-specific attribute functions
 // ============================================================================
@@ -434,6 +463,36 @@ pub fn set_locked_flag(path: &Path, _locked: bool) -> AttrResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn archives_cannot_name_attributes_of_the_system() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let names = || -> Vec<_> { xattr::list(file.path()).into_iter().flatten().collect() };
+        let before = names();
+        let mut stored = 0;
+        for name in [
+            "com.apple.quarantine",
+            "com.apple.FinderInfo",
+            "security.capability",
+            "user.x",
+        ] {
+            // Not every temporary file system holds extended attributes.
+            stored += usize::from(set_extended_attribute_file(file.as_file(), name, b"0").is_ok());
+        }
+        let added: Vec<_> = names()
+            .into_iter()
+            .filter(|n| !before.contains(n))
+            .collect();
+        assert_eq!(added.len(), stored);
+        for name in added {
+            assert!(name.to_str().unwrap().starts_with("user.unretro."));
+        }
+        // A name the system refuses is an error, not a panic.
+        let long = "n".repeat(255);
+        assert!(set_extended_attribute_file(file.as_file(), &long, b"").is_err());
+        assert!(set_extended_attribute_file(file.as_file(), "a\0b", b"").is_err());
+    }
 
     #[test]
     fn test_parse_mode_string() {

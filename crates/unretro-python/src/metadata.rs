@@ -1,7 +1,52 @@
 //! Python bindings for entry metadata.
 
+use std::sync::Arc;
+
 use pyo3::prelude::*;
-use unretro::Metadata;
+use pyo3::types::PyBytes;
+use unretro::{ExtendedAttribute, Metadata};
+
+/// A named value stored beside a file's content, such as a BeOS attribute.
+#[pyclass(name = "ExtendedAttribute", skip_from_py_object)]
+#[derive(Clone, Debug)]
+pub struct PyExtendedAttribute(Arc<[ExtendedAttribute]>, usize);
+
+impl PyExtendedAttribute {
+    fn get(&self) -> &ExtendedAttribute {
+        &self.0[self.1]
+    }
+}
+
+#[pymethods]
+impl PyExtendedAttribute {
+    /// Name of the attribute.
+    #[getter]
+    fn name(&self) -> &str {
+        &self.get().name
+    }
+
+    /// 32-bit type code as a number, or `None` when the container has none.
+    #[getter]
+    fn type_code(&self) -> Option<u32> {
+        self.get().type_code
+    }
+
+    /// The value as stored, in the byte order of the volume.
+    #[getter]
+    fn value<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
+        PyBytes::new(py, &self.get().value)
+    }
+
+    fn __repr__(&self) -> String {
+        let item = self.get();
+        let code = item.type_code_text().unwrap_or_else(|| "None".into());
+        format!(
+            "ExtendedAttribute({:?}, {code}, {} bytes)",
+            item.name,
+            item.value.len()
+        )
+    }
+}
 
 /// Metadata about a container entry.
 ///
@@ -55,10 +100,24 @@ pub struct PyMetadata {
     /// "keep", so pass 0 to clear them.
     #[pyo3(get)]
     pub finder_flags: Option<u16>,
+
+    extended_attributes: Option<Arc<[ExtendedAttribute]>>,
 }
 
 #[pymethods]
 impl PyMetadata {
+    /// Extended attributes, sorted by name; empty when there are none.
+    #[getter]
+    fn extended_attributes(&self) -> Vec<PyExtendedAttribute> {
+        self.extended_attributes
+            .as_ref()
+            .map_or_else(Vec::new, |list| {
+                (0..list.len())
+                    .map(|at| PyExtendedAttribute(Arc::clone(list), at))
+                    .collect()
+            })
+    }
+
     /// Check if any metadata is present.
     fn is_empty(&self) -> bool {
         self.compression_method.is_none()
@@ -70,6 +129,7 @@ impl PyMetadata {
             && self.modified.is_none()
             && self.created.is_none()
             && self.finder_flags.is_none()
+            && self.extended_attributes.is_none()
     }
 
     fn __repr__(&self) -> String {
@@ -127,6 +187,7 @@ impl From<&Metadata> for PyMetadata {
             created: m.created.map(|time| time.seconds),
             created_is_local: m.created.is_some_and(|time| time.local),
             finder_flags: m.finder_flags,
+            extended_attributes: m.extended_attributes.clone(),
         }
     }
 }

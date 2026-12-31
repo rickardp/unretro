@@ -5,9 +5,9 @@
 
 use core::fmt;
 
-use crate::compat::String;
-#[cfg(all(feature = "macintosh", feature = "no_std", not(feature = "std")))]
+#[cfg(all(feature = "no_std", not(feature = "std")))]
 use crate::compat::format;
+use crate::compat::{Arc, String, Vec};
 
 /// A point in time stored in a container.
 ///
@@ -193,6 +193,41 @@ impl Timestamp {
 ))]
 pub(crate) const DOS_ATTRIBUTES: u8 = 0x27;
 
+/// A named value that a file system stores beside a file's content, such as a
+/// BeOS attribute.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ExtendedAttribute {
+    /// Name as text. Bytes that are not valid text are escaped as `%XX`.
+    pub name: String,
+
+    /// Type code of the value (`'MIMS'` is `0x4D49_4D53`), if the container
+    /// stores one.
+    pub type_code: Option<u32>,
+
+    /// The value as stored. Numbers in it are in the byte order of the volume.
+    pub value: Vec<u8>,
+}
+
+impl ExtendedAttribute {
+    /// Create an attribute.
+    #[must_use]
+    pub fn new(name: impl Into<String>, type_code: Option<u32>, value: impl Into<Vec<u8>>) -> Self {
+        Self {
+            name: name.into(),
+            type_code,
+            value: value.into(),
+        }
+    }
+
+    /// The type code as four characters, or as `0xXXXXXXXX` when they are not
+    /// all printable ASCII.
+    #[must_use]
+    pub fn type_code_text(&self) -> Option<String> {
+        self.type_code.map(|code| format_ostype(code.to_be_bytes()))
+    }
+}
+
 /// Metadata about a container entry.
 ///
 /// All fields are optional since not all containers provide all metadata.
@@ -235,6 +270,11 @@ pub struct Metadata {
     /// output.
     #[cfg(feature = "macintosh")]
     pub finder_flags: Option<u16>,
+
+    /// Extended attributes, sorted by name; `None` when there are none. Shared,
+    /// so that cloning the metadata does not copy the values (a `Box` on
+    /// targets without atomic pointers). Not part of the `Display` output.
+    pub extended_attributes: Option<Arc<[ExtendedAttribute]>>,
 }
 
 impl Metadata {
@@ -254,6 +294,7 @@ impl Metadata {
             creator_code: None,
             #[cfg(feature = "macintosh")]
             finder_flags: None,
+            extended_attributes: None,
         }
     }
 
@@ -266,6 +307,7 @@ impl Metadata {
             || self.dos_attributes.is_some()
             || self.modified.is_some()
             || self.created.is_some()
+            || self.extended_attributes.is_some()
         {
             return false;
         }
@@ -359,6 +401,16 @@ impl Metadata {
         self
     }
 
+    /// Set the extended attributes. An empty list is stored as `None`.
+    #[must_use]
+    pub fn with_extended_attributes(
+        mut self,
+        attributes: impl Into<Arc<[ExtendedAttribute]>>,
+    ) -> Self {
+        self.extended_attributes = Some(attributes.into()).filter(|list| !list.is_empty());
+        self
+    }
+
     /// Set the Finder flags. Zero, meaning no flag set, is not stored.
     #[cfg(feature = "macintosh")]
     #[must_use]
@@ -383,9 +435,8 @@ impl Metadata {
     }
 }
 
-/// Format a 4-byte Mac type/creator code as a readable string.
-#[cfg(feature = "macintosh")]
-fn format_mac_ostype(code: [u8; 4]) -> String {
+/// Format a 4-byte type or creator code as a readable string.
+fn format_ostype(code: [u8; 4]) -> String {
     // Check if all bytes are printable ASCII
     if code.iter().all(|&b| b.is_ascii_graphic() || b == b' ') {
         String::from_utf8_lossy(&code).into_owned()
@@ -407,15 +458,15 @@ impl fmt::Display for Metadata {
         {
             match (&self.type_code, &self.creator_code) {
                 (Some(tc), Some(cc)) => {
-                    write!(f, "{}/{}", format_mac_ostype(*tc), format_mac_ostype(*cc))?;
+                    write!(f, "{}/{}", format_ostype(*tc), format_ostype(*cc))?;
                     need_sep = true;
                 }
                 (Some(tc), None) => {
-                    write!(f, "{}", format_mac_ostype(*tc))?;
+                    write!(f, "{}", format_ostype(*tc))?;
                     need_sep = true;
                 }
                 (None, Some(cc)) => {
-                    write!(f, "/{}", format_mac_ostype(*cc))?;
+                    write!(f, "/{}", format_ostype(*cc))?;
                     need_sep = true;
                 }
                 (None, None) => {}
@@ -511,6 +562,28 @@ mod tests {
         assert!(!meta.is_empty());
         assert_eq!(format!("{meta}"), "");
         assert!(Metadata::new().with_modified(None).is_empty());
+    }
+
+    #[test]
+    fn extended_attributes_are_shared_and_not_displayed() {
+        let list = [
+            ExtendedAttribute::new("BEOS:TYPE", Some(0x4D49_4D53), *b"text/plain\0"),
+            ExtendedAttribute::new("odd", Some(1), []),
+            ExtendedAttribute::new("untyped", None, []),
+        ];
+        let text = list.each_ref().map(ExtendedAttribute::type_code_text);
+        assert_eq!(text, [Some("MIMS".into()), Some("0x00000001".into()), None]);
+
+        let meta = Metadata::new().with_extended_attributes(list);
+        assert!(!meta.is_empty());
+        assert_eq!(format!("{meta}"), "");
+        let copy = meta.clone();
+        assert_eq!(copy, meta);
+        let [Some(one), Some(two)] = [&meta, &copy].map(|m| m.extended_attributes.as_ref()) else {
+            panic!("attributes lost");
+        };
+        assert!(Arc::ptr_eq(one, two));
+        assert!(Metadata::new().with_extended_attributes([]).is_empty());
     }
 
     #[test]

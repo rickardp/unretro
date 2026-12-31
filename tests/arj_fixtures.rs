@@ -295,6 +295,123 @@ fn volume_sets_in_a_directory_are_listed_once() {
     );
 }
 
+// `archive` behind a DOS program of 1636 bytes.
+fn self_extractor(archive: &str) -> Vec<u8> {
+    let mut program = vec![0x90u8; 1636];
+    program[..6].copy_from_slice(&[b'M', b'Z', 100, 0, 4, 0]);
+    program.extend(fixture(archive));
+    program
+}
+
+#[test]
+fn self_extractors_open_as_their_archive() {
+    let whole = self_extractor("m1.arj");
+    assert_eq!(
+        detect_format("m1.exe", Some(&whole)),
+        Some(ContainerFormat::Arj)
+    );
+    let (found, report) = leaves(whole, "m1.exe");
+    assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+    let (plain, _) = leaves(fixture("m1.arj"), "m1.exe");
+    assert_eq!(found.len(), plain.len());
+    assert!(
+        found
+            .iter()
+            .zip(&plain)
+            .all(|(a, b)| (&a.path, a.size, a.hash) == (&b.path, b.size, b.hash))
+    );
+}
+
+// A cabinet with `name` stored as it is, in one block.
+fn cabinet(name: &str, data: &[u8]) -> Vec<u8> {
+    let len = data.len() as u32;
+    let first_file = 44u32;
+    let first_block = first_file + 17 + name.len() as u32;
+    let mut cabinet = b"MSCF\0\0\0\0".to_vec();
+    for field in [first_block + 8 + len, 0, first_file, 0] {
+        cabinet.extend(field.to_le_bytes());
+    }
+    cabinet.extend([3, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0]);
+    cabinet.extend(first_block.to_le_bytes());
+    cabinet.extend([1, 0, 0, 0]);
+    cabinet.extend(len.to_le_bytes());
+    cabinet.extend([0; 6]);
+    cabinet.extend([0x21, 0x53, 0, 0, 32, 0]);
+    cabinet.extend(name.as_bytes());
+    cabinet.extend([0; 5]);
+    cabinet.extend([(len as u16).to_le_bytes(); 2].concat());
+    cabinet.extend(data);
+    cabinet
+}
+
+#[test]
+fn a_stored_archive_does_not_hide_the_self_extractor_around_it() {
+    let mut program = self_extractor("m1.arj");
+    program.truncate(1636);
+    program.extend(cabinet("m1.arj", &fixture("m1.arj")));
+    assert_eq!(
+        detect_format("setup.exe", Some(&program)),
+        Some(ContainerFormat::Cab)
+    );
+    let (found, report) = leaves(program, "setup.exe");
+    assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+    assert!(found[0].path.contains("m1.arj/"), "{:?}", found[0].path);
+}
+
+// ARJ names the later volumes `.e01`, `.e02`, ...; `.a01` is read as well.
+#[test]
+fn a_self_extractor_starts_a_volume_set() {
+    let expected = [
+        ("big.bin", 90000, BIG),
+        ("plain.txt", 13, PLAIN),
+        ("runs.bin", 3394, RUNS),
+        ("split.bin", 30000, SPLIT),
+        ("text.txt", 3903, TEXT),
+    ];
+    for letter in ["a", "e"] {
+        let scratch = Scratch::with(&format!("sfx-{letter}"), &[]);
+        std::fs::write(scratch.0.join("vol.exe"), self_extractor("vol.arj")).unwrap();
+        for number in 1..=4 {
+            let name = format!("vol.{letter}0{number}");
+            let data = fixture(&format!("vol.a0{number}"));
+            std::fs::write(scratch.0.join(name), data).unwrap();
+        }
+        let (found, report) = leaves_at(&scratch.path("vol.exe"));
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        assert_eq!(found, owned(&expected));
+
+        // The later volumes are not listed again.
+        let (found, report) = leaves_at(&scratch.path(""));
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        assert_eq!(
+            found,
+            expected.map(|(path, size, hash)| (format!("vol.exe/{path}"), size, hash))
+        );
+    }
+}
+
+// A program of the same name that carries no archive leaves the set alone.
+#[test]
+fn an_unrelated_program_does_not_hide_later_volumes() {
+    let scratch = Scratch::with("not-sfx", &["vol.a04"]);
+    std::fs::write(scratch.0.join("vol.exe"), b"MZ").unwrap();
+    let (found, _) = leaves_at(&scratch.path(""));
+    assert!(
+        found.iter().any(|(path, ..)| path.starts_with("vol.a04/")),
+        "{found:?}"
+    );
+}
+
+#[cfg(feature = "edit")]
+#[test]
+fn editing_a_self_extractor_is_refused() {
+    let error = Loader::from_bytes(self_extractor("m1.arj"), "m1.exe")
+        .edit()
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("self-extracting"), "{error}");
+}
+
 #[test]
 fn pending_split_claims_its_continuations_without_the_main_volume_flag() {
     let scratch = Scratch::with("pending", &VOL_SET);

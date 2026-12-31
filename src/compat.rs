@@ -9,7 +9,6 @@ pub use alloc::{
     borrow::{Cow, ToOwned},
     boxed::Box,
     string::{String, ToString},
-    sync::Arc,
     vec::Vec,
 };
 
@@ -22,6 +21,19 @@ pub use std::{
     sync::Arc,
     vec::Vec,
 };
+
+// Targets without atomic pointers, such as thumbv6m, have no `alloc::sync`;
+// `Rc` would make containers neither `Send` nor `Sync`.
+#[cfg(all(
+    feature = "no_std",
+    not(feature = "std"),
+    not(target_has_atomic = "ptr")
+))]
+#[allow(unused_imports)]
+pub use alloc::boxed::Box as Arc;
+#[cfg(all(feature = "no_std", not(feature = "std"), target_has_atomic = "ptr"))]
+#[allow(unused_imports)]
+pub use alloc::sync::Arc;
 
 #[cfg(all(feature = "no_std", not(feature = "std")))]
 #[allow(unused_imports)]

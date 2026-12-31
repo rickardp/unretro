@@ -1,5 +1,5 @@
 // Decoder for the .xz container: streams, blocks, the index and the
-// integrity checks, with LZMA2 and Delta as the supported filters.
+// integrity checks, with the LZMA2, Delta and branch (BCJ) filters.
 //
 // - A file is one or more streams, each optionally followed by stream padding
 //   (null bytes, a multiple of four). Anything else after a stream is an
@@ -8,9 +8,9 @@
 // - Checks None, CRC32, CRC64 and SHA-256 are verified. A stream using one of
 //   the reserved check IDs is rejected as unsupported: the specification asks
 //   for a warning or an error, and there is no channel for a warning here.
-// - The branch/call/jump filters are rejected as unsupported.
 // - Declared sizes never drive allocation; the output grows as it is decoded.
 
+use super::bcj::{Arch, Bcj};
 use super::crc32::crc32;
 use super::lzma::{lzma2_decode, lzma2_dict_size};
 use crate::compat::{Vec, format};
@@ -161,29 +161,48 @@ impl<'a> Reader<'a> {
     }
 }
 
-struct Chain {
-    dict_size: u32,
-    // Delta distances in chain order; decoding undoes them last to first.
-    deltas: [usize; MAX_FILTERS - 1],
-    delta_count: usize,
+// A filter in front of LZMA2.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Filter {
+    Delta { distance: usize },
+    Branch { arch: Arch, start: u32 },
 }
 
-impl Chain {
-    fn deltas(&self) -> &[usize] {
-        &self.deltas[..self.delta_count]
+impl Filter {
+    fn undo(self, data: &mut [u8]) {
+        match self {
+            Self::Delta { distance } => undo_delta(data, distance),
+            Self::Branch { arch, start } => {
+                Bcj::decoder(arch, start).run(data);
+            }
+        }
     }
 }
 
-fn bcj_name(id: u64) -> Option<&'static str> {
+struct Chain {
+    dict_size: u32,
+    // In chain order, without gaps; decoding undoes them last to first.
+    filters: [Option<Filter>; MAX_FILTERS - 1],
+}
+
+impl Chain {
+    fn push(&mut self, filter: Filter) -> Result<()> {
+        let slot = self.filters.iter_mut().find(|slot| slot.is_none());
+        *slot.ok_or_else(|| malformed("xz: too many filters"))? = Some(filter);
+        Ok(())
+    }
+}
+
+fn branch_arch(id: u64) -> Option<Arch> {
     Some(match id {
-        0x04 => "x86",
-        0x05 => "PowerPC",
-        0x06 => "IA-64",
-        0x07 => "ARM",
-        0x08 => "ARM-Thumb",
-        0x09 => "SPARC",
-        0x0A => "ARM64",
-        0x0B => "RISC-V",
+        0x04 => Arch::X86,
+        0x05 => Arch::PowerPc,
+        0x06 => Arch::Ia64,
+        0x07 => Arch::Arm,
+        0x08 => Arch::ArmThumb,
+        0x09 => Arch::Sparc,
+        0x0A => Arch::Arm64,
+        0x0B => Arch::RiscV,
         _ => return None,
     })
 }
@@ -195,8 +214,7 @@ fn unknown_filter(id: u64) -> Error {
 fn parse_filters(reader: &mut Reader<'_>, count: usize) -> Result<Chain> {
     let mut chain = Chain {
         dict_size: 0,
-        deltas: [0; MAX_FILTERS - 1],
-        delta_count: 0,
+        filters: [None; MAX_FILTERS - 1],
     };
     for index in 0..count {
         let id = reader.multibyte()?;
@@ -222,18 +240,22 @@ fn parse_filters(reader: &mut Reader<'_>, count: usize) -> Result<Chain> {
             let [byte] = props else {
                 return Err(malformed("xz: invalid Delta filter properties"));
             };
-            let Some(slot) = chain.deltas.get_mut(chain.delta_count) else {
-                return Err(malformed("xz: too many filters"));
-            };
-            *slot = usize::from(*byte) + 1;
-            chain.delta_count += 1;
-        } else if let Some(name) = bcj_name(id) {
+            chain.push(Filter::Delta {
+                distance: usize::from(*byte) + 1,
+            })?;
+        } else if let Some(arch) = branch_arch(id) {
             if last {
                 return Err(malformed("xz: a BCJ filter is the last filter"));
             }
-            return Err(Error::unsupported(format!(
-                "xz: {name} BCJ filter is not supported"
-            )));
+            let start = match props {
+                [] => 0,
+                [a, b, c, d] => u32::from_le_bytes([*a, *b, *c, *d]),
+                _ => return Err(malformed("xz: invalid BCJ filter properties")),
+            };
+            if start % arch.alignment() != 0 {
+                return Err(malformed("xz: misaligned BCJ start offset"));
+            }
+            chain.push(Filter::Branch { arch, start })?;
         } else {
             return Err(unknown_filter(id));
         }
@@ -241,7 +263,7 @@ fn parse_filters(reader: &mut Reader<'_>, count: usize) -> Result<Chain> {
     Ok(chain)
 }
 
-fn undo_delta(data: &mut [u8], distance: usize) {
+pub(crate) fn undo_delta(data: &mut [u8], distance: usize) {
     for index in distance..data.len() {
         let (earlier, current) = (data[index - distance], data[index]);
         data[index] = current.wrapping_add(earlier);
@@ -369,8 +391,8 @@ fn block(reader: &mut Reader<'_>, check: Check, out: &mut Vec<u8>, limit: usize)
         return Err(malformed("xz: corrupt LZMA2 data"));
     };
     end_block_data(reader, &header, compressed, produced.len() as u64)?;
-    for &distance in header.chain.deltas().iter().rev() {
-        undo_delta(produced, distance);
+    for filter in header.chain.filters.iter().rev().flatten() {
+        filter.undo(produced);
     }
 
     // The header is a multiple of four, so only the data needs padding.
@@ -748,6 +770,7 @@ fn sha256_end(mut hash: [u32; 8], tail: &[u8], len: u64) -> [u8; 32] {
 
 #[cfg(test)]
 mod tests {
+    use super::super::bcj::tests::{FILES, hex as unhex};
     use super::*;
     use crate::compat::vec;
     use core::ops::Range;
@@ -1182,29 +1205,77 @@ mod tests {
     }
 
     #[test]
-    fn rejects_bcj_filters_as_unsupported() {
-        unsupported(XZ_X86, "xz: x86 BCJ filter is not supported");
-        let names = [
-            (0x04, "x86"),
-            (0x05, "PowerPC"),
-            (0x06, "IA-64"),
-            (0x07, "ARM"),
-            (0x08, "ARM-Thumb"),
-            (0x09, "SPARC"),
-            (0x0A, "ARM64"),
-            (0x0B, "RISC-V"),
+    fn decodes_branch_filters() {
+        assert_eq!(ok(XZ_X86), HELLO);
+        for &(name, plain, file) in FILES {
+            let (plain, file) = (unhex(plain), unhex(file));
+            assert_eq!(ok(&file), plain, "{name}");
+            // The filters add nothing to what the limit counts.
+            let len = plain.len() as u64;
+            assert!(xz_decode(&file, 0, len).is_ok(), "{name}");
+            if len > 0 {
+                assert!(xz_decode(&file, 0, len - 1).is_err(), "{name}");
+            }
+            for cut in 0..file.len() {
+                assert!(xz_decode(&file[..cut], 0, NO_LIMIT).is_err(), "{name}");
+            }
+        }
+    }
+
+    // HELLO holds nothing that a branch filter converts.
+    #[test]
+    fn branch_filter_headers_are_checked() {
+        let accepted: &[&[&[u8]]] = &[
+            &[&[0x04, 0x00]],
+            &[&[0x04, 0x04, 0, 0, 0, 0]],
+            &[&[0x04, 0x04, 1, 0, 0, 0]],
+            &[&[0x05, 0x04, 4, 0, 0, 0]],
+            &[&[0x06, 0x04, 16, 0, 0, 0]],
+            &[&[0x07, 0x04, 4, 0, 0, 0]],
+            &[&[0x08, 0x04, 2, 0, 0, 0]],
+            &[&[0x09, 0x04, 4, 0, 0, 0]],
+            &[&[0x0A, 0x04, 4, 0, 0, 0]],
+            &[&[0x0B, 0x04, 2, 0, 0, 0]],
+            &[&[0x04, 0x00], &[0x04, 0x00], &[0x04, 0x00]],
+            &[
+                &[0x0B, 0x04, 0xFE, 0xFF, 0xFF, 0xFF],
+                &[0x06, 0x00],
+                &[0x04, 0x04, 0xFF, 0xFF, 0xFF, 0xFF],
+            ],
         ];
-        for (id, name) in names {
-            let expected = format!("xz: {name} BCJ filter is not supported");
-            unsupported(&hello_chain(&[&[id, 0x00], LZMA2_ONLY]), &expected);
-            unsupported(
-                &hello_chain(&[DELTA_1, &[id, 0x04, 0, 0, 0, 0], LZMA2_ONLY]),
-                &expected,
+        for filters in accepted {
+            let chain = [filters, &[LZMA2_ONLY][..]].concat();
+            assert_eq!(ok(&hello_chain(&chain)), HELLO, "{filters:?}");
+        }
+
+        for (id, start) in [
+            (0x05, 2),
+            (0x06, 8),
+            (0x07, 2),
+            (0x08, 1),
+            (0x09, 2),
+            (0x0A, 2),
+            (0x0B, 1),
+        ] {
+            fails(
+                &hello_chain(&[&[id, 0x04, start, 0, 0, 0], LZMA2_ONLY]),
+                "misaligned BCJ start offset",
             );
         }
-        fails(
-            &hello_chain(&[&[0x04, 0x00]]),
-            "BCJ filter is the last filter",
+        for id in 0x04..=0x0B {
+            for size in [1, 2, 3, 5, 8] {
+                let filter = [vec![id, size], vec![0; usize::from(size)]].concat();
+                fails(
+                    &hello_chain(&[&filter, LZMA2_ONLY]),
+                    "invalid BCJ filter properties",
+                );
+            }
+            fails(&hello_chain(&[&[id, 0x00]]), "BCJ filter is the last");
+            fails(&hello_chain(&[LZMA2_ONLY, &[id, 0x00]]), "LZMA2 is not");
+        }
+        unsupported(
+            &hello_chain(&[&[0x0C, 0x00], LZMA2_ONLY]),
+            "xz: filter 0xC is not supported",
         );
     }
 

@@ -157,7 +157,7 @@ applies. Decisions 1 to 22, 34 and 35 are in
 | 20 | 3.3 | A level-1 entry with OS identifier `20` and identifier "-lh7-" is reported as unsupported. | Published: one DOS tool wrote an incompatible stream under this identifier. Decoding it as "-lh7-" can only end in a checksum failure; "unsupported" is the accurate report. |
 | 21 | 3.2 | For a file with U = 0 the stored CRC-16 is compared with `0000`. | Uniform treatment; Ref. does the same. Directories and links are exempt. |
 | 22 | 8 | After at least one valid entry, anything at a header position that is not a valid header ends the archive with a finding, keeping the entries already read. A header whose data runs past the end of the input is listed and reported as truncated. | Files padded by transfer protocols are common for formats of this era. Ref. and `unar` fail on them, Ref. to the point of delivering nothing at all. |
-| 34 | 9.3 | A self-extractor is recognised by a header directly behind the MZ load image, or by the name that the LHarc, LHA and Amiga LhA programs carry in their first 96 bytes. | All 139 real files at hand fit. A search of whole programs would claim any program that has an LHA archive among its data. |
+| 34 | 9.3 | A self-extractor is recognised by a header directly behind the MZ load image or the image of a Windows program, or by the name that the LHarc, LHA and Amiga LhA programs carry in their first 96 bytes. | All 139 real DOS and Amiga files and 8 Windows files at hand fit. A search of whole programs would claim any program that has an LHA archive among its data. |
 | 35 | 9.4 | `NAME.1`, `NAME.2`, ... are joined only when the joined entries end where the files do. | The pieces have no signature, so the entry chain is the only evidence that they belong together. |
 
 ### 5.2 Methods
@@ -272,5 +272,5 @@ of real archives did not exist yet when this was written).
 6. **Name encodings** (DECISION 14) and **splitting at "\\"** (DECISION 11)
    are wrong for Shift-JIS names in level-0 and level-1 headers. No
    dependable way to recognise the encoding from the header is known.
-7. **Windows self-extractors** (`container.md` 9.3) are not recognised for
-   want of specimens.
+7. **16-bit Windows self-extractors** (`container.md` 9.3) are recognised, but
+   no real one was found.

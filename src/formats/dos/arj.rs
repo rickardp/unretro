@@ -5,6 +5,7 @@ use crate::compat::{String, ToString, Vec, format};
 use crate::error::{Error, Result};
 use crate::format::ContainerFormat;
 use crate::formats::common::crc32::crc32;
+use crate::formats::common::program::{mz_image_end, windows_image_end};
 use crate::limits::{OutputBudget, prealloc_hint};
 use crate::sanitize_archive_path;
 use crate::{Container, ContainerInfo, Entry, Metadata, Timestamp};
@@ -177,17 +178,76 @@ fn read_header(data: &[u8], pos: usize) -> Next<'_> {
     })
 }
 
-fn main_header(data: &[u8]) -> Option<Header<'_>> {
-    match read_header(data, 0) {
+fn main_header(data: &[u8], pos: usize) -> Option<Header<'_>> {
+    match read_header(data, pos) {
         Next::Header(header) if header.file_type() == TYPE_MAIN => Some(header),
         _ => None,
     }
 }
 
+// How far behind the program of a self-extractor its archive may start.
+// Modules of ARJ leave up to 135 bytes; installers that carry an ARJ archive
+// keep their settings there (3276 bytes seen).
+const SFX_GAP: usize = 4096;
+
+// Header ids examined in that gap.
+const SFX_CANDIDATES: usize = 64;
+
+// Whether an archive of another format starts in the gap. The ARJ archive
+// behind it is then one of its files, stored without compression.
+fn holds_other_archive(gap: &[u8]) -> bool {
+    const SIGNATURES: [&[u8]; 7] = [
+        b"Rar!\x1A\x07",
+        b"RE~^",
+        b"PK\x03\x04",
+        b"MSCF\0\0\0\0",
+        b"7z\xBC\xAF\x27\x1C",
+        b"ArC\x01",
+        b"\xDC\xA7\xC4\xFD", // ZOO
+    ];
+    (0..gap.len()).any(|at| {
+        let rest = &gap[at..];
+        SIGNATURES
+            .iter()
+            .any(|signature| rest.starts_with(signature))
+            // The method of an LHA header.
+            || matches!(rest, [b'-', b'l', b'h' | b'z', _, b'-', ..])
+    })
+}
+
+// Start of the archive behind a DOS or Windows program. Programs that merely
+// hold one among their resources or, like ARJ itself, behind other data do
+// not count.
+fn self_extractor(data: &[u8]) -> Option<usize> {
+    let end = windows_image_end(data).or_else(|| mz_image_end(data))?;
+    let ids = data.get(end..)?.windows(2).take(SFX_GAP + 1).enumerate();
+    ids.filter(|(_, id)| *id == HEADER_ID)
+        .take(SFX_CANDIDATES)
+        .map(|(gap, _)| end + gap)
+        .find(|&start| {
+            main_header(data, start).is_some_and(|main| {
+                matches!(read_header(data, main.end), Next::Header(_) | Next::End)
+            })
+        })
+        .filter(|&start| !holds_other_archive(&data[end..start]))
+}
+
+// The main header of the archive in `data`, at the start or behind the
+// program of a self-extractor.
+fn locate(data: &[u8]) -> Option<Header<'_>> {
+    main_header(data, 0).or_else(|| main_header(data, self_extractor(data)?))
+}
+
 /// Check if data is an ARJ archive: a CRC-checked main header at offset 0.
 #[must_use]
 pub fn is_arj_archive(data: &[u8]) -> bool {
-    main_header(data).is_some()
+    main_header(data, 0).is_some()
+}
+
+/// Check if data is a DOS or Windows program with an ARJ archive joined to it.
+#[must_use]
+pub fn is_arj_self_extractor(data: &[u8]) -> bool {
+    self_extractor(data).is_some()
 }
 
 // =============================================================================
@@ -836,7 +896,7 @@ fn read_set(
             }
             break;
         };
-        let Some(main) = main_header(&volume) else {
+        let Some(main) = main_header(&volume, 0) else {
             reader.partial = true;
             reader
                 .skipped
@@ -860,7 +920,8 @@ fn read_set(
 // Volume names
 // =============================================================================
 
-// A set is `name.arj`, `name.a01`, `name.a02`, ...
+// A set is `name.arj`, `name.a01`, `name.a02`, ..., or `name.exe`, `name.e01`,
+// `name.e02`, ... when the first volume is a self-extractor.
 const MAX_VOLUMES: usize = 99;
 
 fn split_extension(name: &str) -> Option<(&str, &str)> {
@@ -868,18 +929,23 @@ fn split_extension(name: &str) -> Option<(&str, &str)> {
     (!extension.contains('/')).then_some((stem, extension))
 }
 
-/// Position of the file `name` in a multi-volume set: 0 for `.arj`, N for
-/// `.aNN`.
+/// Position of the file `name` in a multi-volume set: 0 for `.arj` and
+/// `.exe`, N for `.aNN` and `.eNN`.
 #[must_use]
 pub fn volume_number(name: &str) -> Option<usize> {
     let (_, extension) = split_extension(name)?;
-    if extension.eq_ignore_ascii_case("arj") {
+    if ["arj", "exe"]
+        .iter()
+        .any(|first| extension.eq_ignore_ascii_case(first))
+    {
         return Some(0);
     }
     match extension.as_bytes() {
-        [b'a' | b'A', tens @ b'0'..=b'9', ones @ b'0'..=b'9'] => {
-            Some(usize::from(tens - b'0') * 10 + usize::from(ones - b'0')).filter(|&n| n > 0)
-        }
+        [
+            b'a' | b'A' | b'e' | b'E',
+            tens @ b'0'..=b'9',
+            ones @ b'0'..=b'9',
+        ] => Some(usize::from(tens - b'0') * 10 + usize::from(ones - b'0')).filter(|&n| n > 0),
         _ => None,
     }
 }
@@ -887,18 +953,52 @@ pub fn volume_number(name: &str) -> Option<usize> {
 /// Name of volume `number` in the set that `name` belongs to.
 #[must_use]
 pub fn volume_name(name: &str, number: usize) -> Option<String> {
-    let (stem, old) = split_extension(name)?;
     volume_number(name)?;
-    let extension = match number {
-        0 => "arj".to_string(),
-        1..=MAX_VOLUMES => format!("a{number:02}"),
-        _ => return None,
-    };
+    let (_, extension) = split_extension(name)?;
+    let module = extension.starts_with(['e', 'E']);
+    match number {
+        0 => with_extension(name, if module { "exe" } else { "arj" }),
+        1..=MAX_VOLUMES => {
+            let letter = if module { 'e' } else { 'a' };
+            with_extension(name, &format!("{letter}{number:02}"))
+        }
+        _ => None,
+    }
+}
+
+/// The name that gives the later volumes of the set that starts with the file
+/// `name`: that name, except for a self-extractor whose volumes are named
+/// after an `.arj` file. `exists` tells whether a volume is there.
+#[must_use]
+pub fn set_name(name: &str, exists: &dyn Fn(&str) -> bool) -> String {
+    let module =
+        split_extension(name).is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("exe"));
+    if module && !volume_name(name, 1).is_some_and(|next| exists(&next)) {
+        with_extension(name, "arj")
+    } else {
+        None
+    }
+    .unwrap_or_else(|| name.to_string())
+}
+
+/// Names the volume before the later volume `name` can have.
+pub fn volumes_before(name: &str) -> impl Iterator<Item = String> {
+    let before = volume_number(name).and_then(|number| number.checked_sub(1));
+    let previous = before.and_then(|number| volume_name(name, number));
+    let module = (before == Some(0))
+        .then(|| with_extension(name, "exe"))
+        .flatten()
+        .filter(|module| previous.as_ref() != Some(module));
+    previous.into_iter().chain(module)
+}
+
+fn with_extension(name: &str, extension: &str) -> Option<String> {
+    let (stem, old) = split_extension(name)?;
     // Keep the case of the name the set was found under.
     let extension = if old.bytes().any(|byte| byte.is_ascii_uppercase()) {
         extension.to_ascii_uppercase()
     } else {
-        extension
+        extension.to_string()
     };
     Some(format!("{stem}.{extension}"))
 }
@@ -927,8 +1027,8 @@ impl ArjContainer {
     ///
     /// # Errors
     ///
-    /// Fails if `data` does not start with a valid ARJ main header or
-    /// `depth` is zero.
+    /// Fails if `data` is neither an ARJ archive nor a self-extractor with
+    /// one, or `depth` is zero.
     pub fn from_bytes(data: &[u8], prefix: String, depth: u32) -> Result<Self> {
         Self::from_bytes_with_volumes(data, prefix, depth, 0, &|_| None)
     }
@@ -939,8 +1039,8 @@ impl ArjContainer {
     ///
     /// # Errors
     ///
-    /// Fails if `data` does not start with a valid ARJ main header or
-    /// `depth` is zero.
+    /// Fails if `data` is neither an ARJ archive nor a self-extractor with
+    /// one, or `depth` is zero.
     pub fn from_bytes_with_volumes(
         data: &[u8],
         prefix: String,
@@ -951,7 +1051,7 @@ impl ArjContainer {
         if depth == 0 {
             return Err(Error::MaxDepthExceeded);
         }
-        let main = main_header(data).ok_or_else(|| Error::invalid_format("Not an ARJ archive"))?;
+        let main = locate(data).ok_or_else(|| Error::invalid_format("Not an ARJ archive"))?;
         let SetReader {
             entries,
             directories,
@@ -1045,6 +1145,7 @@ impl Container for ArjContainer {
 mod tests {
     use super::*;
     use crate::compat::vec;
+    use crate::formats::common::program::tests::{dos_program, ne_program, pe_program};
 
     // MSB-first bit writer for hand-built compressed streams.
     #[derive(Default)]
@@ -1245,9 +1346,93 @@ mod tests {
         }
 
         // A file header is not a main header.
+        assert!(!is_arj_self_extractor(&data));
         let file = File::stored("A.TXT", b"x").bytes();
         assert!(!is_arj_archive(&file));
         assert!(ArjContainer::from_bytes(&file, String::new(), 8).is_err());
+    }
+
+    #[test]
+    fn self_extractors_open_like_their_archive() {
+        let files = [File::stored("A.TXT", b"one"), File::stored("B.TXT", b"two")];
+        let data = archive(&files);
+        let decoy = [&HEADER_ID[..], &[40, 0, 30], &[0; 50]].concat();
+        for program in [dos_program(5777), pe_program(2048), ne_program()] {
+            for gap in [&b""[..], b"\0\0", &decoy, &[0x60; 4096]] {
+                let whole = [&program, gap, &data].concat();
+                assert!(is_arj_self_extractor(&whole));
+                assert!(!is_arj_archive(&whole));
+                assert_eq!(paths(&whole), ["t.arj/A.TXT", "t.arj/B.TXT"]);
+                assert_eq!(open(&whole).skipped_entries(), None);
+            }
+
+            // An empty archive, and trailing data such as a security envelope.
+            let whole = [&program[..], &archive(&[]), &[7; 120]].concat();
+            assert!(is_arj_self_extractor(&whole));
+            assert!(paths(&whole).is_empty());
+
+            // A damaged archive is still one.
+            let whole = [&program[..], &data[..data.len() - 6]].concat();
+            assert_eq!(paths(&whole), ["t.arj/A.TXT"]);
+            assert!(skipped(&whole).contains("extends past the end"));
+        }
+    }
+
+    #[test]
+    fn programs_with_an_archive_elsewhere_are_not_claimed() {
+        let data = archive(&[File::stored("A.TXT", b"one")]);
+        for program in [dos_program(5777), pe_program(2048), ne_program()] {
+            assert!(!is_arj_self_extractor(&program));
+            let far = [&program[..], &[0; 4097], &data].concat();
+            assert!(!is_arj_self_extractor(&far));
+            assert!(ArjContainer::from_bytes(&far, String::new(), 8).is_err());
+
+            let mut inside = program.clone();
+            let at = inside.len() - data.len();
+            inside[at..].copy_from_slice(&data);
+            inside.push(0);
+            assert!(!is_arj_self_extractor(&inside));
+
+            // The first header behind the main one has to be valid as well.
+            for len in 0..data.len() - 7 {
+                let cut = [&program[..], &data[..len]].concat();
+                assert!(!is_arj_self_extractor(&cut), "{len}");
+            }
+        }
+        // Not behind anything but a program.
+        assert!(!is_arj_self_extractor(&[&[0; 512][..], &data].concat()));
+    }
+
+    #[test]
+    fn an_archive_inside_another_one_is_not_claimed() {
+        let data = archive(&[File::stored("A.TXT", b"one")]);
+        for header in [
+            &b"Rar!\x1A\x07\0"[..],
+            b"RE~^",
+            b"PK\x03\x04",
+            b"MSCF\0\0\0\0",
+            b"7z\xBC\xAF\x27\x1C",
+            b"ArC\x01",
+            b"ZOO \x1A\xDC\xA7\xC4\xFD",
+            b"\x20\x55-lh0-",
+        ] {
+            let whole = [&dos_program(5777)[..], header, &[0; 40], &data].concat();
+            assert!(!is_arj_self_extractor(&whole), "{header:?}");
+        }
+        // Signatures behind the start of the archive do not matter.
+        let holder = archive(&[File::stored("A.RAR", b"Rar!\x1A\x07\0")]);
+        assert!(is_arj_self_extractor(
+            &[&dos_program(5777)[..], &holder].concat()
+        ));
+    }
+
+    #[test]
+    fn a_self_extractor_can_start_a_set() {
+        let first = archive(&[piece("BIG", b"one-", 0, true)]);
+        let first = [&pe_program(2048)[..], &first].concat();
+        let set = open_set(&[first, archive(&[piece("BIG", b"two", 4, false)])]);
+        assert_eq!(listing(&set), [("t.arj/BIG".into(), b"one-two".to_vec())]);
+        assert_eq!(set.skipped_entries(), None);
     }
 
     #[test]
@@ -1740,7 +1925,7 @@ mod tests {
     #[test]
     fn output_budget_floor_is_shared_by_volumes() {
         let volume = archive(&[File::stored("F", b"x")]);
-        let main = main_header(&volume).unwrap();
+        let main = main_header(&volume, 0).unwrap();
         let mut reader = SetReader {
             charged: crate::limits::BUDGET_FLOOR - 3,
             ..SetReader::default()
@@ -1971,5 +2156,26 @@ mod tests {
         assert_eq!(volume_name("game.a02", 0).as_deref(), Some("game.arj"));
         assert_eq!(volume_name("game.arj", 100), None);
         assert_eq!(volume_name("game.zip", 1), None);
+
+        assert_eq!(volume_number("dir/Game.exe"), Some(0));
+        assert_eq!(volume_number("GAME.E12"), Some(12));
+        assert_eq!(volume_name("GAME.EXE", 1).as_deref(), Some("GAME.E01"));
+        assert_eq!(volume_name("game.e02", 3).as_deref(), Some("game.e03"));
+        assert_eq!(
+            set_name("x/game.exe", &|name| name == "x/game.e01"),
+            "x/game.exe"
+        );
+        assert_eq!(set_name("GAME.EXE", &|_| false), "GAME.ARJ");
+        for name in ["game.arj", "game.a01", "game.e01"] {
+            assert_eq!(set_name(name, &|_| false), name);
+        }
+        let before = |name| volumes_before(name).collect::<Vec<_>>();
+        assert_eq!(before("x/game.a01"), ["x/game.arj", "x/game.exe"]);
+        assert_eq!(before("GAME.A02"), ["GAME.A01"]);
+        assert_eq!(before("game.e01"), ["game.exe"]);
+        assert_eq!(before("game.e02"), ["game.e01"]);
+        for name in ["game.arj", "game.exe", "game.zip"] {
+            assert!(before(name).is_empty(), "{name}");
+        }
     }
 }

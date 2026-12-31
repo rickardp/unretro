@@ -181,6 +181,11 @@ What the features add:
   (`formats/common/xz_decode.rs`) and LZMA/LZMA2 decoder (`formats/common/lzma.rs`),
   which have no dependencies and build for `no_std` + `alloc`. ZIP uses them for
   LZMA and XZ entries and UDIF disk images for LZMA blocks.
+- `common`, `xz`, `macintosh` or `dos`: the branch (BCJ) filters
+  (`formats/common/bcj.rs`), in both directions and independent of any container. The
+  `.xz` decoder runs them in place over each decoded block, the XZ writer over a small
+  buffer in front of its LZMA2 encoder. They are written only from `docs/xz/`
+  (clean-room; see its README).
 
 StuffIt has no backend toggle: its reader (`formats/macintosh/sit/`) has no dependencies,
 builds for `no_std` + `alloc` and is part of `macintosh`, including method 14, which
@@ -242,6 +247,12 @@ Design intent:
     skipped-entry diagnostics); `lzh/` holds the header parser for levels 0 to 3 and one decoder per
     method family. `lzh/` is written only from the prose specification in `docs/lha/`
     (clean-room; see its README).
+  - `adf.rs` walks a volume once and keeps the file contents; `adf/edit.rs` changes
+    volumes: `edit/scan.rs` checks one against its bitmap, caches and link lists, and
+    `edit/disk.rs` keeps the changed blocks until they are written over a copy of the image.
+    Long-filename volumes differ only in where an entry block keeps its name,
+    comment and date. That part and the editor are written only from the prose specification in
+    `docs/adf/` (clean-room; see its README).
 - `game/`: scumm, imuse_bundle, wad, wad2, pak, grp, hog, wolf3d
   - `wad2.rs`, `grp.rs` and `hog.rs` parse a listing and share the container in `flat.rs`,
     which reads members in place. They have no editor.
@@ -287,6 +298,13 @@ Design intent:
     suite of the specifications' vectors. All of it is written only from the prose
     specifications in `docs/rar/` (clean-room; see its README), has no dependencies
     and builds for `no_std` + `alloc`; there is no vendored RAR code.
+  - `mbr.rs` lists the primary partitions and, behind them, the logical drives of the
+    extended ones. Reader and editor share one walk along the chain of boot records:
+    drives count from their own record, links from the first one.
+  - `arj.rs` finds the archive of a self-extractor behind the program image, whose end
+    `common/program.rs` works out for MZ, NE and PE programs (LHA uses it as well). The
+    loader tries both directly after the installers and before the formats that search a
+    whole program (RAR, CAB).
   - `cue.rs` parses a cue sheet and cuts the track files it names into one entry per
     track (data cooked to 2048-byte sectors, audio as little-endian PCM). It never opens
     a file itself: candidate names go to a lookup closure
@@ -318,7 +336,8 @@ Design intent:
 - `beos/`: bfs
   - `bfs.rs` reads Be File System volumes: superblock probe (byte 512 or 0, either byte
     order), B+tree directory walk by descent and block-run data streams, with budgeted,
-    loop-safe traversal and skipped-entry diagnostics. Written only from the prose
+    loop-safe traversal and skipped-entry diagnostics. File attributes are read after all
+    files and go into `Metadata::extended_attributes`. Written only from the prose
     specification in `docs/bfs/` (clean-room; see its README).
 - `lisa/`: image, lisafs
   - `image.rs` recognises the tag-preserving wrappers (DiskCopy 4.2, DART, raw
@@ -383,7 +402,7 @@ When adding formats, preserve core contracts:
 
 ## Archive editing
 
-`Loader::edit()` selects a format backend using the loader’s content detection. The transaction indexes names per container and tracks replacements and deletions by original member index. Backends serialize surviving records with corrected counts and offsets. Reads resolve staged files or serialize a changed child without publishing the transaction. Python child views resolve their archive path against the same root transaction. A staged empty folder is an addition without data whose name ends in `/`. The StuffIt, CompactPro, FAT, HFS and HFS Plus writers derive missing parent folders from the staged paths when they serialize, so the member and name limits of these folders are checked at commit. Untouched stored members reference a shared source snapshot. Entering a compressed ZIP member decodes it on demand. RAR solid groups carry decoder state between files. The editor retains their original decoded contents under the transaction budget so a replacement can rebuild dependent members ([requirements](specs/features/archive-authoring.md)). At commit, each edited child is serialized once into a seekable temporary payload. Encoders receive its length and can stream the payload or request bytes for a codec that needs random access. One shared transaction budget covers indexed members, name bytes and retained payloads across the tree. The commit also limits total serialized bytes across levels. The root is written directly to the destination buffer or unnamed staging file. The iMUSE writer reserves space for the bundle directory and unchanged tracks, then spools compressed replacements one block at a time within the remaining output allowance. Opening the bundle applies the same aggregate block-table scan limit as traversal.
+`Loader::edit()` selects a format backend using the loader’s content detection. The transaction indexes names per container and tracks replacements and deletions by original member index. Backends serialize surviving records with corrected counts and offsets. Reads resolve staged files or serialize a changed child without publishing the transaction. Python child views resolve their archive path against the same root transaction. A staged empty folder is an addition without data whose name ends in `/`. The StuffIt, CompactPro, FAT, ADF, HFS and HFS Plus writers derive missing parent folders from the staged paths when they serialize, so the member and name limits of these folders are checked at commit. Untouched stored members reference a shared source snapshot. Entering a compressed ZIP member decodes it on demand. RAR solid groups carry decoder state between files. The editor retains their original decoded contents under the transaction budget so a replacement can rebuild dependent members ([requirements](specs/features/archive-authoring.md)). At commit, each edited child is serialized once into a seekable temporary payload. Encoders receive its length and can stream the payload or request bytes for a codec that needs random access. One shared transaction budget covers indexed members, name bytes and retained payloads across the tree. The commit also limits total serialized bytes across levels. The root is written directly to the destination buffer or unnamed staging file. The iMUSE writer reserves space for the bundle directory and unchanged tracks, then spools compressed replacements one block at a time within the remaining output allowance. Opening the bundle applies the same aggregate block-table scan limit as traversal.
 
 File attributes are a second pass. The backend first serializes the archive as usual, then `set_attributes` reparses those bytes and patches the date, mode, DOS attribute and Finder fields and their checksums, so added, replaced and untouched members share one path. Such a commit holds the encoded archive in memory, within the output limit. HFS and HFS Plus volumes write attributes in the same pass, and a volume in a disk image is patched before that is encoded, so that it is decoded and encoded once. A backend’s `check_attributes` returns the fields it cannot store. The transaction puts leftover Mac fields, and forks of formats without them, in an AppleDouble member that it stages like any other file, and rejects the rest. `src/edit/companions.rs` finds that member by the rules of the readers’ `PathIndex`.
 

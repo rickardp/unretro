@@ -115,12 +115,12 @@ impl EditTransaction {
     }
 
     /// Add an empty folder to the root archive. ZIP, TAR, cpio, xar, LHA, ARJ,
-    /// RAR, StuffIt, CompactPro and FAT support this; ZIP, TAR, cpio and xar give
-    /// it mode 755.
+    /// RAR, StuffIt, CompactPro, FAT and ADF support this; ZIP, TAR, cpio and xar
+    /// give it mode 755.
     ///
     /// `path` follows the rules of [`add`](Self::add) and has no final slash.
-    /// Missing parents stay implied, except in StuffIt, CompactPro, xar and
-    /// FAT, which store them. Files can be added below the folder in
+    /// Missing parents stay implied, except in StuffIt, CompactPro, xar, FAT
+    /// and ADF, which store them. Files can be added below the folder in
     /// the same transaction. Fails with [`EditErrorKind::AlreadyExists`] if
     /// there is a file or a folder of this name, also one that only its
     /// members imply. Once those members are deleted, the folder can be added
@@ -270,12 +270,12 @@ impl EditContainer<'_> {
     }
 
     /// Add an empty folder to this archive. ZIP, TAR, cpio, xar, LHA, ARJ,
-    /// RAR, StuffIt, CompactPro and FAT support this; ZIP, TAR, cpio and xar give
-    /// it mode 755.
+    /// RAR, StuffIt, CompactPro, FAT and ADF support this; ZIP, TAR, cpio and xar
+    /// give it mode 755.
     ///
     /// `path` follows the rules of [`add`](Self::add) and has no final slash.
-    /// Missing parents stay implied, except in StuffIt, CompactPro, xar and
-    /// FAT, which store them. Files can be added below the folder in
+    /// Missing parents stay implied, except in StuffIt, CompactPro, xar, FAT
+    /// and ADF, which store them. Files can be added below the folder in
     /// the same transaction. Fails with [`EditErrorKind::AlreadyExists`] if
     /// there is a file or a folder of this name, also one that only its
     /// members imply. Once those members are deleted, the folder can be added

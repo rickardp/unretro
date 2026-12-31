@@ -1,12 +1,14 @@
 // The same decoder piece by piece, holding little more than the dictionary.
 
+use super::super::bcj::Bcj;
 use super::super::crc32::crc32_update;
 use super::super::lzma::Lzma2;
 use super::super::pieces::Pieces;
 use super::{
-    BlockHeader, Check, Reader, Record, SHA256_BLOCK, SHA256_INITIAL, block_data, block_header,
-    crc64_update, end_block_data, index, lzma2_error, malformed, out_of_memory, sha256_block,
-    sha256_end, stream_flags, stream_footer, stream_header, stream_padding, truncated,
+    BlockHeader, Check, Filter, Reader, Record, SHA256_BLOCK, SHA256_INITIAL, block_data,
+    block_header, crc64_update, end_block_data, index, lzma2_error, malformed, out_of_memory,
+    sha256_block, sha256_end, stream_flags, stream_footer, stream_header, stream_padding,
+    truncated,
 };
 use crate::compat::{Box, Vec};
 use crate::error::Result;
@@ -100,6 +102,46 @@ impl Delta {
     }
 }
 
+// Undoes a filter in front of LZMA2.
+enum Undo {
+    Delta(Box<Delta>),
+    Branch {
+        filter: Bcj,
+        // The end of the data so far, which is not final yet: at most 15 bytes.
+        held: Vec<u8>,
+    },
+}
+
+impl Undo {
+    fn new(filter: Filter) -> Self {
+        match filter {
+            Filter::Delta { distance } => Self::Delta(Box::new(Delta::new(distance))),
+            Filter::Branch { arch, start } => Self::Branch {
+                filter: Bcj::decoder(arch, start),
+                held: Vec::new(),
+            },
+        }
+    }
+
+    // Leaves in `data` what is final of the held bytes and `data`; at the
+    // end that is everything.
+    fn run(&mut self, data: &mut Vec<u8>, end: bool) -> Result<()> {
+        match self {
+            Self::Delta(delta) => delta.undo(data),
+            Self::Branch { filter, held } => {
+                data.try_reserve(held.len()).map_err(|_| out_of_memory())?;
+                data.splice(..0, held.drain(..));
+                let done = filter.run(data);
+                if !end {
+                    held.extend_from_slice(&data[done..]);
+                    data.truncate(done);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 struct Stream {
     flags: [u8; 2],
     check: Check,
@@ -114,7 +156,7 @@ struct Block<'a> {
     data: &'a [u8],
     chunks: Lzma2,
     // In the order in which they are undone.
-    deltas: Vec<Delta>,
+    filters: Vec<Undo>,
     digest: Digest,
     produced: u64,
 }
@@ -134,7 +176,7 @@ pub(crate) struct Streams<'a> {
     stream: Option<Stream>,
     block: Option<Box<Block<'a>>>,
     window: Vec<u8>,
-    // Output of blocks with a Delta filter.
+    // Output of blocks with filters in front of LZMA2.
     filtered: Vec<u8>,
     first: bool,
     ended: bool,
@@ -148,12 +190,13 @@ impl<'a> Streams<'a> {
             header_size,
             data: block_data(&self.reader, &header)?,
             chunks: Lzma2::new(header.chain.dict_size, 0),
-            deltas: header
+            filters: header
                 .chain
-                .deltas()
+                .filters
                 .iter()
                 .rev()
-                .map(|&distance| Delta::new(distance))
+                .flatten()
+                .map(|&filter| Undo::new(filter))
                 .collect(),
             digest: Digest::new(check),
             produced: 0,
@@ -254,19 +297,24 @@ impl<'a> Pieces<'a> for Streams<'a> {
             .next(block.data, &mut self.window, usize::MAX)
             .map_err(|error| lzma2_error(&error))?
         {
+            self.filtered.clear();
+            for filter in &mut block.filters {
+                filter.run(&mut self.filtered, true)?;
+            }
+            block.digest.update(&self.filtered);
             self.end_block(&block)?;
-            return Ok(Some(&[]));
+            return Ok(Some(&self.filtered));
         }
         let mut piece = &self.window[start..];
         block.produced += piece.len() as u64;
-        if !block.deltas.is_empty() {
+        if !block.filters.is_empty() {
             self.filtered.clear();
             self.filtered
                 .try_reserve(piece.len())
                 .map_err(|_| out_of_memory())?;
             self.filtered.extend_from_slice(piece);
-            for delta in &mut block.deltas {
-                delta.undo(&mut self.filtered);
+            for filter in &mut block.filters {
+                filter.run(&mut self.filtered, false)?;
             }
             piece = &self.filtered;
         }

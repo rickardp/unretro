@@ -35,7 +35,6 @@ fn exact_size_adf_replacement_keeps_bitmap_and_passes_amitools_fsck() {
         let mut edit = Loader::from_bytes(image.clone(), "notes.adf")
             .edit()
             .unwrap();
-        assert!(edit.replace("notes/leaf", b"short").is_err());
         let replacement = vec![0x6a; 4096];
         edit.replace("notes/leaf", &replacement[..]).unwrap();
         let rebuilt = edit.commit_bytes().unwrap();
@@ -67,6 +66,208 @@ fn exact_size_adf_replacement_keeps_bitmap_and_passes_amitools_fsck() {
         assert_eq!(&image[bitmap..bitmap + 512], &rebuilt[bitmap..bitmap + 512]);
         image[bitmap] ^= 1;
         assert!(Loader::from_bytes(image, "corrupt.adf").edit().is_err());
+    }
+}
+
+const LONG_DIR: &str = "A directory name that is longer than thirty characters";
+const LONG_FILE: &str =
+    "A file name that is longer than thirty characters and leaves no room for its comment.txt";
+
+fn long_name_volumes() -> [Vec<u8>; 2] {
+    [
+        include_bytes!("../testdata/adf/long-ofs.adf.gz").as_slice(),
+        include_bytes!("../testdata/adf/long-ffs.adf.gz").as_slice(),
+    ]
+    .map(|gzip| {
+        let mut image = Vec::new();
+        flate2::read::GzDecoder::new(gzip)
+            .read_to_end(&mut image)
+            .unwrap();
+        image
+    })
+}
+
+fn long_at(image: &[u8], at: usize) -> u32 {
+    u32::from_be_bytes(image[at..at + 4].try_into().unwrap())
+}
+
+/// Stores a long in an ADF header block and corrects the block's checksum.
+fn put_long(image: &mut [u8], block: usize, offset: usize, value: u32) {
+    let block = &mut image[block * 512..][..512];
+    block[offset..offset + 4].copy_from_slice(&value.to_be_bytes());
+    block[20..24].fill(0);
+    let sum = block.chunks_exact(4).fold(0u32, |sum, long| {
+        sum.wrapping_sub(u32::from_be_bytes(long.try_into().unwrap()))
+    });
+    block[20..24].copy_from_slice(&sum.to_be_bytes());
+}
+
+#[test]
+fn long_name_adf_replacement_changes_only_file_data() {
+    let long = format!("{LONG_DIR}/{LONG_FILE}");
+    let short = format!("{LONG_DIR}/short");
+    for image in long_name_volumes() {
+        let read = |image: &[u8]| {
+            let mut entries = Vec::new();
+            let report = Loader::from_bytes(image.to_vec(), "long.adf")
+                .visit_with_report(unretro::EntryType::Leaves, |entry| {
+                    entries.push((
+                        entry.path.to_string(),
+                        entry.data.to_vec(),
+                        entry.metadata.and_then(|m| m.modified),
+                    ));
+                    Ok(unretro::VisitAction::Continue)
+                })
+                .unwrap();
+            assert!(report.diagnostics.is_empty());
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            entries
+        };
+        let before = read(&image);
+        assert_eq!(before.len(), 2);
+        assert_eq!(before[0].0, format!("long.adf/{long}"));
+        assert_eq!(before[0].1, [0; 4096]);
+        // Set with `xdftool ... time "24.12.2026 18:30:15"`.
+        assert_eq!(before[0].2, Some(unretro::Timestamp::local(1_798_137_015)));
+        assert_eq!(before[1].0, format!("long.adf/{short}"));
+        assert_eq!(before[1].1, b"hello world\n");
+
+        let mut edit = Loader::from_bytes(image.clone(), "long.adf")
+            .edit()
+            .unwrap();
+        let contents: Vec<u8> = (0..4096u32).map(|i| (i % 251) as u8).collect();
+        edit.replace(&long, &contents[..]).unwrap();
+        edit.replace(&short, b"HELLO WORLD\n").unwrap();
+        let rebuilt = edit.commit_bytes().unwrap();
+        let after = read(&rebuilt);
+        assert_eq!(after[0].1, contents);
+        assert_eq!(after[1].1, b"HELLO WORLD\n");
+        assert_eq!((&after[0].0, after[0].2), (&before[0].0, before[0].2));
+
+        // The data blocks of both files change, and nothing else does.
+        let bitmap = long_at(&image, 880 * 512 + 316) as usize;
+        let changed: Vec<usize> = (0..image.len() / 512)
+            .filter(|b| image[b * 512..][..512] != rebuilt[b * 512..][..512])
+            .collect();
+        assert_eq!(changed.len(), if image[3] == 6 { 10 } else { 9 });
+        assert!(
+            changed
+                .iter()
+                .all(|&b| { b > 1 && b != bitmap && !matches!(long_at(&image, b * 512), 2 | 64) })
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("edited.adf");
+        std::fs::write(&path, &rebuilt).unwrap();
+        for (name, expected) in [(&long, &contents[..]), (&short, b"HELLO WORLD\n")] {
+            let file = dir.path().join("out");
+            if checked(
+                "xdftool",
+                &[path.to_str().unwrap(), "read", name, file.to_str().unwrap()],
+            )
+            .is_some()
+            {
+                assert_eq!(std::fs::read(file).unwrap(), expected);
+                let report = checked("xdftool", &[path.to_str().unwrap(), "fsck"]).unwrap();
+                assert!(String::from_utf8_lossy(&report).contains("clean"));
+            }
+        }
+    }
+}
+
+#[test]
+fn long_name_adf_is_editable_inside_a_gzip_file() {
+    let gzip = include_bytes!("../testdata/adf/long-ffs.adf.gz").to_vec();
+    let mut edit = Loader::from_bytes(gzip, "long.adf.gz").edit().unwrap();
+    let mut inner = edit.container("long.adf").unwrap();
+    inner
+        .replace(&format!("{LONG_DIR}/short"), b"HELLO WORLD\n")
+        .unwrap();
+    let rebuilt = edit.commit_bytes().unwrap();
+
+    let mut expected = long_name_volumes()[1].clone();
+    let at = expected
+        .windows(12)
+        .position(|window| window == b"hello world\n")
+        .unwrap();
+    expected[at..at + 12].copy_from_slice(b"HELLO WORLD\n");
+    let mut image = Vec::new();
+    flate2::read::GzDecoder::new(&rebuilt[..])
+        .read_to_end(&mut image)
+        .unwrap();
+    assert!(image == expected);
+}
+
+#[test]
+fn long_name_adf_with_accented_names_is_edited_with_its_comment_blocks() {
+    for mut image in long_name_volumes() {
+        // The new name has the hash slot of "short".
+        let entry = (2..image.len() / 512)
+            .find(|b| image[b * 512 + 328..][..6] == *b"\x05short")
+            .unwrap();
+        put_long(&mut image, entry, 328, u32::from_be_bytes(*b"\x05\xe9vc"));
+        let mut edit = Loader::from_bytes(image.clone(), "long.adf")
+            .edit()
+            .unwrap();
+        let accented = format!("{LONG_DIR}/\u{e9}vcrt");
+        assert_eq!(edit.read(&accented).unwrap(), b"hello world\n");
+        let used = |image: &[u8]| long_at(image, 880 * 512 + 468);
+        edit.replace(&accented, vec![0x55; 5000]).unwrap();
+        // Its header, comment and data blocks go.
+        edit.delete(&format!("{LONG_DIR}/{LONG_FILE}")).unwrap();
+        let rebuilt = edit.commit_bytes().unwrap();
+        let ofs = image[3] == 6;
+        let (freed, added) = if ofs { (2 + 9, 10) } else { (2 + 8, 9) };
+        assert_eq!(used(&rebuilt), used(&image) - freed + added);
+        let mut found = Vec::new();
+        Loader::from_bytes(rebuilt.clone(), "long.adf")
+            .visit(unretro::EntryType::Leaves, |e| {
+                found.push((e.path.to_string(), e.data.len()));
+                Ok(unretro::VisitAction::Continue)
+            })
+            .unwrap();
+        assert_eq!(found, [(format!("long.adf/{accented}"), 5000)]);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("edited.adf");
+        std::fs::write(&path, &rebuilt).unwrap();
+        if let Some(report) = checked("xdftool", &[path.to_str().unwrap(), "fsck"]) {
+            assert!(String::from_utf8_lossy(&report).contains("clean"));
+        }
+    }
+}
+
+#[test]
+fn inconsistent_long_name_adf_volumes_are_not_editable() {
+    for image in long_name_volumes() {
+        let find = |kind: u32| {
+            (2..image.len() / 512)
+                .find(|b| long_at(&image, b * 512) == kind && *b != 880)
+                .unwrap()
+        };
+        let comment = find(64);
+        let entry = long_at(&image, comment * 512 + 8) as usize;
+        assert_eq!(long_at(&image, entry * 512 + 440) as usize, comment);
+        let editable = |block: usize, offset: usize, value: u32| {
+            let mut changed = image.clone();
+            put_long(&mut changed, block, offset, value);
+            Loader::from_bytes(changed, "long.adf").edit().is_ok()
+        };
+        assert!(editable(880, 0, 2));
+        // The long that holds the cache pointer of other types means nothing.
+        assert!(editable(880, 504, 881));
+        // Signature in the root block, then each way to break the comment.
+        assert!(!editable(880, 496, 0x444f_5303));
+        assert!(!editable(comment, 0, 2));
+        assert!(!editable(comment, 4, 2));
+        assert!(!editable(comment, 8, 880));
+        assert!(!editable(comment, 24, 80 << 24));
+        assert!(!editable(entry, 440, 0));
+        assert!(!editable(entry, 440, 881));
+        assert!(!editable(entry, 440, u32::MAX));
+        // Name lengths outside the field, and a hard link.
+        assert!(!editable(entry, 328, 111 << 24));
+        assert!(!editable(entry, 328, 0));
+        assert!(!editable(entry, 508, -4i32 as u32));
     }
 }
 

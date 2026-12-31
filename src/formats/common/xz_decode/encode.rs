@@ -185,8 +185,7 @@ impl Stream<'_> {
                 (
                     Chain {
                         dict_size: 1 << 18,
-                        deltas: [0; 3],
-                        delta_count: 0,
+                        filters: [None; 3],
                     },
                     0,
                 )
@@ -303,10 +302,64 @@ impl<W: Write> Write for SegmentedLzma2<W> {
     }
 }
 
+fn branch_id(arch: Arch) -> u8 {
+    match arch {
+        Arch::X86 => 0x04,
+        Arch::PowerPc => 0x05,
+        Arch::Ia64 => 0x06,
+        Arch::Arm => 0x07,
+        Arch::ArmThumb => 0x08,
+        Arch::Sparc => 0x09,
+        Arch::Arm64 => 0x0A,
+        Arch::RiscV => 0x0B,
+    }
+}
+
+struct BranchWriter<W: Write> {
+    out: W,
+    filter: Bcj,
+    // Bytes that are not final yet.
+    held: Vec<u8>,
+    // Bytes of the block still to come; after the last one nothing is held.
+    left: usize,
+}
+
+impl<W: Write> Write for BranchWriter<W> {
+    // Takes all of `data`, like `SegmentedLzma2`.
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        for piece in data.chunks(1 << 16) {
+            self.held.extend_from_slice(piece);
+            self.left = self.left.checked_sub(piece.len()).ok_or_else(failed)?;
+            let mut done = self.filter.run(&mut self.held);
+            if self.left == 0 {
+                done = self.held.len();
+            }
+            self.out.write_all(&self.held[..done])?;
+            self.held.drain(..done);
+        }
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.out.flush()
+    }
+}
+
 fn write_block(chain: &Chain, check: Check, plain: &[u8], out: &mut dyn Write) -> Result<u64> {
-    let mut block = vec![0, chain.delta_count as u8];
-    for &distance in &chain.deltas[..chain.delta_count] {
-        block.extend([3, 1, (distance - 1) as u8]);
+    let mut block = vec![0, chain.filters.iter().flatten().count() as u8];
+    for filter in chain.filters.iter().flatten() {
+        match *filter {
+            Filter::Delta { distance } => block.extend([3, 1, (distance - 1) as u8]),
+            Filter::Branch { arch, start } => {
+                block.push(branch_id(arch));
+                if start == 0 {
+                    block.push(0);
+                } else {
+                    block.push(4);
+                    block.extend(start.to_le_bytes());
+                }
+            }
+        }
     }
     let prop = (0..=40)
         .find(|&p| lzma2_dict_size(p).ok() == Some(chain.dict_size))
@@ -322,10 +375,18 @@ fn write_block(chain: &Chain, check: Check, plain: &[u8], out: &mut dyn Write) -
     let mut encoder = SegmentedLzma2::new(super::super::CountingWriter::new(out), chain.dict_size);
     {
         let mut filters: Box<dyn Write + '_> = Box::new(&mut encoder);
-        for &distance in chain.deltas[..chain.delta_count].iter().rev() {
-            filters = Box::new(lzma_rust2::filter::delta::DeltaWriter::new(
-                filters, distance,
-            ));
+        for filter in chain.filters.iter().rev().flatten() {
+            filters = match *filter {
+                Filter::Delta { distance } => Box::new(
+                    lzma_rust2::filter::delta::DeltaWriter::new(filters, distance),
+                ),
+                Filter::Branch { arch, start } => Box::new(BranchWriter {
+                    out: filters,
+                    filter: Bcj::encoder(arch, start),
+                    held: Vec::new(),
+                    left: plain.len(),
+                }),
+            };
         }
         filters.write_all(plain)?;
     }
@@ -381,11 +442,10 @@ mod tests {
         let far = noise[..60_000].repeat(6);
         let mixed = [&noise[..300_000], &[7; 300_000], &noise[300_000..]].concat();
         for kib in [4, 8, 32, 48, 64, 96, 128, 256] {
-            for deltas in [[0; 3], [3, 0, 0]] {
+            for filters in [[None; 3], [Some(Filter::Delta { distance: 3 }), None, None]] {
                 let chain = Chain {
                     dict_size: kib << 10,
-                    deltas,
-                    delta_count: usize::from(deltas[0] != 0),
+                    filters,
                 };
                 let original = single_block(&chain, b"old");
                 for plain in [
@@ -400,11 +460,71 @@ mod tests {
                     let mut out = Vec::new();
                     encode_streams_like(&original, &Payload::Slice(plain), &mut out).unwrap();
                     assert_eq!(out[12..20], original[12..20]);
-                    let case = format!("{kib} KiB, {deltas:?}, {} bytes", plain.len());
+                    let case = format!("{kib} KiB, {filters:?}, {} bytes", plain.len());
                     let decoded =
                         xz_decode(&out, 0, u64::MAX).unwrap_or_else(|e| panic!("{case}: {e}"));
                     assert!(decoded.data == plain, "{case}");
                 }
+            }
+        }
+    }
+
+    #[cfg(all(feature = "common", feature = "xz"))]
+    fn in_pieces(input: &[u8]) -> Vec<u8> {
+        use crate::formats::common::pieces::Pieces;
+        let mut streams = super::super::pieces::Streams::start(input);
+        let mut out = Vec::new();
+        while let Some(piece) = streams.next().unwrap() {
+            out.extend_from_slice(piece);
+        }
+        out
+    }
+
+    // The filters see the payload in pieces cut by the one before.
+    #[test]
+    fn branch_filters_are_kept_and_applied() {
+        let branch = |arch, start| Some(Filter::Branch { arch, start });
+        let delta = Some(Filter::Delta { distance: 4 });
+        // Dense in opcodes of every architecture.
+        let code: Vec<u8> = noise(200_000)
+            .iter()
+            .map(|&x| {
+                b"\xE8\xE9\x00\xFF\xEB\x94\x90\x17\xEF\x48\x01\x40\x7F\xF0\xF8\x97"
+                    [usize::from(x & 15)]
+            })
+            .collect();
+        for filters in [
+            [branch(Arch::X86, 0), None, None],
+            [branch(Arch::PowerPc, 4), None, None],
+            [branch(Arch::Ia64, 0x4000), None, None],
+            [branch(Arch::Arm, 0xFFFF_FFFC), None, None],
+            [branch(Arch::ArmThumb, 2), None, None],
+            [branch(Arch::Sparc, 0), None, None],
+            [branch(Arch::Arm64, 0x5000), None, None],
+            [branch(Arch::RiscV, 6), None, None],
+            [delta, branch(Arch::X86, 1), None],
+            [branch(Arch::X86, 1), delta, None],
+            [
+                branch(Arch::Ia64, 16),
+                branch(Arch::RiscV, 0),
+                branch(Arch::X86, 9),
+            ],
+        ] {
+            let chain = Chain {
+                dict_size: 1 << 16,
+                filters,
+            };
+            for len in [0, 1, 4, 5, 7, 8, 15, 16, 17, 4095, 4096, 65_541, code.len()] {
+                let original = single_block(&chain, b"old");
+                assert_eq!(xz_decode(&original, 0, u64::MAX).unwrap().data, b"old");
+                let mut out = Vec::new();
+                encode_streams_like(&original, &Payload::Slice(&code[..len]), &mut out).unwrap();
+                let header = (usize::from(original[12]) + 1) * 4;
+                assert_eq!(out[..12 + header], original[..12 + header]);
+                let decoded = xz_decode(&out, 0, u64::MAX).unwrap();
+                assert!(decoded.data == code[..len], "{filters:?}, {len} bytes");
+                #[cfg(all(feature = "common", feature = "xz"))]
+                assert!(in_pieces(&out) == code[..len], "{filters:?}, {len} bytes");
             }
         }
     }
