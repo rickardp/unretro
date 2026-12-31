@@ -30,7 +30,7 @@ const OUTPUT_RATIO: u64 = 64;
 const LOOKUP_RATIO: u64 = 8;
 const LOOKUP_FLOOR: u64 = 64 * 1024 * 1024;
 
-pub(crate) trait Codec {
+pub(crate) trait Codec: 'static {
     // Where decoding can be taken up again.
     type Mark: Send + Sync;
     type Pieces<'a>: Pieces<'a, Mark = Self::Mark>;
@@ -40,6 +40,17 @@ pub(crate) trait Codec {
     const MARKS: usize;
 
     fn decode(data: &[u8]) -> Result<Vec<u8>>;
+
+    // Whether everything that `next` returns has been verified, as far as the
+    // format allows. The archive is decoded only once then.
+    fn verifies_along(_data: &[u8]) -> bool {
+        false
+    }
+
+    // The size of the content, if the file states it. Checked when decoding.
+    fn declared_len(_data: &[u8]) -> Option<u64> {
+        None
+    }
 }
 
 pub(crate) trait Pieces<'a>: Sized + Send {
@@ -82,6 +93,8 @@ struct Cursor<P> {
     start: usize,
     // Most bytes to hold.
     limit: usize,
+    // From here on everything is held regardless.
+    keep_from: usize,
 }
 
 impl<P> Cursor<P> {
@@ -91,6 +104,7 @@ impl<P> Cursor<P> {
             held: Vec::new(),
             start,
             limit,
+            keep_from: usize::MAX,
         }
     }
 
@@ -103,6 +117,17 @@ impl<P> Cursor<P> {
         self.held.get(start..start.checked_add(range.len())?)
     }
 
+    // Goes on after `held`, which begins at the start.
+    fn resume<'a>(data: &'a [u8], held: Vec<u8>, mark: &P::Mark) -> Result<Self>
+    where
+        P: Pieces<'a>,
+    {
+        Ok(Self {
+            held,
+            ..Self::new(P::resume(data, mark)?, 0, HELD)
+        })
+    }
+
     // False at the end.
     fn advance<'a>(&mut self) -> Result<bool>
     where
@@ -112,19 +137,29 @@ impl<P> Cursor<P> {
             return Ok(false);
         };
         let len = self.held.len().saturating_add(piece.len());
-        if len > self.limit {
-            let drop = self.held.len().saturating_sub(HISTORY);
-            if self.limit > HELD {
-                self.limit = HELD;
+        let drop = self
+            .held
+            .len()
+            .saturating_sub(HISTORY)
+            .min(self.keep_from.saturating_sub(self.start));
+        // Moving much to drop little would take too long.
+        if len > self.limit && drop > self.held.len() / 2 {
+            if self.held.capacity() > 2 * HELD {
                 self.held = self.held.split_off(drop);
             } else {
                 self.held.drain(..drop);
             }
+            self.limit = HELD;
             self.start += drop;
         }
-        self.held
-            .try_reserve(piece.len())
-            .map_err(|_| failed("cannot allocate output buffer"))?;
+        if self.held.capacity() < len {
+            // Doubling is too much for a large file.
+            let most = if len > SMALL { len / 4 } else { len };
+            self.held.try_reserve_exact(piece.len().max(most))
+        } else {
+            Ok(())
+        }
+        .map_err(|_| failed("cannot allocate output buffer"))?;
         self.held.extend_from_slice(piece);
         Ok(true)
     }
@@ -220,20 +255,35 @@ impl<C: Codec> ScanState<'_, C> {
 
 impl<'a, C: Codec> Scan<'a, C> {
     fn new(data: &'a [u8], small: usize) -> Self {
+        let pieces = C::Pieces::start(data);
+        let marks = pieces.origin().into_iter().map(|mark| (0, mark)).collect();
+        let scan = Self::with_cursor(data, Cursor::new(pieces, 0, small.max(HELD)));
+        scan.0.with(|state| {
+            state.marks = marks;
+            state.spacing = C::SPACING;
+        });
+        scan
+    }
+
+    // Without marks.
+    fn with_cursor(data: &'a [u8], cursor: Cursor<C::Pieces<'a>>) -> Self {
         let most = (data.len() as u64)
             .saturating_mul(OUTPUT_RATIO)
             .max(MAX_DECOMPRESSED_SIZE)
             .min(isize::MAX as u64);
-        let pieces = C::Pieces::start(data);
         Self(Locked::new(ScanState {
-            marks: pieces.origin().into_iter().map(|mark| (0, mark)).collect(),
-            cursor: Cursor::new(pieces, 0, small.max(HELD)),
-            spacing: C::SPACING,
+            marks: Vec::new(),
+            cursor,
+            spacing: u64::MAX,
             most,
             ended: false,
             went_back: false,
             problem: None,
         }))
+    }
+
+    fn keep_from(&self, pos: usize) {
+        self.0.with(|state| state.cursor.keep_from = pos);
     }
 }
 
@@ -266,27 +316,20 @@ impl<C: Codec> Input for Scan<'_, C> {
 // The content once its size is known, of which only the latest part is held.
 struct Content<'a, C: Codec> {
     data: &'a [u8],
-    index: &'a Index<C::Mark>,
+    index: Arc<Index<C::Mark>>,
     current: Locked<Option<Cursor<C::Pieces<'a>>>>,
     // The same for lookups, and the bytes that they may still decode.
     looked_up: Locked<(Option<Cursor<C::Pieces<'a>>>, u64)>,
 }
 
 impl<'a, C: Codec> Content<'a, C> {
-    const fn new(data: &'a [u8], index: &'a Index<C::Mark>) -> Self {
+    fn new(data: &'a [u8], index: Arc<Index<C::Mark>>) -> Self {
         let budget = (index.len as u64).saturating_mul(LOOKUP_RATIO);
         Self {
             data,
             index,
             current: Locked::new(None),
-            looked_up: Locked::new((
-                None,
-                if budget > LOOKUP_FLOOR {
-                    budget
-                } else {
-                    LOOKUP_FLOOR
-                },
-            )),
+            looked_up: Locked::new((None, budget.max(LOOKUP_FLOOR))),
         }
     }
 
@@ -377,17 +420,68 @@ impl<C: Codec> Input for Content<'_, C> {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Kind {
+    Cpio,
+    Tar,
+}
+
+impl Kind {
+    fn of(path: &str, head: &[u8]) -> Option<Self> {
+        match crate::detect_format(path, Some(head)) {
+            Some(ContainerFormat::Cpio) => Some(Self::Cpio),
+            // It takes the whole of a tar that begins with zeros to tell it.
+            Some(ContainerFormat::Tar) if head.iter().take(512).any(|&byte| byte != 0) => {
+                Some(Self::Tar)
+            }
+            _ => None,
+        }
+    }
+
+    const fn format(self) -> ContainerFormat {
+        match self {
+            Self::Cpio => ContainerFormat::Cpio,
+            Self::Tar => ContainerFormat::Tar,
+        }
+    }
+}
+
 enum Listing {
     Cpio(Arc<cpio::Listing>),
     Tar(Arc<tar::Listing>),
 }
 
+impl Listing {
+    // `content` is what it has been read from.
+    fn open<'a, I: Input + 'a>(&self, content: I) -> Box<dyn Container + 'a> {
+        match self {
+            Self::Cpio(listing) => Box::new(CpioContainer::with_listing(content, listing.clone())),
+            Self::Tar(listing) => Box::new(TarContainer::with_listing(content, listing.clone())),
+        }
+    }
+}
+
+fn read_listing<I: Input>(input: &I, kind: Kind, path: &str) -> Result<Listing> {
+    Ok(match kind {
+        Kind::Cpio => Listing::Cpio(Arc::new(cpio::Listing::read(input, path.to_owned())?)),
+        Kind::Tar => Listing::Tar(Arc::new(tar::Listing::read(input, path.to_owned())?)),
+    })
+}
+
 enum State<C: Codec, D> {
     Whole(Vec<u8>),
+    // Listed and verified.
     Archive {
         data: D,
-        index: Index<C::Mark>,
+        index: Arc<Index<C::Mark>>,
         listing: Listing,
+    },
+    // Listed and verified while it is visited.
+    Forward {
+        data: D,
+        kind: Kind,
+        path: String,
+        begun: Locked<Option<Begun<C::Mark>>>,
     },
 }
 
@@ -395,104 +489,146 @@ enum State<C: Codec, D> {
 pub(crate) struct Wrapped<C: Codec, D>(State<C, D>);
 
 impl<C: Codec, D: AsRef<[u8]> + Send + Sync> Wrapped<C, D> {
-    // Damage anywhere in the file is an error. With `in_pieces`, a large
-    // archive is not held.
+    // Damage anywhere in the file is an error, unless it is only found when
+    // the archive is visited. With `in_pieces`, a large archive is not held.
     pub(crate) fn open(data: D, path: &str, in_pieces: bool) -> Result<Self> {
         Self::open_holding(data, path, in_pieces, SMALL)
     }
 
     pub(crate) fn open_holding(data: D, path: &str, in_pieces: bool, small: usize) -> Result<Self> {
-        if in_pieces {
-            if let Some((index, listing)) = scan::<C>(data.as_ref(), path, small)? {
-                return Ok(Self(State::Archive {
-                    data,
-                    index,
-                    listing,
-                }));
-            }
-        }
-        C::decode(data.as_ref()).map(|content| Self(State::Whole(content)))
+        let found = if in_pieces {
+            look::<C>(data.as_ref(), path, small)?
+        } else {
+            Found::Other
+        };
+        Ok(Self(match found {
+            Found::Small(content) => State::Whole(content),
+            Found::Other => State::Whole(C::decode(data.as_ref())?),
+            Found::Archive(index, listing) => State::Archive {
+                data,
+                index: Arc::new(index),
+                listing,
+            },
+            Found::Begun(kind, begun) => State::Forward {
+                data,
+                kind,
+                path: path.to_owned(),
+                begun: Locked::new(begun),
+            },
+        }))
     }
 
     // `None` if it is not a large archive.
     #[cfg(feature = "dos")]
     pub(crate) fn open_archive(data: D, path: &str) -> Result<Option<Self>> {
-        Ok(
-            scan::<C>(data.as_ref(), path, SMALL)?.map(|(index, listing)| {
-                Self(State::Archive {
-                    data,
-                    index,
-                    listing,
-                })
-            }),
-        )
+        Ok(match look::<C>(data.as_ref(), path, SMALL)? {
+            Found::Archive(index, listing) => Some(Self(State::Archive {
+                data,
+                index: Arc::new(index),
+                listing,
+            })),
+            _ => None,
+        })
     }
 
     pub(crate) fn whole(&self) -> Result<Cow<'_, [u8]>> {
         match &self.0 {
             State::Whole(content) => Ok(Cow::Borrowed(content)),
-            State::Archive { data, .. } => C::decode(data.as_ref()).map(Cow::Owned),
+            State::Archive { data, .. } | State::Forward { data, .. } => {
+                C::decode(data.as_ref()).map(Cow::Owned)
+            }
         }
     }
 
-    // The archive and its size, if it is read in pieces.
-    pub(crate) fn archive(&self) -> Option<(usize, Box<dyn Container + '_>)> {
-        let State::Archive {
-            data,
-            index,
-            listing,
-        } = &self.0
-        else {
-            return None;
-        };
-        let content = Content::<C>::new(data.as_ref(), index);
-        Some((
-            index.len,
-            match listing {
-                Listing::Cpio(listing) => {
-                    Box::new(CpioContainer::with_listing(content, listing.clone()))
-                }
-                Listing::Tar(listing) => {
-                    Box::new(TarContainer::with_listing(content, listing.clone()))
-                }
-            },
-        ))
+    // The archive and its size if that is known, if it is read in pieces.
+    pub(crate) fn archive(&self) -> Option<(Option<usize>, Box<dyn Container + '_>)> {
+        match &self.0 {
+            State::Whole(_) => None,
+            State::Archive {
+                data,
+                index,
+                listing,
+            } => {
+                let content = Content::<C>::new(data.as_ref(), index.clone());
+                Some((Some(index.len), listing.open(content)))
+            }
+            State::Forward {
+                data,
+                kind,
+                path,
+                begun,
+            } => {
+                let data = data.as_ref();
+                let len = C::declared_len(data).and_then(|len| usize::try_from(len).ok());
+                Some((len, Box::new(Forward::<C>::new(data, *kind, path, begun))))
+            }
+        }
     }
 }
 
-// `None` if the content is better held as a whole.
-fn scan<C: Codec>(
-    data: &[u8],
-    path: &str,
-    small: usize,
-) -> Result<Option<(Index<C::Mark>, Listing)>> {
+enum Found<M> {
+    // All of the content.
+    Small(Vec<u8>),
+    Archive(Index<M>, Listing),
+    Begun(Kind, Option<Begun<M>>),
+    // Better held as a whole.
+    Other,
+}
+
+fn look<C: Codec>(data: &[u8], path: &str, small: usize) -> Result<Found<C::Mark>> {
     let scan = Scan::<C>::new(data, small);
-    let head = scan.read_up_to(0..HEAD)?;
-    let listing = match crate::detect_format(path, Some(&head)) {
-        Some(ContainerFormat::Cpio) => {
-            cpio::Listing::read(&scan, path.to_owned()).map(|it| Listing::Cpio(Arc::new(it)))
-        }
-        // It takes the whole of a tar that begins with zeros to tell it.
-        Some(ContainerFormat::Tar) if head.iter().take(512).any(|&byte| byte != 0) => {
-            tar::Listing::read(&scan, path.to_owned()).map(|it| Listing::Tar(Arc::new(it)))
-        }
-        _ => return Ok(None),
+    let Some(kind) = Kind::of(path, &scan.read_up_to(0..HEAD)?) else {
+        return Ok(Found::Other);
     };
-    // Verifies the rest.
-    scan.reaches(usize::MAX)?;
-    scan.0.with(|state| {
-        if state.went_back || state.cursor.end() <= small {
-            return Ok(None);
+    if C::verifies_along(data) {
+        scan.keep_from(0);
+        if scan.reaches(small.saturating_add(1))? && !scan.0.with(|it| has_sidecars(it, kind)) {
+            let begun = scan.0.with(|state| {
+                let (end, mark) = state.marks.pop().filter(|mark| mark.0 != 0)?;
+                let mut held = core::mem::take(&mut state.cursor.held);
+                held.truncate(end);
+                Some(Begun { held, mark })
+            });
+            return Ok(Found::Begun(kind, begun));
         }
-        Ok(listing.ok().map(|listing| {
-            let index = Index {
-                marks: core::mem::take(&mut state.marks),
-                len: state.cursor.end(),
-            };
-            (index, listing)
-        }))
-    })
+        scan.keep_from(usize::MAX);
+    }
+    let listing = read_listing(&scan, kind, path);
+    let found = scan.finish(listing)?;
+    Ok(scan.0.with(|state| {
+        let cursor = &mut state.cursor;
+        if cursor.end() <= small && cursor.start == 0 {
+            return Found::Small(core::mem::take(&mut cursor.held));
+        }
+        match found.filter(|(index, _)| index.len > small) {
+            Some((index, listing)) => Found::Archive(index, listing),
+            None => Found::Other,
+        }
+    }))
 }
+
+// Whether files are described by others that may come later, as far as can be
+// told from what is held.
+#[cfg(feature = "macintosh")]
+fn has_sidecars<C: Codec>(state: &ScanState<'_, C>, kind: Kind) -> bool {
+    let held = &state.cursor.held[..];
+    match read_listing(&held, kind, "") {
+        Ok(Listing::Cpio(listing)) => listing.paths().any(forward::is_sidecar),
+        Ok(Listing::Tar(listing)) => listing.paths().any(forward::is_sidecar),
+        // Such as in the middle of the first file.
+        Err(_) => false,
+    }
+}
+
+#[cfg(not(feature = "macintosh"))]
+const fn has_sidecars<C: Codec>(_state: &ScanState<'_, C>, _kind: Kind) -> bool {
+    false
+}
+
+mod forward;
+#[cfg(feature = "common")]
+pub(crate) use forward::Passing;
+use forward::{Begun, Forward};
 
 #[cfg(test)]
 mod tests;

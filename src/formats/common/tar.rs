@@ -4,6 +4,7 @@ use crate::compat::{Arc, Cow, String, Vec, format};
 use crate::error::{Error, Result};
 use crate::format::ContainerFormat;
 use crate::formats::common::input::{Input, Locked};
+use crate::formats::common::pieces::Passing;
 use crate::formats::common::unix_mode::format_unix_mode;
 use crate::limits::{checked_output_size, zeroed_buffer};
 use crate::sanitize_archive_path;
@@ -700,6 +701,23 @@ impl<'a, I: Input> Reader<'a, I> {
             .filter(|&bytes| bytes <= self.input.len())
     }
 
+    // False at the end.
+    fn step(&mut self) -> Result<bool> {
+        match self.next_member()? {
+            Flow::Continue => Ok(true),
+            Flow::End => Ok(false),
+            // Damage before anything was read means this is not a usable
+            // archive; later on, what was read is still good.
+            Flow::Damaged(problem) if self.members == 0 => Err(problem),
+            Flow::Damaged(problem) => {
+                self.skipped.note(&problem);
+                // What follows may lie in any folder.
+                self.folder_bytes = None;
+                Ok(false)
+            }
+        }
+    }
+
     fn next_member(&mut self) -> Result<Flow> {
         let input = self.input;
         let block = input.read_up_to(self.pos..self.pos.saturating_add(BLOCK))?;
@@ -943,23 +961,12 @@ impl Listing {
     // Reads forward only.
     pub(crate) fn read<I: Input>(input: &I, prefix: String) -> Result<Self> {
         let mut reader = Reader::new(input);
-        loop {
-            match reader.next_member()? {
-                Flow::Continue => {}
-                Flow::End => break,
-                Flow::Damaged(problem) => {
-                    // Damage before anything was read means this is not a
-                    // usable archive; later on, what was read is still good.
-                    if reader.members == 0 {
-                        return Err(problem);
-                    }
-                    reader.skipped.note(&problem);
-                    // What follows may lie in any folder.
-                    reader.folder_bytes = None;
-                    break;
-                }
-            }
-        }
+        while reader.step()? {}
+        Ok(Self::of(reader, prefix))
+    }
+
+    fn of<I: Input>(reader: Reader<'_, I>, prefix: String) -> Self {
+        let input = reader.input;
         let Reader {
             mut entries,
             directories,
@@ -995,13 +1002,31 @@ impl Listing {
             Vec::new()
         };
 
-        Ok(Self {
+        Self {
             prefix,
             entries,
             path_index,
             empty_directories,
             skipped,
-        })
+        }
+    }
+
+    pub(crate) fn empty_directories(&self) -> &[String] {
+        &self.empty_directories
+    }
+
+    pub(crate) fn skipped(&self) -> Option<&str> {
+        self.skipped.as_deref()
+    }
+
+    #[cfg(feature = "macintosh")]
+    pub(crate) fn paths(&self) -> impl Iterator<Item = &str> {
+        self.entries.iter().map(|entry| entry.path.as_str())
+    }
+
+    #[cfg(feature = "macintosh")]
+    pub(crate) fn place(&self, path: &str) -> Option<usize> {
+        self.entry(path).map(TarEntry::place)
     }
 
     fn entry(&self, path: &str) -> Option<&TarEntry> {
@@ -1009,7 +1034,52 @@ impl Listing {
     }
 }
 
+// Visits the files while they are listed. The visitor is also told where the
+// data of each one lies.
+pub(crate) fn visit_forward<I: Passing>(
+    input: &I,
+    prefix: &str,
+    visitor: &mut dyn FnMut(&Entry<'_>, usize) -> Result<()>,
+) -> Result<Listing> {
+    let mut reader = Reader::new(input);
+    let mut visited = 0;
+    loop {
+        input.keep_from(reader.pos);
+        let more = reader.step()?;
+        for entry in &reader.entries[visited..] {
+            let path = format!("{prefix}/{}", sanitize_archive_path(&entry.path));
+            let mut give = |data: &[u8]| {
+                let mut visited = Entry::new(&path, prefix, data);
+                visited.metadata = entry.metadata.as_ref();
+                visitor(&visited, entry.place())
+            };
+            match &entry.content {
+                Content::Stored(data) => {
+                    if !input.give(data.clone(), &mut give)? {
+                        return Err(malformed("a file is out of order"));
+                    }
+                }
+                Content::Sparse(sparse) => match expand_sparse(sparse, |range| input.read(range)) {
+                    Ok(data) => give(&data)?,
+                    Err(problem) => reader.skipped.note(&entry_problem(&entry.path, &problem)),
+                },
+            }
+        }
+        visited = reader.entries.len();
+        if !more {
+            return Ok(Listing::of(reader, prefix.into()));
+        }
+    }
+}
+
 impl TarEntry {
+    const fn place(&self) -> usize {
+        match &self.content {
+            Content::Stored(data) => data.start,
+            Content::Sparse(sparse) => sparse.data.start,
+        }
+    }
+
     #[cfg(feature = "dos")]
     const fn size(&self) -> u64 {
         match &self.content {

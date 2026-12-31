@@ -1851,11 +1851,32 @@ A TAR or cpio archive in a gzip, bzip2, Zstandard, xz, `.lzma` or `.Z` file (`.t
 `.tar.xz`, `.cpio.gz`, installer payloads) is not held in memory if it is larger than 16 MiB and is not needed as an entry:
 with `EntryType::Leaves`, in the CLI and in Python's `walk`.
 
-- The file is decoded twice, once to verify and list it and once to read its files. Memory use
-  is that of the largest file in it plus up to about 40 MiB for gzip, bzip2 and `.Z`.
-  Zstandard also needs the frame window for each active decoder, and xz and `.lzma` need
-  up to about three times the dictionary (8 MiB with `xz -6`, 64 MiB with `xz -9`).
-- Files come in the order in which they are stored, not sorted by path.
+- bzip2 files, xz files whose blocks are at most 32 MiB each (as `xz -T0` writes with the
+  default preset), `.lzma` and `.Z` files are decoded once. Each block is verified before
+  anything in it is delivered; `.lzma` and `.Z` have no checksums.
+- gzip and Zstandard files and xz files with larger blocks (`xz -T1` writes a single one) are
+  decoded twice, once to verify and list them and once to read their files, as their checksums
+  come after all of the data.
+- Damage in a file that is decoded twice rejects it as a whole. In one that is decoded once,
+  the files in front of the damage are delivered, and the damage is reported as a
+  `RootTraversalFailed` diagnostic, or `NestedContainerTraversalFailed` if the compressed file
+  is in another container. The CLI exits with status 1 for the former, but has extracted
+  the files in front. Damage in the first 16 MiB of the archive
+  rejects that as a whole as well.
+- Memory use is that of the largest file in it plus up to about 40 MiB for gzip, bzip2 and
+  `.Z`. Zstandard also needs the frame window for each active decoder, and xz and `.lzma` need
+  up to about three times the dictionary (8 MiB with `xz -6`, 64 MiB with `xz -9`), or the
+  largest block when they are decoded once.
+- Files come in the order in which they are stored, not sorted by path. Hard links in a cpio
+  archive that is decoded once come with the file that has the data, or in their own place if
+  that came earlier.
+- In a file that is decoded once, what comes later is not known yet. The file is decoded a
+  second time only if that may matter: for cue sheets and files named like their tracks,
+  parts of split archives, hard links to earlier files and AppleDouble (`._name`) files. An
+  AppleDouble file that comes after its file, with no other one before that, is not applied
+  to it but delivered as a file of its own. Archives made by macOS store it first.
+- Listings show the size of the archive, but `Entry::size` of an announced archive is 0 if
+  the file does not state it (bzip2, `.Z`, some `.lzma` files).
 - The archive may have 4 GiB or 64 times the size of the compressed file, whichever is more.
 - With `EntryType::All` or `Containers`, the archive is an entry itself: it is decoded in full,
   up to 4 GiB. So are archives in split `.Z.1` files in every case.
@@ -1883,7 +1904,7 @@ with `EntryType::Leaves`, in the CLI and in Python's `walk`.
   `.tb2` yield `<name>.tar`, which then opens as TAR like the payload of `.tar.bz2`.
 - Concatenated streams are decoded as one file and bytes after the last stream are
   ignored. A file with a failing block or stream CRC, or one that is truncated, is
-  rejected as a whole.
+  rejected as a whole, except for [large archives](#archives-in-compressed-files).
 - Randomised blocks, written by bzip2 0.9.0 and earlier, are decoded.
 - bzip2-compressed blocks in UDIF disk images (`hdiutil` format `UDBZ`) are decoded with
   the `macintosh` feature alone.
@@ -1912,9 +1933,8 @@ with `EntryType::Leaves`, in the CLI and in Python's `walk`.
   without an error. Bytes after the stream are decoded as further codes; left-over bits
   short of one code are ignored.
 - A file with an invalid code (a CLEAR code first, a string code with no code before it,
-  a code beyond the string table) or with more than 4 GiB of output (see
-  [above](#archives-in-compressed-files) for archives) is rejected as a whole, without
-  partial output.
+  a code beyond the string table) or with more than 4 GiB of output is rejected as a
+  whole, without partial output, except for [large archives](#archives-in-compressed-files).
 - Not supported: the 9-bit dialect of newer ncompress (`compress -b 9`), which keeps
   9-bit codes once its 512-entry table is full. Maximum width 9 is read the historical
   way (10-bit codes from then on) and there is no fallback to the other reading, so such
@@ -1937,7 +1957,8 @@ builds.
   `--riscv`) are decoded in every combination that the format allows, with their start
   offsets. The CRC32, CRC64 and SHA-256 integrity checks,
   the header and index CRCs and the index contents are verified; a file failing any of
-  them, or one that is truncated, is rejected as a whole.
+  them, or one that is truncated, is rejected as a whole, except for
+  [large archives](#archives-in-compressed-files).
 - Not supported: reserved integrity check types.
 - Legacy `.lzma` files (`xz --format=lzma`, LZMA Utils) have no magic and are opened
   only under a `.lzma` or `.tlz` extension; `.tlz` yields `<name>.tar` like `.txz`. The

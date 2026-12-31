@@ -914,6 +914,21 @@ pub(crate) struct SheetIndex {
     held_back: Vec<HeldBack>,
 }
 
+// Whether the name is one that cue sheets and their tracks usually have.
+pub(crate) fn may_be_in_set(file: &str) -> bool {
+    const TRACKS: [&str; 14] = [
+        "bin", "img", "iso", "raw", "cdr", "dat", "wav", "wave", "aif", "aiff", "aifc", "mp3",
+        "flac", "ape",
+    ];
+    let name = last_component(file);
+    has_cue_extension(name)
+        || name.rsplit_once('.').is_some_and(|(_, extension)| {
+            TRACKS
+                .iter()
+                .any(|track| extension.eq_ignore_ascii_case(track))
+        })
+}
+
 fn has_cue_extension(name: &str) -> bool {
     split_extension(name)
         .1

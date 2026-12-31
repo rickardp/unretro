@@ -104,6 +104,13 @@ fn build_tree(
             .retain(|diag| diag.code != crate::TraversalDiagnosticCode::RootUnsupportedFormat);
     }
 
+    for (late, size) in &report.late_sizes {
+        let late = late.strip_prefix(path).unwrap_or(late);
+        if let Some(indices) = path_to_indices.get(late.trim_start_matches('/')) {
+            get_node_mut_or_root(&mut root, indices).size = *size;
+        }
+    }
+
     root.format = report.root_format;
     let container_lengths: BTreeSet<usize> = path_to_indices
         .iter()

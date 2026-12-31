@@ -40,6 +40,11 @@ impl Codec for Bzip2 {
     fn decode(data: &[u8]) -> Result<Vec<u8>> {
         Ok(bunzip2(data, 0, crate::MAX_DECOMPRESSED_SIZE)?.data)
     }
+
+    // By the block.
+    fn verifies_along(_data: &[u8]) -> bool {
+        true
+    }
 }
 
 /// Container for bzip2-compressed files.

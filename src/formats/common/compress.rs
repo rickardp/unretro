@@ -365,6 +365,11 @@ impl Codec for Lzw {
     fn decode(data: &[u8]) -> Result<Vec<u8>> {
         decode(data, crate::MAX_DECOMPRESSED_SIZE)
     }
+
+    // There is nothing to verify.
+    fn verifies_along(_data: &[u8]) -> bool {
+        true
+    }
 }
 
 // The state of decoding without reference to the output. Entries are chains

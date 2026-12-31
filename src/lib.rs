@@ -424,6 +424,30 @@ pub(crate) trait Container: Send + Sync {
         &[]
     }
 
+    /// The same for containers that are listed while they are visited.
+    fn late_empty_directories(&self) -> compat::Vec<compat::String> {
+        compat::Vec::new()
+    }
+
+    /// Bytes that the latest visit has read, for containers of unknown size.
+    fn visited_len(&self) -> Option<usize> {
+        None
+    }
+
+    /// Whether finding out if a file exists means reading on to the end, for
+    /// the sake of files that may come later.
+    #[cfg(any(feature = "macintosh", feature = "dos"))]
+    fn is_partly_known(&self) -> bool {
+        false
+    }
+
+    /// Whether the file at `path` was visited while the container was only
+    /// partly known.
+    #[cfg(feature = "macintosh")]
+    fn was_visited_unaware(&self, _path: &str) -> bool {
+        false
+    }
+
     #[cfg(feature = "dos")]
     fn consumed_siblings(&self) -> &[compat::String] {
         &[]
@@ -537,7 +561,8 @@ pub(crate) trait Container: Send + Sync {
 
 // An archive in a compressed file, read in pieces.
 pub(crate) struct Streamed<'a> {
-    pub(crate) len: usize,
+    // Unknown if only visiting the archive tells.
+    pub(crate) len: Option<usize>,
     // Of the archive as an entry.
     pub(crate) metadata: Metadata,
     pub(crate) archive: compat::Box<dyn Container + 'a>,

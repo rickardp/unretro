@@ -78,7 +78,15 @@ Important internals:
 - `formats/common/pieces.rs` does this for all of those but pbzx. A first pass (`Scan`) verifies the
   file, lists the archive and notes places to restart from; `Content` then decodes from the
   nearest one. The archive's `Listing` holds offsets only, so it outlives the first pass. A
-  format needs a `Codec` and its `Pieces`. Archives of up to 16 MiB are held whole instead.
+  format needs a `Codec` and its `Pieces`. Archives of up to 16 MiB are held whole instead,
+  as the first pass decoded them.
+- `formats/common/pieces/forward.rs` visits an archive in the first pass instead, for codecs that
+  verify what they return as they go (`Codec::verifies_along`). `visit_forward` in `tar.rs` and
+  `cpio.rs` steps through the records and hands out each file from the cursor. Questions
+  about other files decode and list everything on the side, once. So that not every file
+  leads to that, the loader asks for sidecars and cue sheets only where
+  `Container::is_partly_known` is false or the name suggests a set. Sizes and empty folders that only
+  the visit tells come from `visited_len` and `late_empty_directories`.
 - An xz file restarts only at a block (`xz_decode/pieces.rs`) and a `.lzma` file only at its
   start, as anything else would take a copy of the dictionary. `compress.rs` decodes pieces
   from chains of codes, since its other table refers to the output. Without `common`, `xz`

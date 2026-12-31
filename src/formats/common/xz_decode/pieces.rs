@@ -6,10 +6,10 @@ use super::super::delta::Delta;
 use super::super::lzma::Lzma2;
 use super::super::pieces::Pieces;
 use super::{
-    BlockHeader, Check, Filter, Reader, Record, SHA256_BLOCK, SHA256_INITIAL, block_data,
-    block_header, crc64_update, end_block_data, index, lzma2_error, malformed, out_of_memory,
-    sha256_block, sha256_end, stream_flags, stream_footer, stream_header, stream_padding,
-    truncated,
+    BlockHeader, Check, FOOTER_MAGIC, Filter, Reader, Record, SHA256_BLOCK, SHA256_INITIAL,
+    STREAM_FOOTER_SIZE, STREAM_HEADER_SIZE, block_data, block_header, crc64_update, end_block_data,
+    index, lzma2_error, malformed, out_of_memory, sha256_block, sha256_end, stream_flags,
+    stream_footer, stream_header, stream_padding, truncated,
 };
 use crate::compat::{Box, Vec};
 use crate::error::Result;
@@ -141,6 +141,54 @@ pub(crate) struct StreamMark {
     // Of the stream.
     flags: [u8; 2],
     pos: usize,
+    verified: bool,
+}
+
+// Blocks of up to this size are held until they are verified, if all are.
+// `xz -T0` makes them 24 MiB large by default.
+const HELD_BLOCK: u64 = 32 * 1024 * 1024;
+const PIECE: usize = 1024 * 1024;
+
+// What the indexes in a file say, found from its end.
+struct Sizes {
+    content: u64,
+    largest_block: u64,
+}
+
+impl Sizes {
+    fn read(data: &[u8]) -> Option<Self> {
+        let mut sizes = Self {
+            content: 0,
+            largest_block: 0,
+        };
+        let mut rest = data;
+        while !rest.is_empty() {
+            while let Some(before) = rest.strip_suffix(&[0; 4]) {
+                rest = before;
+            }
+            let (before, footer) = rest.split_last_chunk::<STREAM_FOOTER_SIZE>()?;
+            let backward = u32::from_le_bytes(*footer.get(4..)?.first_chunk()?);
+            let index = before.len().checked_sub((backward as usize + 1) * 4)?;
+            let mut reader = Reader {
+                rest: before.get(index..)?,
+                overrun: truncated,
+            };
+            if !footer.ends_with(&FOOTER_MAGIC) || reader.byte().ok()? != 0 {
+                return None;
+            }
+            let mut start = index as u64;
+            for _ in 0..reader.multibyte().ok()? {
+                let unpadded = reader.multibyte().ok()?;
+                let size = reader.multibyte().ok()?;
+                start = start.checked_sub(unpadded.checked_next_multiple_of(4)?)?;
+                sizes.content = sizes.content.checked_add(size)?;
+                sizes.largest_block = sizes.largest_block.max(size);
+            }
+            let start = usize::try_from(start).ok()?;
+            rest = rest.get(..start.checked_sub(STREAM_HEADER_SIZE)?)?;
+        }
+        Some(sizes)
+    }
 }
 
 pub(crate) struct Streams<'a> {
@@ -155,9 +203,57 @@ pub(crate) struct Streams<'a> {
     filtered: Vec<u8>,
     first: bool,
     ended: bool,
+    // Whether blocks are held until they are verified.
+    verified: bool,
+    // Bytes of a verified block in `window` that have been returned.
+    given: Option<usize>,
 }
 
 impl<'a> Streams<'a> {
+    pub(crate) fn verify_along(data: &[u8]) -> bool {
+        Sizes::read(data).is_some_and(|sizes| sizes.largest_block <= HELD_BLOCK)
+    }
+
+    pub(crate) fn declared_len(data: &[u8]) -> Option<u64> {
+        Sizes::read(data).map(|sizes| sizes.content)
+    }
+
+    fn at_start(data: &'a [u8], verified: bool) -> Self {
+        Self {
+            len: data.len(),
+            reader: Reader {
+                rest: data,
+                overrun: truncated,
+            },
+            stream: None,
+            block: None,
+            window: Vec::new(),
+            filtered: Vec::new(),
+            first: true,
+            ended: false,
+            verified,
+            given: None,
+        }
+    }
+
+    // Leaves all of a block in `window`.
+    fn whole_block(&mut self, mut block: Box<Block<'a>>) -> Result<()> {
+        let limit = HELD_BLOCK as usize;
+        while block
+            .chunks
+            .next(block.data, &mut self.window, limit)
+            .map_err(|error| lzma2_error(&error))?
+        {}
+        block.produced = self.window.len() as u64;
+        for filter in &mut block.filters {
+            filter.run(&mut self.window, true)?;
+        }
+        block.digest.update(&self.window);
+        self.end_block(&block)?;
+        self.given = Some(0);
+        Ok(())
+    }
+
     fn open_block(&mut self, check: Check) -> Result<()> {
         let (header_size, header) = block_header(&mut self.reader)?;
         self.window.clear();
@@ -230,23 +326,11 @@ impl<'a> Pieces<'a> for Streams<'a> {
     type Mark = StreamMark;
 
     fn start(data: &'a [u8]) -> Self {
-        Self {
-            len: data.len(),
-            reader: Reader {
-                rest: data,
-                overrun: truncated,
-            },
-            stream: None,
-            block: None,
-            window: Vec::new(),
-            filtered: Vec::new(),
-            first: true,
-            ended: false,
-        }
+        Self::at_start(data, Self::verify_along(data))
     }
 
     fn resume(data: &'a [u8], mark: &StreamMark) -> Result<Self> {
-        let mut streams = Self::start(data);
+        let mut streams = Self::at_start(data, mark.verified);
         streams.reader.rest = data.get(mark.pos..).ok_or_else(truncated)?;
         streams.first = false;
         streams.stream = Some(Stream {
@@ -258,6 +342,11 @@ impl<'a> Pieces<'a> for Streams<'a> {
     }
 
     fn next(&mut self) -> Result<Option<&[u8]>> {
+        if let Some(from) = self.given {
+            let end = self.window.len().min(from + PIECE);
+            self.given = Some(end).filter(|&end| end < self.window.len());
+            return Ok(Some(&self.window[from..end]));
+        }
         let Some(mut block) = self.block.take() else {
             if self.ended {
                 return Ok(None);
@@ -265,6 +354,10 @@ impl<'a> Pieces<'a> for Streams<'a> {
             self.step()?;
             return Ok(Some(&[]));
         };
+        if self.verified {
+            self.whole_block(block)?;
+            return Ok(Some(&[]));
+        }
         block.chunks.make_room(&mut self.window)?;
         let start = self.window.len();
         if !block
@@ -299,10 +392,14 @@ impl<'a> Pieces<'a> for Streams<'a> {
     }
 
     fn mark(&self) -> Option<StreamMark> {
-        let stream = self.stream.as_ref().filter(|_| self.block.is_none())?;
+        let stream = self
+            .stream
+            .as_ref()
+            .filter(|_| self.block.is_none() && self.given.is_none())?;
         Some(StreamMark {
             flags: stream.flags,
             pos: self.len - self.reader.rest.len(),
+            verified: self.verified,
         })
     }
 }

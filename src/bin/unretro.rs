@@ -1321,6 +1321,17 @@ fn print_list_json(path: &str, numeric: bool) -> Result<VisitReport, Box<dyn std
             Ok(VisitAction::Continue)
         })?;
 
+    for (late, size) in &report.late_sizes {
+        let late = late.strip_prefix(&full_virtual_path).unwrap_or(late);
+        if let Some(indices) = path_to_indices.get(late.trim_start_matches('/')) {
+            let mut node = &mut root;
+            for &index in indices {
+                node = &mut node.children[index];
+            }
+            node.size = *size;
+        }
+    }
+
     root.format = report.root_format;
 
     // Like files, folders are listed by their last component directly in the

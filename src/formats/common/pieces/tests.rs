@@ -179,15 +179,29 @@ fn compare<C: Codec>(packed: &[u8], name: &str, files: &[(String, Vec<u8>)]) {
         .map(|(path, data)| (format!("{name}/{path}"), data.clone()))
         .collect();
     let file = Wrapped::<C, _>::open_holding(packed, name, true, 0).unwrap();
-    let (len, archive) = file.archive().expect("read in pieces");
-    assert_eq!(len, file.whole().unwrap().len());
+    let (stated, archive) = file.archive().expect("read in pieces");
+    let len = file.whole().unwrap().len();
+    assert_eq!(stated.unwrap_or(len), len);
     for _ in 0..2 {
-        assert_eq!(visit(&*archive), (expected.clone(), None));
+        assert!(visit(&*archive) == (expected.clone(), None));
+        if stated.is_none() {
+            assert_eq!(archive.visited_len(), Some(len));
+        }
     }
     #[cfg(any(feature = "macintosh", feature = "dos"))]
     for (path, data) in files.iter().rev().step_by(7) {
         assert!(archive.has_file(path));
         assert_eq!(archive.read_file(path).as_deref(), Some(&data[..]));
+    }
+    // What was looked up does not change what is visited.
+    assert!(visit(&*archive) == (expected.clone(), None));
+    // Neither does where the first pass ended.
+    for small in [100_000, len / 2] {
+        let file = Wrapped::<C, _>::open_holding(packed, name, true, small).unwrap();
+        let (_, archive) = file.archive().expect("read in pieces");
+        for _ in 0..2 {
+            assert!(visit(&*archive) == (expected.clone(), None));
+        }
     }
 
     // Small ones are held, and so is what need not be read in pieces.
@@ -355,11 +369,18 @@ impl Codec for TightLzw {
     }
 }
 
+fn scan<C: Codec>(data: &[u8]) -> (Arc<Index<C::Mark>>, Listing) {
+    let scan = Scan::<C>::new(data, 0);
+    let listing = read_listing(&scan, Kind::Tar, "a.tar");
+    let (index, listing) = scan.finish(listing).unwrap().unwrap();
+    (Arc::new(index), listing)
+}
+
 fn check_ranges<C: Codec>(packed: &[u8], whole: &[u8]) {
-    let (index, _) = scan::<C>(packed, "a.tar", 0).unwrap().unwrap();
+    let (index, _) = scan::<C>(packed);
     assert_eq!(index.len, whole.len());
     assert!(!index.marks.is_empty() && index.marks.len() <= C::MARKS);
-    let content = Content::<C>::new(packed, &index);
+    let content = Content::<C>::new(packed, index.clone());
     let mut at = 1;
     for len in [0, 1, 100, 40_000, 700_000].into_iter().cycle().take(40) {
         at = (at * 48_271) % (whole.len() - len);
@@ -370,7 +391,7 @@ fn check_ranges<C: Codec>(packed: &[u8], whole: &[u8]) {
     assert!(content.read(whole.len() - 1..whole.len() + 1).is_err());
     // Every mark is a place to start from.
     for (at, _) in &index.marks {
-        let content = Content::<C>::new(packed, &index);
+        let content = Content::<C>::new(packed, index.clone());
         let end = (at + 1000).min(whole.len());
         assert!(*content.read(*at..end).unwrap() == whole[*at..end]);
     }
@@ -400,8 +421,18 @@ fn decoding_can_start_at_any_mark() {
 fn damage_is_found_as_when_decoding_all_of_it() {
     fn check<C: Codec>(packed: &[u8]) {
         let same = |data: &[u8]| {
-            let pieces = Wrapped::<C, _>::open_holding(data, "a.tar", true, 0).map(|_| ());
-            let whole = C::decode(data).map(|_| ());
+            let pieces = Wrapped::<C, _>::open_holding(data, "a.tar", true, 0);
+            let pieces = pieces.and_then(|file| match file.archive() {
+                Some((_, archive)) => archive.visit(&mut |_| Ok(true)),
+                None => Ok(()),
+            });
+            let whole = C::decode(data);
+            if let (Ok(content), Err(_)) = (&whole, &pieces) {
+                // Not found in the compressed data, but in the archive.
+                assert!(C::verifies_along(data));
+                assert!(TarContainer::from_bytes(content, "a.tar".into(), 0).is_err());
+                return;
+            }
             assert_eq!(pieces.is_ok(), whole.is_ok());
             if let (Err(pieces), Err(whole)) = (pieces, whole) {
                 assert_eq!(pieces.message(), whole.message());
@@ -433,8 +464,8 @@ fn damage_is_found_as_when_decoding_all_of_it() {
 fn lookups_are_bounded() {
     let archive = tar_of(&files());
     let packed = gzip(&archive, 6);
-    let (index, _) = scan::<Gzip>(&packed, "a.tar", 0).unwrap().unwrap();
-    let content = Content::<Gzip>::new(&packed, &index);
+    let (index, _) = scan::<Gzip>(&packed);
+    let content = Content::<Gzip>::new(&packed, index);
     let last = archive.len() - 5000..archive.len();
     content.looked_up.with(|(_, left)| *left = 100_000);
     let error = content.lookup(last.clone()).unwrap_err();
@@ -480,18 +511,167 @@ fn the_loader_announces_archives_in_xz_lzma_and_lzw() {
         ("x.tar.Z", lzw(&archive).remove(1)),
     ] {
         let mut seen = Vec::new();
-        Loader::from_bytes(packed, name)
+        let report = Loader::from_bytes(packed, name)
             .announcing_wrapped_archives()
-            .visit(EntryType::All, |entry| {
+            .visit_with_report(EntryType::All, |entry| {
                 seen.push((entry.path.to_string(), entry.size(), entry.data.len()));
                 Ok(VisitAction::Continue)
             })
             .unwrap();
+        for (path, size) in report.late_sizes {
+            assert_eq!((seen[0].0.as_str(), seen[0].1), (path.as_str(), 0));
+            seen[0].1 = size;
+        }
         let expected = [
             (format!("{name}/x.tar"), archive.len() as u64, 0),
             (format!("{name}/x.tar/b"), SMALL as u64, SMALL),
             (format!("{name}/x.tar/a"), 5000, 5000),
         ];
         assert_eq!(seen, expected);
+    }
+}
+
+// Everything goes through the loader, with 16 MiB in front of `files`.
+#[cfg(feature = "edit")]
+mod in_one_pass {
+    use super::*;
+    use crate::{EntryType, Loader, VisitAction, VisitReport};
+
+    fn load(packed: Vec<u8>, name: &str) -> (Vec<(String, Vec<u8>)>, VisitReport) {
+        let mut seen = Vec::new();
+        let report = Loader::from_bytes(packed, name)
+            .omitting_wrapped_archives()
+            .visit_with_report(EntryType::All, |entry| {
+                let path = entry.path.rsplit_once(".tar/").unwrap().1;
+                seen.push((path.to_string(), entry.data.to_vec()));
+                Ok(VisitAction::Continue)
+            })
+            .unwrap();
+        (seen, report)
+    }
+
+    fn after_much(files: &[(&str, &[u8])]) -> Vec<(String, Vec<u8>)> {
+        let first = ("first".to_string(), noise(SMALL + 5_000_000, 9));
+        let rest = files
+            .iter()
+            .map(|(path, data)| ((*path).to_string(), data.to_vec()));
+        core::iter::once(first).chain(rest).collect()
+    }
+
+    fn paths(seen: &[(String, Vec<u8>)]) -> Vec<&str> {
+        seen.iter().map(|(path, _)| path.as_str()).collect()
+    }
+
+    #[test]
+    fn files_in_front_of_damage_are_intact() {
+        let files = after_much(&[("a", &noise(3_000_000, 1)), ("b", &noise(3_000_000, 2))]);
+        let archive = tar_of(&files);
+        let mut packed = vec![(bzip2(&archive), "x.tar.bz2")];
+        #[cfg(feature = "xz")]
+        packed.push((xz(&archive).remove(1), "x.tar.xz"));
+        for (mut packed, name) in packed {
+            assert!(load(packed.clone(), name).1.diagnostics.is_empty());
+            let at = packed.len() - 200_000;
+            packed[at] ^= 0x10;
+            let (seen, report) = load(packed, name);
+            assert!(seen == files[..seen.len()]);
+            assert_eq!(paths(&seen), ["first", "a"]);
+            let codes: Vec<_> = report.diagnostics.iter().map(|it| it.code).collect();
+            assert_eq!(codes, [crate::TraversalDiagnosticCode::RootTraversalFailed]);
+        }
+    }
+
+    #[test]
+    fn sizes_become_known() {
+        let archive = tar_of(&after_much(&[]));
+        let mut sizes = Vec::new();
+        let report = Loader::from_bytes(bzip2(&archive), "x.tar.bz2")
+            .announcing_wrapped_archives()
+            .visit_with_report(EntryType::Containers, |entry| {
+                sizes.push(entry.size());
+                Ok(VisitAction::Continue)
+            })
+            .unwrap();
+        assert_eq!(sizes, [0]);
+        let expected = ("x.tar.bz2/x.tar".to_string(), archive.len() as u64);
+        assert_eq!(report.late_sizes, [expected]);
+    }
+
+    #[cfg(feature = "macintosh")]
+    #[test]
+    fn sidecars_are_found_when_they_come_first() {
+        let sidecar = b"\0\x05\x16\x07\0\x02\0\0                \0\x01\0\0\0\x09\0\0\0\x26\0\0\0\x20TEXTttxt\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
+        let with = |files: &[(&str, &[u8])]| {
+            let mut types = Vec::new();
+            Loader::from_bytes(bzip2(&tar_of(&after_much(files))), "x.tar.bz2")
+                .omitting_wrapped_archives()
+                .visit(EntryType::Leaves, |entry| {
+                    let path = entry.path.rsplit_once('/').unwrap().1.to_string();
+                    types.push((path, entry.metadata.and_then(|it| it.type_code)));
+                    Ok(VisitAction::Continue)
+                })
+                .unwrap();
+            types.split_off(1)
+        };
+        let text = Some(*b"TEXT");
+        assert_eq!(
+            with(&[("._a", sidecar), ("a", b"1"), ("b", b"2"), ("._b", sidecar)]),
+            [("a".to_string(), text), ("b".to_string(), text)]
+        );
+        // Not known in time, but not lost.
+        assert_eq!(
+            with(&[("a", b"1"), ("._a", sidecar)]),
+            [("a".to_string(), None), ("._a".to_string(), None)]
+        );
+    }
+
+    #[cfg(feature = "dos")]
+    #[test]
+    fn tracks_wait_for_their_cue_sheet() {
+        let sheet = b"FILE \"a.bin\" BINARY\r\n  TRACK 01 MODE1/2352\r\n    INDEX 01 00:00:00\r\n";
+        let files = after_much(&[("a.bin", &[1; 2352]), ("a.cue", sheet)]);
+        let (whole, _) = load(gzip(&tar_of(&files), 1), "x.tar.gz");
+        let (seen, _) = load(bzip2(&tar_of(&files)), "x.tar.bz2");
+        assert!(seen == whole);
+    }
+
+    // The names of a file come with its data, wherever that is.
+    #[test]
+    fn hard_links_get_their_data() {
+        fn record(ino: usize, links: usize, path: &str, data: &[u8]) -> Vec<u8> {
+            let mut out = b"070701".to_vec();
+            let (size, name) = (data.len(), path.len() + 1);
+            for field in [ino, 0o100_644, 0, 0, links, 0, size, 0, 0, 0, 0, name, 0] {
+                out.extend(format!("{field:08x}").bytes());
+            }
+            out.extend(format!("{path}\0").bytes());
+            out.resize(out.len().next_multiple_of(4), 0);
+            out.extend(data);
+            out.resize(out.len().next_multiple_of(4), 0);
+            out
+        }
+        let (early, late) = (noise(900, 1), noise(2_000_000, 2));
+        let much = noise(9_000_000, 3);
+        let archive = [
+            record(1, 2, "early", &early),
+            record(2, 2, "z", b""),
+            record(3, 1, "much", &much),
+            record(2, 2, "late", &late),
+            record(1, 2, "again", b""),
+            record(4, 2, "none", b""),
+            record(0, 1, "TRAILER!!!", b""),
+        ]
+        .concat();
+        let packed = bzip2(&archive);
+        let file = Wrapped::<Bzip2, _>::open_holding(&packed[..], "a.cpio", true, 0).unwrap();
+        let (seen, skipped) = visit(&*file.archive().unwrap().1);
+        let mut whole = visit(&CpioContainer::from_bytes(&archive, "a.cpio".into(), 0).unwrap());
+        assert_eq!(skipped, whole.1);
+        let names: Vec<_> = seen.iter().map(|(path, _)| &path[7..]).collect();
+        assert_eq!(names, ["early", "much", "late", "z", "again", "none"]);
+        let mut sorted = seen;
+        sorted.sort();
+        whole.0.sort();
+        assert!(sorted == whole.0);
     }
 }

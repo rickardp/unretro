@@ -356,7 +356,7 @@ impl<D: AsRef<[u8]> + Send + Sync> Container for PbzxContainer<D> {
         drop(head);
         let archive = CpioContainer::from_bytes(content, path, depth).ok()?;
         Some(Streamed {
-            len,
+            len: Some(len),
             metadata: Self::metadata(),
             archive: Box::new(archive),
         })
@@ -479,7 +479,7 @@ mod tests {
             file.open_streamed(2)
                 .map(|it| (it.len, it.archive.prefix().to_owned()))
         };
-        assert_eq!(opens(PAYLOAD), Some((5120, "a/a".to_owned())));
+        assert_eq!(opens(PAYLOAD), Some((Some(5120), "a/a".to_owned())));
         assert_eq!(opens(BLOCKS), None);
         assert_eq!(opens(&build(&[])), None);
     }

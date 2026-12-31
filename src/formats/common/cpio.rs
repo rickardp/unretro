@@ -8,6 +8,7 @@ use crate::compat::{Arc, Cow, FastMap, String, Vec, format};
 use crate::error::{Error, Result};
 use crate::format::ContainerFormat;
 use crate::formats::common::input::{Input, Locked};
+use crate::formats::common::pieces::Passing;
 use crate::formats::common::tar::Skipped;
 use crate::formats::common::unix_mode::format_unix_mode;
 use crate::limits::OutputBudget;
@@ -410,6 +411,8 @@ pub struct CpioContainer<I> {
 
 struct Reader<'a, I> {
     input: &'a I,
+    pos: usize,
+    damaged: bool,
     entries: Vec<CpioEntry>,
     directories: Vec<String>,
     // Members that are not listed but do occupy their folder.
@@ -421,6 +424,12 @@ struct Reader<'a, I> {
     links: Vec<(usize, FileId)>,
     // `None` if the data cannot be used.
     linked: FastMap<FileId, Option<Range<usize>>>,
+    // The file whose data has just been found.
+    latest: Option<FileId>,
+    // Links whose data is still to come, when they are resolved early.
+    pending: FastMap<FileId, Vec<usize>>,
+    // Entries that have got the data of another one.
+    resolved: Vec<usize>,
 }
 
 impl<I: Input> Reader<'_, I> {
@@ -469,6 +478,7 @@ impl<I: Input> Reader<'_, I> {
         };
         if shared {
             self.linked.insert(header.id, content.clone());
+            self.latest = Some(header.id);
         }
         let modified = i64::try_from(header.mtime).ok().map(Timestamp::utc);
         self.entries.push(CpioEntry {
@@ -482,40 +492,70 @@ impl<I: Input> Reader<'_, I> {
 
     // Writers put the data of a file with its first or its last name.
     fn resolve_links(&mut self, complete: bool) {
-        for (index, id) in core::mem::take(&mut self.links) {
-            let found = match self.linked.get(&id) {
-                Some(Some(content)) => {
-                    let bytes = self.linked_bytes.saturating_add(content.len());
-                    OutputBudget::for_input(self.input.len(), LINK_RATIO)
-                        .charge(bytes, "cpio hard links")
-                        .map(|()| {
-                            self.linked_bytes = bytes;
-                            content.clone()
-                        })
-                }
-                Some(None) => Err(Error::decompression("the data of this link is damaged")),
-                None if complete => Ok(0..0),
-                None => Err(Error::decompression("the data of this link is missing")),
-            };
-            match found {
-                Ok(content) => self.entries[index].content = Some(content),
-                Err(problem) => {
-                    let path = &self.entries[index].path;
-                    let reason = problem.message().unwrap_or("unreadable");
-                    self.skipped.note(&entry_error(path, reason));
-                    self.unlisted.push(path.clone());
-                }
-            }
+        let mut links = core::mem::take(&mut self.links);
+        for (id, indexes) in core::mem::take(&mut self.pending) {
+            links.extend(indexes.into_iter().map(|index| (index, id)));
+        }
+        links.sort_unstable_by_key(|link| link.0);
+        for (index, id) in links {
+            self.resolve(index, id, complete);
         }
         self.linked = FastMap::default();
+        self.latest = None;
+    }
+
+    // The same for what the latest member settles.
+    fn resolve_latest(&mut self) {
+        for (index, id) in core::mem::take(&mut self.links) {
+            if self.linked.contains_key(&id) {
+                self.resolve(index, id, false);
+            } else {
+                self.pending.entry(id).or_default().push(index);
+            }
+        }
+        if let Some(id) = self.latest.take() {
+            for index in self.pending.remove(&id).unwrap_or_default() {
+                self.resolve(index, id, false);
+            }
+        }
+    }
+
+    fn resolve(&mut self, index: usize, id: FileId, complete: bool) {
+        let found = match self.linked.get(&id) {
+            Some(Some(content)) => {
+                let bytes = self.linked_bytes.saturating_add(content.len());
+                OutputBudget::for_input(self.input.len(), LINK_RATIO)
+                    .charge(bytes, "cpio hard links")
+                    .map(|()| {
+                        self.linked_bytes = bytes;
+                        content.clone()
+                    })
+            }
+            Some(None) => Err(Error::decompression("the data of this link is damaged")),
+            None if complete => Ok(0..0),
+            None => Err(Error::decompression("the data of this link is missing")),
+        };
+        match found {
+            Ok(content) => {
+                self.entries[index].content = Some(content);
+                self.resolved.push(index);
+            }
+            Err(problem) => {
+                let path = &self.entries[index].path;
+                let reason = problem.message().unwrap_or("unreadable");
+                self.skipped.note(&entry_error(path, reason));
+                self.unlisted.push(path.clone());
+            }
+        }
     }
 }
 
-impl Listing {
-    // Reads forward only, but for a few bytes.
-    pub(crate) fn read<I: Input>(input: &I, prefix: String) -> Result<Self> {
-        let mut reader = Reader {
+impl<'a, I: Input> Reader<'a, I> {
+    fn new(input: &'a I) -> Self {
+        Self {
             input,
+            pos: 0,
+            damaged: false,
             entries: Vec::new(),
             directories: Vec::new(),
             unlisted: Vec::new(),
@@ -523,64 +563,138 @@ impl Listing {
             linked_bytes: 0,
             links: Vec::new(),
             linked: FastMap::default(),
+            latest: None,
+            pending: FastMap::default(),
+            resolved: Vec::new(),
+        }
+    }
+
+    // False at the end.
+    fn step(&mut self) -> Result<bool> {
+        let (input, pos) = (self.input, self.pos);
+        let record = head_at(input, pos).and_then(|head| {
+            let sum = (head.header.variant == Variant::Crc
+                && head.header.is_regular()
+                && head.header.size != 0)
+                .then(|| checksum(input, head.data..head.data_end().unwrap_or(usize::MAX)));
+            Ok((head.record(input)?, sum))
+        });
+        let (record, sum) = match record {
+            Ok(record) => record,
+            Err(problem) if pos == 0 => return Err(problem),
+            Err(problem) => {
+                let more = input.reaches(pos.saturating_add(1)).unwrap_or(true);
+                let problem = if !more {
+                    malformed("the end record is missing")
+                } else {
+                    problem
+                };
+                self.skipped.note(&problem);
+                self.resolve_links(false);
+                self.damaged = true;
+                return Ok(false);
+            }
         };
-        let mut pos = 0;
-        let mut damaged = false;
-        loop {
-            let record = head_at(input, pos).and_then(|head| {
-                let sum = (head.header.variant == Variant::Crc
-                    && head.header.is_regular()
-                    && head.header.size != 0)
-                    .then(|| checksum(input, head.data..head.data_end().unwrap_or(usize::MAX)));
-                Ok((head.record(input)?, sum))
-            });
-            let (record, sum) = match record {
-                Ok(record) => record,
-                Err(problem) if pos == 0 => return Err(problem),
-                Err(problem) => {
-                    let more = input.reaches(pos.saturating_add(1)).unwrap_or(true);
-                    let problem = if !more {
-                        malformed("the end record is missing")
-                    } else {
-                        problem
-                    };
-                    reader.skipped.note(&problem);
-                    reader.resolve_links(false);
-                    damaged = true;
-                    break;
-                }
+        self.pos = record.next;
+        if !record.is_trailer() {
+            self.member(record, sum);
+            return Ok(true);
+        }
+        self.resolve_links(true);
+        // An initramfs may hold several archives, one after another.
+        let next = first_nonzero(input, self.pos).and_then(|next| {
+            let Some(next) = next else {
+                return Ok(None);
             };
-            pos = record.next;
-            if !record.is_trailer() {
-                reader.member(record, sum);
+            if head_at(input, next).is_ok_and(|head| head.is_plausible()) {
+                return Ok(Some(next));
+            }
+            // Finds out how much there is.
+            input.reaches(usize::MAX)?;
+            Err(malformed(format_args!(
+                "the {} bytes from offset {next} on are not part of it",
+                input.len() - next
+            )))
+        });
+        match next {
+            Ok(Some(next)) => {
+                self.pos = next;
+                Ok(true)
+            }
+            Ok(None) => Ok(false),
+            Err(problem) => {
+                self.skipped.note(&problem);
+                Ok(false)
+            }
+        }
+    }
+}
+
+// Visits the files while they are listed, all names of a file together. The
+// visitor is also told where the data of each one lies.
+pub(crate) fn visit_forward<I: Passing>(
+    input: &I,
+    prefix: &str,
+    visitor: &mut dyn FnMut(&Entry<'_>, usize) -> Result<()>,
+) -> Result<Listing> {
+    let mut reader = Reader::new(input);
+    let mut listed = 0;
+    loop {
+        input.keep_from(reader.pos);
+        let more = reader.step()?;
+        let mut ready: Vec<usize> = (listed..reader.entries.len())
+            .filter(|&index| reader.entries[index].content.is_some())
+            .collect();
+        listed = reader.entries.len();
+        reader.resolve_latest();
+        ready.append(&mut reader.resolved);
+        ready.sort_by(|&a, &b| {
+            let [a, b] = [a, b].map(|index| &reader.entries[index]);
+            a.place().cmp(&b.place()).then_with(|| a.path.cmp(&b.path))
+        });
+        for index in ready {
+            let entry = &reader.entries[index];
+            let content = entry.content.clone().unwrap_or_default();
+            let path = format!("{prefix}/{}", sanitize_archive_path(&entry.path));
+            let mut give = |data: &[u8]| {
+                let visited = Entry::new(&path, prefix, data).with_metadata(&entry.metadata);
+                visitor(&visited, content.start)
+            };
+            if input.give(content.clone(), &mut give)? {
                 continue;
             }
-            reader.resolve_links(true);
-            // An initramfs may hold several archives, one after another.
-            let next = first_nonzero(input, pos).and_then(|next| {
-                let Some(next) = next else {
-                    return Ok(None);
-                };
-                if head_at(input, next).is_ok_and(|head| head.is_plausible()) {
-                    return Ok(Some(next));
-                }
-                // Finds out how much there is.
-                input.reaches(usize::MAX)?;
-                Err(malformed(format_args!(
-                    "the {} bytes from offset {next} on are not part of it",
-                    input.len() - next
-                )))
-            });
-            match next {
-                Ok(Some(next)) => pos = next,
-                Ok(None) => break,
+            // A name that follows the one with the data.
+            match input.again(content.clone()) {
+                Ok(data) => give(&data)?,
                 Err(problem) => {
-                    reader.skipped.note(&problem);
-                    break;
+                    let reason = problem.message().unwrap_or("unreadable");
+                    reader.skipped.note(&entry_error(&entry.path, reason));
                 }
             }
         }
+        if !more {
+            return Ok(Listing::of(reader, prefix.into()));
+        }
+    }
+}
 
+impl CpioEntry {
+    fn place(&self) -> Option<usize> {
+        self.content.as_ref().map(|data| data.start)
+    }
+}
+
+impl Listing {
+    // Reads forward only, but for a few bytes.
+    pub(crate) fn read<I: Input>(input: &I, prefix: String) -> Result<Self> {
+        let mut reader = Reader::new(input);
+        while reader.step()? {}
+        Ok(Self::of(reader, prefix))
+    }
+
+    fn of<I: Input>(reader: Reader<'_, I>, prefix: String) -> Self {
+        let input = reader.input;
+        let damaged = reader.damaged;
         let Reader {
             mut entries,
             directories,
@@ -593,8 +707,7 @@ impl Listing {
             entries.sort_by(|a, b| a.path.cmp(&b.path));
         } else {
             // By where the data lies, as going back means decoding again.
-            let place = |entry: &CpioEntry| entry.content.as_ref().map(|data| data.start);
-            entries.sort_by(|a, b| place(a).cmp(&place(b)).then_with(|| a.path.cmp(&b.path)));
+            entries.sort_by(|a, b| a.place().cmp(&b.place()).then_with(|| a.path.cmp(&b.path)));
         }
         let path_index =
             crate::formats::PathIndex::new(entries.iter().map(|entry| entry.path.as_str()));
@@ -618,13 +731,31 @@ impl Listing {
                 problem
             }
         });
-        Ok(Self {
+        Self {
             prefix,
             entries,
             path_index,
             empty_directories,
             skipped,
-        })
+        }
+    }
+
+    pub(crate) fn empty_directories(&self) -> &[String] {
+        &self.empty_directories
+    }
+
+    pub(crate) fn skipped(&self) -> Option<&str> {
+        self.skipped.as_deref()
+    }
+
+    #[cfg(feature = "macintosh")]
+    pub(crate) fn paths(&self) -> impl Iterator<Item = &str> {
+        self.entries.iter().map(|entry| entry.path.as_str())
+    }
+
+    #[cfg(feature = "macintosh")]
+    pub(crate) fn place(&self, path: &str) -> Option<usize> {
+        self.content(path).map(|content| content.start)
     }
 
     fn content(&self, path: &str) -> Option<Range<usize>> {

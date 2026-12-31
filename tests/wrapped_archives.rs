@@ -240,3 +240,41 @@ fn sidecars_in_a_large_archive_are_applied() {
         assert_eq!((files, kinds), (FILES, FILES));
     }
 }
+
+// Files in front of the damage are extracted, but the command fails.
+#[cfg(all(feature = "edit", feature = "full"))]
+#[test]
+fn damage_in_a_file_that_is_decoded_once_fails_the_command() {
+    use std::io::{Read, Write};
+    use std::process::Command;
+    let mut archive = Vec::new();
+    flate2::read::GzDecoder::new(&tgz()[..])
+        .read_to_end(&mut archive)
+        .unwrap();
+    let mut out = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::fast());
+    out.write_all(&archive).unwrap();
+    let mut packed = out.finish().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.tar.bz2");
+    let run = |packed: &[u8], action: &str| {
+        std::fs::write(&path, packed).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_unretro"))
+            .args([action, path.to_str().unwrap(), "-C"])
+            .arg(dir.path().join("out"))
+            .output()
+            .unwrap()
+    };
+    let listed = run(&packed, "-tf");
+    let stdout = String::from_utf8_lossy(&listed.stdout);
+    assert!(listed.status.success());
+    assert!(stdout.contains("a.tar/ - 24.0 MiB"), "{stdout}");
+
+    let at = packed.len() - 100;
+    packed[at] ^= 0x10;
+    let result = run(&packed, "-xf");
+    assert_eq!(result.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("CRC mismatch"));
+    let first = dir.path().join(format!("out/a.tar/d/{FILES}"));
+    assert_eq!(std::fs::read(first).unwrap(), data(0));
+    assert!(!dir.path().join("out/a.tar/d/1").exists());
+}

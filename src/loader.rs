@@ -311,6 +311,9 @@ pub struct VisitReport {
     /// incomplete volume set, or when the paths of one
     /// traversal exceed 16 MiB.
     pub empty_directories: Vec<String>,
+    /// Sizes of announced archives that were not known in time.
+    #[doc(hidden)]
+    pub late_sizes: Vec<(String, u64)>,
     // Bytes that `empty_directories` may still grow by; None once it was full.
     empty_directory_budget: Option<usize>,
 }
@@ -330,7 +333,8 @@ impl VisitReport {
 
     fn list_empty_directories(&mut self, container: &dyn Container, path_filter: &PathFilter) {
         let prefix = container.prefix();
-        for name in container.empty_directories() {
+        let late = container.late_empty_directories();
+        for name in container.empty_directories().iter().chain(&late) {
             let Some(budget) = self.empty_directory_budget else {
                 return;
             };
@@ -1231,6 +1235,9 @@ impl Container for MultipartContainer {
     fn has_file(&self, path: &str) -> bool {
         self.inner.has_file(path)
     }
+    fn is_partly_known(&self) -> bool {
+        self.inner.is_partly_known()
+    }
     fn read_cue_file(&self, sheet: &str, name: &str, limit: u64) -> Option<Cow<'_, [u8]>> {
         self.inner.read_cue_file(sheet, name, limit)
     }
@@ -1289,7 +1296,7 @@ where
                 archive: inner,
             } = streamed;
             if let Some(budget) = nesting.as_deref_mut() {
-                budget.spend(len);
+                budget.spend(len.unwrap_or(0));
             }
             let path = inner.prefix().to_string();
             if options.wrapped == WrappedArchives::Announced {
@@ -1297,26 +1304,52 @@ where
                 let mut entry = Entry::new(&path, &prefix, &[])
                     .with_metadata(&metadata)
                     .with_container_format(inner.info().format);
-                entry.omitted = Some(len);
+                entry.omitted = Some(len.unwrap_or(0));
                 if visitor(&entry)? != VisitAction::Continue {
                     return Ok(());
                 }
             }
             let mut own = None;
-            if !admit_nested(nesting.as_deref_mut(), &mut own, len, true, &path, report) {
+            if !admit_nested(
+                nesting.as_deref_mut(),
+                &mut own,
+                len.unwrap_or(0),
+                true,
+                &path,
+                report,
+            ) {
                 return Ok(());
             }
-            return visit_nested(
-                Ok(inner),
-                &path,
+            visit_container_recursive(
+                inner.as_ref(),
                 path_filter,
                 depth - 1,
                 options,
                 entry_types,
                 visitor,
                 report,
-                nesting.or(own.as_mut()),
-            );
+                nesting.as_deref_mut().or(own.as_mut()),
+                false,
+            )?;
+            // The file itself is damaged, which only the visit has shown.
+            if is_root_container && inner.visited_len().is_some() {
+                for diagnostic in &mut report.diagnostics {
+                    if diagnostic.code == TraversalDiagnosticCode::NestedContainerTraversalFailed
+                        && diagnostic.path == path
+                    {
+                        diagnostic.code = TraversalDiagnosticCode::RootTraversalFailed;
+                    }
+                }
+            }
+            if let Some(visited) = inner.visited_len().filter(|_| len.is_none()) {
+                if let Some(budget) = nesting {
+                    budget.spend(visited);
+                }
+                if options.wrapped == WrappedArchives::Announced {
+                    report.late_sizes.push((path, visited as u64));
+                }
+            }
+            return Ok(());
         }
     }
     let mut visitor_error: Option<Error> = None;
@@ -1358,7 +1391,8 @@ where
         #[cfg(feature = "dos")]
         if depth > 1 {
             if let Some(rel) = extract_relative_path(entry.path, &prefix) {
-                if container.replay_matches(&rel, entry.data)
+                if !consumed_volumes.borrow().is_empty()
+                    && container.replay_matches(&rel, entry.data)
                     && consumed_volumes
                         .borrow()
                         .contains_key(&container.sibling_key(&rel))
@@ -1398,7 +1432,9 @@ where
                 // Likewise a track file that a cue sheet beside it reads; it
                 // is held back while that sheet is still to be visited.
                 if !late {
-                    let exists = |path: &str| container.has_file(path);
+                    // Not every file is worth reading on for.
+                    let is_asked = !container.is_partly_known() || cue::may_be_in_set(&rel);
+                    let exists = |path: &str| is_asked && container.has_file(path);
                     let mut sheets = cue_sheets.borrow_mut();
                     // A directory on disk can be searched for sheets whose
                     // names do not give them away.
@@ -1449,7 +1485,9 @@ where
             }) {
                 let companion = apple_double::data_fork_path(rel);
                 // Unless reading it for the companion has failed.
-                if companion.as_deref().is_some_and(|c| container.has_file(c))
+                if companion
+                    .as_deref()
+                    .is_some_and(|c| container.has_file(c) && !container.was_visited_unaware(c))
                     && !unread_sidecars
                         .borrow()
                         .contains_key(&container.sibling_key(rel))
@@ -1463,7 +1501,7 @@ where
                     return Ok(true);
                 }
                 (None, None)
-            } else if let Some(rel) = rel.as_deref() {
+            } else if let Some(rel) = rel.as_deref().filter(|_| !container.is_partly_known()) {
                 let sidecar_data =
                     apple_double::resource_fork_paths(rel)
                         .into_iter()

@@ -78,6 +78,19 @@ mod in_pieces {
         fn decode(data: &[u8]) -> Result<Vec<u8>> {
             super::decode(data)
         }
+
+        // There is nothing to verify in `.lzma` files.
+        fn verifies_along(data: &[u8]) -> bool {
+            is_legacy(data) || Streams::verify_along(data)
+        }
+
+        fn declared_len(data: &[u8]) -> Option<u64> {
+            if is_legacy(data) {
+                let size = data.get(5..)?.first_chunk()?;
+                return Some(u64::from_le_bytes(*size)).filter(|&size| size != u64::MAX);
+            }
+            Streams::declared_len(data)
+        }
     }
 
     pub(crate) enum Either<'a> {
