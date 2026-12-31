@@ -566,9 +566,11 @@ mod in_one_pass {
     fn files_in_front_of_damage_are_intact() {
         let files = after_much(&[("a", &noise(3_000_000, 1)), ("b", &noise(3_000_000, 2))]);
         let archive = tar_of(&files);
-        let mut packed = vec![(bzip2(&archive), "x.tar.bz2")];
-        #[cfg(feature = "xz")]
-        packed.push((xz(&archive).remove(1), "x.tar.xz"));
+        let packed = [
+            (bzip2(&archive), "x.tar.bz2"),
+            #[cfg(feature = "xz")]
+            (xz(&archive).remove(1), "x.tar.xz"),
+        ];
         for (mut packed, name) in packed {
             assert!(load(packed.clone(), name).1.diagnostics.is_empty());
             let at = packed.len() - 200_000;
