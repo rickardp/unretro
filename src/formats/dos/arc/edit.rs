@@ -39,6 +39,14 @@ struct Member {
     crc: u16,
 }
 
+impl Member {
+    // The width byte of data packed with method `FF`, unless it is damaged.
+    fn width(&self, bytes: &[u8]) -> Option<u8> {
+        let &width = bytes[self.packed.clone()].first()?;
+        (9..=16).contains(&(width & 0x1F)).then_some(width)
+    }
+}
+
 enum Child {
     // And the member it describes, if it does.
     Information(Range<usize>, Option<usize>),
@@ -339,10 +347,8 @@ impl ArcEditor {
         }
         self.crushed = kind.map_or(self.crushed, |kind| kind == Method::Crushed);
         self.best = if self.is_risc_os {
-            let widths = self.members.iter().filter(|member| member.method == 127);
-            let width = widths
-                .filter_map(|member| bytes[member.packed.clone()].first())
-                .next();
+            let mut spark = self.members.iter().filter(|member| member.method == 127);
+            let width = spark.find_map(|member| member.width(bytes));
             self.width = width.map_or(self.width, |width| width & 0x1F);
             match width {
                 Some(_) => Method::Compressed,
@@ -705,9 +711,8 @@ impl ArcEditor {
             }
             other => other[0],
         };
-        let width = plan.bytes[member.packed.clone()].first();
-        let width = match (member.method, width) {
-            (127, Some(&width)) => width,
+        let width = match member.method {
+            127 => member.width(plan.bytes).unwrap_or(self.width),
             _ => self.width,
         };
         let packed = if method == Method::Stored {

@@ -662,6 +662,32 @@ fn a_damaged_member_is_copied_as_it_is() {
     }
 }
 
+// The first byte of Spark's method `FF` is a code width, which new data must not
+// take over from damaged data.
+#[test]
+fn a_damaged_code_width_is_not_used_again() {
+    for width in [0, 8, 17, 31] {
+        let mut original = fixture(("arc", "small.spk"));
+        let at = position(&original, b"Text\0") + 39;
+        assert_eq!(original[at], 16);
+        original[at] = width;
+        assert_eq!(list(&original, "small.spk").problems, 1);
+        let data = words(5000, 1);
+        let mut tx = edit(&original, "small.spk");
+        tx.add("New", data.clone()).unwrap();
+        let after = list(&tx.commit_bytes().unwrap(), "small.spk");
+        assert_eq!(after.files["New"].data, data);
+        // Nothing but the damaged file is lost.
+        assert_eq!(after.problems, 1);
+
+        let mut tx = edit(&original, "small.spk");
+        tx.replace("Dir/Text", data.clone()).unwrap();
+        let after = list(&tx.commit_bytes().unwrap(), "small.spk");
+        assert_eq!(after.files["Dir/Text"].data, data);
+        assert_eq!(after.problems, 0);
+    }
+}
+
 #[test]
 fn an_archive_can_lose_its_last_file() {
     for file in ARC.into_iter().chain(ZOO) {
