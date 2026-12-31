@@ -1,4 +1,4 @@
-//! Fixed-size replacements in Macintosh filesystems and supported disk images.
+//! Edits of Macintosh volumes, bare or in a supported disk image.
 use crate::edit::{
     attributes::encode::MacFields,
     budget::Budget,
@@ -6,13 +6,21 @@ use crate::edit::{
 };
 use crate::{Error, Result, sanitize_path_component};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashSet},
     ops::Range,
 };
-mod catalog;
+mod btree;
+mod classic;
+mod format;
 mod image;
 mod mfs;
+mod names;
+mod plus;
+mod space;
 mod udif;
+mod unicode;
+mod unicode_tables;
+mod volume;
 
 fn invalid() -> Error {
     Error::invalid_format("inconsistent Macintosh volume allocation or catalog")
@@ -91,24 +99,18 @@ struct Members {
     names: HashSet<String>,
     // Catalog record of each writable file.
     catalog: BTreeMap<String, usize>,
-    case_sensitive: bool,
 }
 impl Members {
-    fn new(case_sensitive: bool) -> Self {
+    fn new() -> Self {
         Self {
             records: Vec::new(),
             unsupported: Vec::new(),
             names: HashSet::new(),
             catalog: BTreeMap::new(),
-            case_sensitive,
         }
     }
     fn key(&self, path: &str) -> String {
-        if self.case_sensitive {
-            path.into()
-        } else {
-            path.to_ascii_lowercase()
-        }
+        path.to_ascii_lowercase()
     }
     fn writable(&mut self, path: &str, record: usize) {
         self.catalog.insert(self.key(path), record);
@@ -120,14 +122,9 @@ impl Members {
         }
         Ok(())
     }
-    fn finish(
-        mut self,
-        fields: MacFields,
-        link_types: &'static [[u8; 4]],
-        budget: &mut Budget,
-    ) -> Result<FixedEditor> {
+    fn finish(mut self, fields: MacFields, budget: &mut Budget) -> Result<FixedEditor> {
         self.records.sort_unstable_by_key(|(_, r)| (r.start, r.end));
-        let mut editor = FixedEditor::for_forks(self.case_sensitive);
+        let mut editor = FixedEditor::for_forks();
         for (name, r) in self.records {
             editor.push(name, r, budget)?;
         }
@@ -137,7 +134,6 @@ impl Members {
         editor.set_catalog(Catalog {
             fields,
             records: self.catalog,
-            link_types,
         });
         Ok(editor)
     }
@@ -159,8 +155,25 @@ pub(crate) fn open(
     image::open(bytes, budget)
 }
 
-fn bare(bytes: &[u8], budget: &mut Budget, checksummed_udif: bool) -> Result<FixedEditor> {
-    let h = bytes.get(1024..1536).ok_or_else(unsupported)?;
+// The HFS Plus volume in an HFS wrapper, which holds it in blocks marked as bad
+// (TN1150, "HFS Wrapper").
+fn embedded(bytes: &[u8], h: &[u8]) -> Result<Option<Range<usize>>> {
+    if &h[..2] != b"BD" || &h[124..126] != b"H+" {
+        return Ok(None);
+    }
+    let geometry = classic::geometry(h);
+    let range = geometry.range((word(h, 126) as u32, word(h, 128) as u32));
+    let signature = bytes
+        .get(range.clone())
+        .and_then(|volume| volume.get(1024..1026));
+    if !matches!(signature, Some(b"H+" | b"HX")) {
+        return Err(unsupported());
+    }
+    Ok(Some(range))
+}
+
+fn bare(bytes: &[u8], budget: &mut Budget, checksummed_udif: bool) -> Result<image::Forks> {
+    let mut h = bytes.get(1024..1536).ok_or_else(unsupported)?;
     if bytes.len() % 512 != 0 || super::is_udif(bytes) || super::diskcopy_volume(bytes).is_some() {
         return Err(unsupported());
     }
@@ -172,6 +185,13 @@ fn bare(bytes: &[u8], budget: &mut Budget, checksummed_udif: bool) -> Result<Fix
     {
         return Err(unsupported());
     }
+    let mut range = 0..bytes.len();
+    if let Some(volume) = embedded(bytes, h)? {
+        h = bytes[volume.clone()]
+            .get(1024..1536)
+            .ok_or_else(unsupported)?;
+        range = volume;
+    }
     let sig = &h[..2];
     let vol_flags = if sig == b"H+" || sig == b"HX" {
         long(h, 4)
@@ -182,18 +202,19 @@ fn bare(bytes: &[u8], budget: &mut Budget, checksummed_udif: bool) -> Result<Fix
         || vol_flags & (0x80 | 0x800 | 0x1000 | 0x8000) != 0
     {
         return Err(Error::unsupported(
-            "editing a dirty, locked or journaled Macintosh volume",
+            "editing a dirty or locked Macintosh volume",
         ));
     }
     if sig == [0xd2, 0xd7] {
-        return mfs::open(bytes, h, budget);
+        return mfs::open(bytes, h, budget).map(image::Forks::Fixed);
     }
     if !matches!(sig, b"BD" | b"H+" | b"HX")
-        || bytes.get(bytes.len() - 1024..bytes.len() - 1022) != Some(sig)
+        || range.len() < 2048
+        || bytes.get(range.end - 1024..range.end - 1022) != Some(sig)
     {
         return Err(unsupported());
     }
-    catalog::open(bytes, h, budget)
+    volume::Volume::open(bytes, range, budget).map(image::Forks::Volume)
 }
 
 #[cfg(test)]

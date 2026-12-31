@@ -302,7 +302,7 @@ Project metadata and test defaults are defined in `pyproject.toml`.
 
 ## Editing archives
 
-Open a transaction with `Loader.edit()`. Each `container()` call opens one nested archive. Each path is relative to its archive and can include directories. Root and nested views share the staged changes. Where an archive format has folders, `add` creates the missing ones in the path. In ZIP, TAR, cpio, xar, LHA, ARJ, RAR, StuffIt, CompactPro and FAT, `add_directory(path)` adds an empty folder and `delete(path)` also removes an empty one. For a TAR split across concatenated BZIP2, Zstandard or XZ streams, open the TAR once with `container("name.tar")`. The transaction preserves the stream count when it rebuilds the wrapper.
+Open a transaction with `Loader.edit()`. Each `container()` call opens one nested archive. Each path is relative to its archive and can include directories. Root and nested views share the staged changes. Where an archive format has folders, `add` creates the missing ones in the path. In ZIP, TAR, cpio, xar, LHA, ARJ, RAR, StuffIt, CompactPro, FAT, HFS and HFS Plus, `add_directory(path)` adds an empty folder and `delete(path)` also removes an empty one. For a TAR split across concatenated BZIP2, Zstandard or XZ streams, open the TAR once with `container("name.tar")`. The transaction preserves the stream count when it rebuilds the wrapper.
 
 ```python
 tx = unretro.Loader(path="release.zip").edit()

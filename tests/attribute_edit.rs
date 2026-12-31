@@ -1475,12 +1475,18 @@ fn tar_header(name: &str, size: usize) -> Vec<u8> {
 }
 
 // Entries whose own metadata cannot be written back.
-const FIXED: [(&str, &str); 4] = [
+const FIXED: [(&str, &str); 9] = [
     // Extended headers or a header area that the LHA editor does not know.
     ("hdr-l0-unix.lha", "os-byte-only.txt"),
     ("hdr-l1.lha", "unknown-headers.txt"),
     ("hdr-l2.lha", "unknown-headers.txt"),
     ("hdr-l3.lha", "unknown-headers.txt"),
+    // Hard links, and names with a slash.
+    ("plain.img", "Links/Elsewhere/third name.txt"),
+    ("plain.img", "Links/hardlink.txt"),
+    ("plain.img", "Links/original.txt"),
+    ("plain.img", "Names/Date 11_12_98.txt"),
+    ("plain.img", "Names/U\u{308}ber_Ordner/inside.txt"),
 ];
 
 // Entries whose metadata no new entry can hold.
@@ -1519,7 +1525,7 @@ fn own_metadata_is_written_back_and_copied() {
         }
 
         let mut tx = edit(source, name);
-        // Mac volumes and single-file wrappers take no new files.
+        // MFS volumes and single-file wrappers take no new files.
         if edit(source, name).add("NEW", b"new".as_slice()).is_err() {
             continue;
         }
@@ -1537,8 +1543,10 @@ fn own_metadata_is_written_back_and_copied() {
         }
         let after = match tx.commit_bytes() {
             Ok(out) => listing(&out, name),
+            // A volume without room for them.
+            Err(Error::Io(err)) if err.kind() == std::io::ErrorKind::StorageFull => continue,
             Err(err) => {
-                failed.push(format!("commit of copies {err}"));
+                failed.push(format!("commit of copies to {name}: {err}"));
                 continue;
             }
         };

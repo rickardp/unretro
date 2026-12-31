@@ -1,19 +1,20 @@
-use super::{Budget, FixedEditor, bare, udif::Udif};
+use super::{Budget, FixedEditor, bare, udif::Udif, volume::Volume};
 use crate::{
     Result,
     edit::attributes::{AttributeEdits, FileAttributes},
     edit::{ArchiveEditor, MemberData, MemberName, Payload, budget::limit_error},
 };
 use std::{
-    collections::BTreeMap,
-    io::{Seek, SeekFrom, Write},
+    collections::{BTreeMap, BTreeSet},
+    io::{Read, Seek, SeekFrom, Write},
+    ops::Range,
 };
 
 pub(super) fn open(bytes: &[u8], budget: &mut Budget) -> Result<Box<dyn ArchiveEditor>> {
     if is_image(bytes) {
-        Ok(Box::new(open_volume(bytes, budget)?))
+        Ok(Box::new(open_image(bytes, budget)?))
     } else {
-        Ok(Box::new(bare(bytes, budget, false)?))
+        Ok(bare(bytes, budget, false)?.boxed())
     }
 }
 
@@ -22,62 +23,132 @@ fn is_image(bytes: &[u8]) -> bool {
     if crate::formats::lisa::image::Dart::recognise(bytes).is_some() {
         return true;
     }
-    super::super::is_udif(bytes)
+    super::super::is_udif(bytes) || super::super::diskcopy_volume(bytes).is_some()
 }
 
-fn open_volume(bytes: &[u8], budget: &mut Budget) -> Result<Volume> {
-    #[cfg(feature = "lisa")]
-    if !super::super::is_udif(bytes) {
-        if let Some(dart) = crate::formats::lisa::image::Dart::recognise(bytes) {
+fn open_image(bytes: &[u8], budget: &mut Budget) -> Result<Image> {
+    let mut checksummed = false;
+    let (plain, wrapper) = if super::super::is_udif(bytes) {
+        let (plain, layout) = Udif::open(bytes, budget)?;
+        checksummed = true;
+        (plain, Wrapper::Udif(layout))
+    } else if let Some(disk) = super::super::diskcopy_volume(bytes) {
+        let (plain, layout) = DiskCopy::open(bytes, disk, budget)?;
+        (plain, Wrapper::DiskCopy(layout))
+    } else {
+        #[cfg(not(feature = "lisa"))]
+        return Err(super::unsupported());
+        #[cfg(feature = "lisa")]
+        {
+            let dart = crate::formats::lisa::image::Dart::recognise(bytes);
+            let dart = dart.ok_or_else(super::unsupported)?;
             let (plain, layout) = Dart::open(&dart, budget)?;
-            return Ok(Volume {
-                forks: bare(&plain, budget, false)?,
-                plain,
-                image: Image::Dart(layout),
-            });
+            (plain, Wrapper::Dart(layout))
         }
-    }
-    let (plain, layout) = Udif::open(bytes, budget)?;
-    Ok(Volume {
-        forks: bare(&plain, budget, true)?,
+    };
+    Ok(Image {
+        forks: bare(&plain, budget, checksummed)?,
         plain,
-        image: Image::Udif(layout),
+        wrapper,
     })
 }
 
-enum Image {
+/// The editor of a decoded volume.
+pub(super) enum Forks {
+    Fixed(FixedEditor),
+    Volume(Volume),
+}
+impl Forks {
+    fn boxed(self) -> Box<dyn ArchiveEditor> {
+        match self {
+            Self::Fixed(editor) => Box::new(editor),
+            Self::Volume(editor) => Box::new(editor),
+        }
+    }
+    fn editor(&self) -> &dyn ArchiveEditor {
+        match self {
+            Self::Fixed(editor) => editor,
+            Self::Volume(editor) => editor,
+        }
+    }
+    fn update(
+        &self,
+        plain: &[u8],
+        changes: &BTreeMap<usize, Payload<'_>>,
+        additions: &[(String, Vec<u8>)],
+        deleted: &BTreeSet<usize>,
+        edits: AttributeEdits,
+    ) -> Result<std::fs::File> {
+        let mut updated = tempfile::tempfile()?;
+        match self {
+            Self::Fixed(editor) => {
+                editor.write(plain, changes, additions, deleted, &mut updated)?;
+                for (at, record) in editor.catalog_patches(plain, edits)? {
+                    updated.seek(SeekFrom::Start(at as u64))?;
+                    updated.write_all(&record)?;
+                }
+            }
+            Self::Volume(editor) => {
+                editor.write_patched(plain, changes, additions, deleted, edits, &mut updated)?;
+            }
+        }
+        updated.rewind()?;
+        Ok(updated)
+    }
+}
+
+enum Wrapper {
     Udif(Udif),
+    DiskCopy(DiskCopy),
     #[cfg(feature = "lisa")]
     Dart(Dart),
 }
 
-struct Volume {
-    forks: FixedEditor,
+struct Image {
+    forks: Forks,
     plain: Vec<u8>,
-    image: Image,
+    wrapper: Wrapper,
 }
 
-impl ArchiveEditor for Volume {
+impl ArchiveEditor for Image {
     fn members(&self) -> Box<dyn Iterator<Item = MemberName<'_>> + '_> {
-        self.forks.members()
+        self.forks.editor().members()
     }
     fn has_resource_forks(&self) -> bool {
         true
     }
+    fn allows_fork_add(&self) -> bool {
+        self.forks.editor().allows_fork_add()
+    }
     fn key(&self, name: &str) -> String {
-        self.forks.key(name)
+        self.forks.editor().key(name)
     }
     fn validate_add(&self, name: &str) -> Result<()> {
-        self.forks.validate_add(name)
+        self.forks.editor().validate_add(name)
+    }
+    fn validate_add_data(&self, name: &str, data: &[u8]) -> Result<()> {
+        self.forks.editor().validate_add_data(name, data)
+    }
+    fn validate_add_directory(&self, name: &str) -> Result<()> {
+        self.forks.editor().validate_add_directory(name)
+    }
+    fn can_delete_directory(&self, i: usize) -> Result<()> {
+        self.forks.editor().can_delete_directory(i)
+    }
+    fn can_delete(&self, i: usize) -> Result<()> {
+        self.forks.editor().can_delete(i)
+    }
+    fn delete_covers(&self, i: usize) -> Option<usize> {
+        self.forks.editor().delete_covers(i)
     }
     fn can_replace(&self, i: usize) -> Result<()> {
-        self.forks.can_replace(i)
+        self.forks.editor().can_replace(i)
     }
     fn validate_size(&self, i: usize, size: usize) -> Result<()> {
-        self.forks.validate_size(i, size)
+        self.forks.editor().validate_size(i, size)
     }
     fn can_set_attributes(&self, i: usize) -> Result<()> {
-        self.forks.can_set_attributes(i)
+        self.forks.editor().can_set_attributes(i)
     }
     fn check_attributes(
         &self,
@@ -85,7 +156,8 @@ impl ArchiveEditor for Volume {
         index: Option<usize>,
         attributes: &FileAttributes,
     ) -> Result<FileAttributes> {
-        self.forks.check_attributes(bytes, index, attributes)
+        let editor = self.forks.editor();
+        editor.check_attributes(bytes, index, attributes)
     }
     // Encoding once keeps a single decoded copy of the volume in memory.
     fn patches_while_writing(&self) -> bool {
@@ -96,26 +168,23 @@ impl ArchiveEditor for Volume {
         bytes: &[u8],
         changes: &BTreeMap<usize, Payload<'_>>,
         additions: &[(String, Vec<u8>)],
-        deleted: &std::collections::BTreeSet<usize>,
+        deleted: &BTreeSet<usize>,
         edits: AttributeEdits,
         out: &mut dyn Write,
     ) -> Result<()> {
-        let mut updated = tempfile::tempfile()?;
-        self.forks
-            .write(&self.plain, changes, additions, deleted, &mut updated)?;
-        for (at, record) in self.forks.catalog_patches(&self.plain, edits)? {
-            updated.seek(SeekFrom::Start(at as u64))?;
-            updated.write_all(&record)?;
-        }
-        updated.rewind()?;
+        let plain = &self.plain;
+        let mut updated = self
+            .forks
+            .update(plain, changes, additions, deleted, edits)?;
         self.encode(bytes, &mut updated, out)
     }
     fn member(&self, _: &[u8], i: usize, limit: u64) -> Result<MemberData> {
-        match self.forks.member(&self.plain, i, limit)? {
+        match self.forks.editor().member(&self.plain, i, limit)? {
             MemberData::Range(r) if r.len() as u64 <= limit => {
                 Ok(MemberData::Owned(self.plain[r].to_vec()))
             }
-            _ => Err(limit_error("decoded volume fork")),
+            MemberData::Range(_) => Err(limit_error("decoded volume fork")),
+            data => Ok(data),
         }
     }
     fn write(
@@ -123,26 +192,70 @@ impl ArchiveEditor for Volume {
         bytes: &[u8],
         changes: &BTreeMap<usize, Payload<'_>>,
         additions: &[(String, Vec<u8>)],
-        _deleted: &std::collections::BTreeSet<usize>,
+        deleted: &BTreeSet<usize>,
         out: &mut dyn Write,
     ) -> Result<()> {
-        let mut updated = tempfile::tempfile()?;
-        self.forks
-            .write(&self.plain, changes, additions, _deleted, &mut updated)?;
-        updated.rewind()?;
-        self.encode(bytes, &mut updated, out)
+        let edits = AttributeEdits::default();
+        self.write_patched(bytes, changes, additions, deleted, edits, out)
     }
 }
 
-impl Volume {
+impl Image {
     // Keep the stored form of everything `updated` leaves unchanged.
     fn encode(&self, bytes: &[u8], updated: &mut std::fs::File, out: &mut dyn Write) -> Result<()> {
-        match &self.image {
-            Image::Udif(u) => u.write(bytes, &self.plain, updated, out),
+        match &self.wrapper {
+            Wrapper::Udif(u) => u.write(bytes, &self.plain, updated, out),
+            Wrapper::DiskCopy(d) => d.write(bytes, updated, out),
             #[cfg(feature = "lisa")]
-            Image::Dart(d) => d.write(bytes, &self.plain, updated, out),
+            Wrapper::Dart(d) => d.write(bytes, &self.plain, updated, out),
         }
     }
+}
+
+// Tags stay with their blocks, and the checksum follows the data.
+struct DiskCopy {
+    data: Range<usize>,
+}
+impl DiskCopy {
+    const CHECKSUM: Range<usize> = 0x48..0x4c;
+
+    fn open(bytes: &[u8], data: Range<usize>, budget: &mut Budget) -> Result<(Vec<u8>, Self)> {
+        budget.charge(0, 0, data.len() as u64)?;
+        let plain = bytes[data.clone()].to_vec();
+        // Writers that left it out have no checksum to keep.
+        let stored = &bytes[Self::CHECKSUM];
+        if stored != [0; 4] && stored != checksum(0, &plain).to_be_bytes() {
+            return Err(crate::Error::invalid_format("DiskCopy checksum mismatch"));
+        }
+        Ok((plain, Self { data }))
+    }
+    fn write(&self, bytes: &[u8], updated: &mut std::fs::File, out: &mut dyn Write) -> Result<()> {
+        let mut header = bytes[..self.data.start].to_vec();
+        if header[Self::CHECKSUM] != [0; 4] {
+            let mut sum = 0;
+            let mut chunk = vec![0; 64 * 1024];
+            let mut left = self.data.len();
+            while left > 0 {
+                let part = &mut chunk[..left.min(64 * 1024)];
+                updated.read_exact(part)?;
+                sum = checksum(sum, part);
+                left -= part.len();
+            }
+            updated.rewind()?;
+            header[Self::CHECKSUM].copy_from_slice(&sum.to_be_bytes());
+        }
+        out.write_all(&header)?;
+        std::io::copy(updated, out)?;
+        out.write_all(&bytes[self.data.end..])?;
+        Ok(())
+    }
+}
+// `docs/lisa/images.md`, section 3.
+fn checksum(sum: u32, data: &[u8]) -> u32 {
+    data.chunks_exact(2).fold(sum, |sum, pair| {
+        let word = u16::from_be_bytes([pair[0], pair[1]]);
+        sum.wrapping_add(u32::from(word)).rotate_right(1)
+    })
 }
 
 #[cfg(feature = "lisa")]
@@ -193,7 +306,7 @@ impl Dart {
         out: &mut dyn Write,
     ) -> Result<()> {
         use crate::formats::macintosh::image_encode::dart_chunk;
-        use std::io::{Read, copy};
+        use std::io::copy;
         let mut header = src[..self.chunks[0].start].to_vec();
         let tail = &src[self.chunks.last().unwrap().end..];
         let mut remaining = self
@@ -307,5 +420,44 @@ mod tests {
                     .is_err()
             );
         }
+    }
+
+    #[test]
+    fn dart_holds_a_volume_whose_files_moved() {
+        let mut disk = Vec::new();
+        flate2::read::GzDecoder::new(
+            &include_bytes!("../../../../../testdata/mac-edit/classic.img.gz")[..],
+        )
+        .read_to_end(&mut disk)
+        .unwrap();
+        let text = vec![b't'; 30_000];
+        let change = |bytes: Vec<u8>, name: &str| {
+            let mut tx = Loader::from_bytes(bytes, name).edit().unwrap();
+            tx.add("folder/new", text.clone()).unwrap();
+            tx.replace("Readme", b"longer than before").unwrap();
+            tx.commit_bytes().unwrap()
+        };
+        let mut input = vec![0; 84];
+        input[..4].copy_from_slice(&[1, 1, 3, 32]);
+        let mut tags = Vec::new();
+        for (i, data) in disk.chunks_exact(Dart::DATA).enumerate() {
+            let tag: Vec<_> = (0..Dart::TAGS).map(|j| (i * 13 + j) as u8).collect();
+            let (n, packed) = dart_chunk(1, &[data, &tag].concat()).unwrap();
+            input[4 + i * 2..6 + i * 2].copy_from_slice(&n.to_be_bytes());
+            input.extend(packed);
+            tags.push(tag);
+        }
+        let output = change(input, "test.dart");
+        let plain = change(disk, "test.img");
+        let mut chunks = plain.chunks_exact(Dart::DATA).zip(tags);
+        let reader = DartReader::recognise(&output).unwrap();
+        reader
+            .visit_chunks(reader.chunks, |_, chunk| {
+                let (data, tag) = chunks.next().unwrap();
+                assert!(*chunk == [data, &tag].concat());
+                Ok(())
+            })
+            .unwrap();
+        assert!(chunks.next().is_none());
     }
 }

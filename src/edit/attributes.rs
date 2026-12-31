@@ -156,6 +156,7 @@ impl From<&Metadata> for FileAttributes {
 }
 
 /// Attributes to patch into an encoded archive, by storage key.
+#[derive(Default)]
 pub(crate) struct AttributeEdits(BTreeMap<String, FileAttributes>);
 
 impl AttributeEdits {

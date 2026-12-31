@@ -19,7 +19,7 @@ pub(super) fn open(bytes: &[u8], h: &[u8], budget: &mut Budget) -> Result<FixedE
     if 1088 + map.len() > dir_start || dir_end > a.start {
         return Err(invalid());
     }
-    let mut members = Members::new(false);
+    let mut members = Members::new();
     let mut ids = HashSet::new();
     for sector in bytes[dir_start..dir_end].chunks_exact(512) {
         let mut tail = sector;
@@ -98,5 +98,5 @@ pub(super) fn open(bytes: &[u8], h: &[u8], budget: &mut Budget) -> Result<FixedE
         modified: 46,
         local: true,
     };
-    members.finish(fields, &[], budget)
+    members.finish(fields, budget)
 }

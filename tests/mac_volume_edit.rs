@@ -1,4 +1,4 @@
-//! Fixed-size fork replacement across bare Macintosh volumes.
+//! Fork replacement of the same size across Macintosh volumes.
 #![cfg(all(feature = "edit", feature = "macintosh"))]
 use flate2::read::GzDecoder;
 use std::io::Read;
@@ -12,18 +12,21 @@ fn image(gzip: &[u8]) -> Vec<u8> {
 const MFS: &[u8] = include_bytes!("../testdata/mac-edit/mfs.img.gz");
 #[test]
 fn changes_only_existing_fork_bytes_on_four_mac_filesystems() {
-    for (data, sensitive) in [
-        (MFS, false),
+    for (data, sensitive, resizes) in [
+        (MFS, false, false),
         (
             include_bytes!("../testdata/mac-edit/classic.img.gz").as_slice(),
             false,
+            true,
         ),
         (
             include_bytes!("../testdata/mac-edit/plus.img.gz").as_slice(),
             false,
+            true,
         ),
         (
             include_bytes!("../testdata/mac-edit/hfsx.img.gz").as_slice(),
+            true,
             true,
         ),
     ] {
@@ -31,7 +34,12 @@ fn changes_only_existing_fork_bytes_on_four_mac_filesystems() {
         let mut tx = Loader::from_bytes(source.clone(), "disk.img")
             .edit()
             .unwrap();
-        assert!(tx.replace("Readme", b"larger than the extent").is_err());
+        if !resizes {
+            assert!(tx.replace("Readme", b"larger than the extent").is_err());
+            assert!(tx.add("new", b"").is_err());
+            assert!(tx.add_directory("new").is_err());
+            assert!(tx.delete("Readme").is_err());
+        }
         if sensitive {
             assert!(tx.replace("readme", b"replaced").is_err());
         }

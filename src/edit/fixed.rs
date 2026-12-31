@@ -19,7 +19,6 @@ pub(crate) struct FixedEditor {
     unsupported: Vec<String>,
     xor: u8,
     forks: bool,
-    case_sensitive: bool,
     leaf_validator: Option<LeafValidator>,
     #[cfg(feature = "macintosh")]
     catalog: Option<Catalog>,
@@ -31,8 +30,6 @@ pub(crate) struct Catalog {
     pub fields: super::attributes::encode::MacFields,
     // Offset of each writable file's record, by lookup key.
     pub records: BTreeMap<String, usize>,
-    // File types that turn a file into a link, which cannot be edited.
-    pub link_types: &'static [[u8; 4]],
 }
 
 impl FixedEditor {
@@ -43,7 +40,6 @@ impl FixedEditor {
             unsupported: Vec::new(),
             xor,
             forks: false,
-            case_sensitive: false,
             leaf_validator: None,
             #[cfg(feature = "macintosh")]
             catalog: None,
@@ -51,10 +47,9 @@ impl FixedEditor {
     }
 
     #[cfg(feature = "macintosh")]
-    pub(crate) fn for_forks(case_sensitive: bool) -> Self {
+    pub(crate) fn for_forks() -> Self {
         Self {
             forks: true,
-            case_sensitive,
             ..Self::new(0)
         }
     }
@@ -162,15 +157,6 @@ impl ArchiveEditor for FixedEditor {
         self.catalog
             .as_ref()
             .map_or(Ok(attributes.clone()), |catalog| {
-                if let Some(code) = attributes
-                    .type_code
-                    .filter(|code| catalog.link_types.contains(code))
-                {
-                    return Err(super::attributes::unsupported(format!(
-                        "file type '{}' marks a link on HFS Plus",
-                        String::from_utf8_lossy(&code)
-                    )));
-                }
                 super::attributes::encode::check_mac(attributes, catalog.fields.local)
             })
     }
@@ -190,11 +176,7 @@ impl ArchiveEditor for FixedEditor {
         self.forks
     }
     fn key(&self, name: &str) -> String {
-        if self.case_sensitive {
-            name.to_owned()
-        } else {
-            name.to_ascii_lowercase()
-        }
+        name.to_ascii_lowercase()
     }
     fn validate_add(&self, path: &str) -> Result<()> {
         Err(Error::edit(

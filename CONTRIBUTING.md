@@ -172,6 +172,15 @@ macOS with `manifest.tsv` (expected paths, sizes and FNV-1a 64 hashes; see its
 `README.md`); `tests/hfsplus_fixtures.rs` checks them through the public API, and the
 unit tests in `hfsplus.rs` and `hfs.rs` cover synthetic and hostile volumes.
 
+The HFS and HFS Plus editor (`src/formats/macintosh/hfs/edit/`) is written the same way,
+from Inside Macintosh: Files and TN1150. The order of characters in
+`names.rs` was measured: hfsutils stored files with every one-character name, and their
+order in the catalog was read back. The case folding, decompositions and ignored
+characters in `unicode_tables.rs` were measured in the same way, with volumes that
+`hdiutil makehybrid -hfs` made from folders of files named after every BMP character; the
+classes of combining marks are from the Unicode Character Database. The volume flags
+newer than TN1150 are as seen on volumes made by macOS.
+
 The UDF reader (`src/formats/dos/udf.rs`) and the High Sierra, El Torito and
 multi-session support of the ISO 9660 reader (`src/formats/dos/iso9660.rs`) are
 clean-room as well: they are written from ECMA-167, the OSTA UDF specifications,
@@ -461,6 +470,7 @@ Each writer has format-specific tests for its admitted layouts. A writer rejects
 | Dates, modes, DOS attributes and Mac metadata | `cargo test --test 'attribute_*'` on macOS with `unar` installed, so that `lsar`, `ditto` and `/usr/bin/tar` read the output |
 | New or removed folders | `cargo test --all-features --test '*folder_edit'` with `unar` and `7zz` installed; a new folder shared by several added files |
 | Filesystem writers | Changed bytes with an independent tool; the allocation map |
+| HFS and HFS Plus volumes | `cargo test --all-features --test hfs_volume_edit --test hfsplus_volume_edit --test mac_volume_edit`, whose auditors read the volume on their own; `hls` and `hcopy` of hfsutils (HFS) or `7zz t` (HFS Plus) on an edited image file. Never mount an image to check it |
 | Publication (Linux) | Access-control preservation, clean commits, atomic publication |
 | Directory publication | `cargo test --all-features --test directory_edit --test optical_track_edit` on a filesystem with unnamed temporary files and directory exchange; post-exchange sync failures in the Linux unit tests |
 
