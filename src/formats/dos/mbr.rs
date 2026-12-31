@@ -156,12 +156,14 @@ impl Partitions {
             if slot.kind == 0 || slot.is_extended() || slot.start == 0 || slot.sectors == 0 {
                 continue;
             }
-            let Some((offset, length)) = clamped(data, &slot.range(0)) else {
+            let range = slot.range(0);
+            let Some((offset, length)) = clamped(data, &range) else {
                 found
                     .problems
                     .push(format!("p{index}.img starts behind the end of the image"));
                 continue;
             };
+            found.check_end(index, offset + length, &range);
             found.listed.push(MbrPartition {
                 index,
                 offset,
@@ -196,6 +198,13 @@ impl Partitions {
             }
         }
         found
+    }
+
+    fn check_end(&mut self, index: usize, end: usize, range: &core::ops::Range<u64>) {
+        if end as u64 != range.end {
+            self.problems
+                .push(format!("p{index}.img is cut off by the end of the image"));
+        }
     }
 
     fn summary(&self) -> Option<String> {
@@ -300,11 +309,7 @@ impl Walk {
             ));
             return;
         }
-        if (offset + length) as u64 != range.end {
-            found
-                .problems
-                .push(format!("p{index}.img is cut off by the end of the image"));
-        }
+        found.check_end(index, offset + length, range);
         found.listed.push(MbrPartition {
             index,
             offset,
@@ -872,5 +877,10 @@ mod tests {
         let (found, problems) = contents(&disk);
         assert_eq!(found.len(), 5);
         assert!(problems.unwrap().contains("p3.img starts behind the end"));
+
+        put_table(&mut disk, 0, &[(3, 0x83, 64, 20)]);
+        let (found, problems) = contents(&disk);
+        assert!(found.contains(&("p3.img".into(), 64, 6)));
+        assert!(problems.unwrap().contains("p3.img is cut off"));
     }
 }

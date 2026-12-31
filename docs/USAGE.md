@@ -730,8 +730,8 @@ Requires the `dos` feature (`ContainerFormat::Mbr`).
 - An extended partition stored as a file of its own opens in the same way: its first
   drive is `p0.img`, the next ones are `p4.img`, `p5.img`, ...
 - A chain ends at a missing boot record, at a loop and after 256 records. That, and a
-  partition behind the end of the image, a logical drive that overlaps another
-  partition (left out) or one cut off by the end of the image, or a partition that runs
+  partition behind the end of the image or cut off by it, a logical drive that overlaps
+  another partition (left out), or a partition that runs
   over a boot record of the chain, is reported as
   `ContainerEntriesSkipped`; the rest stays readable. The number of a drive that is left
   out is not given to another one.
