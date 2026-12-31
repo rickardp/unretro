@@ -290,6 +290,11 @@ wrong against the test data, fix the specification first.
 | Windows Installer | `src/formats/dos/msi.rs`, `msi/` | `docs/msi/` | `testdata/msi/`, `tests/msi_fixtures.rs`, unit tests |
 | Installer VISE (part names looked up from `src/loader.rs`) | `src/formats/macintosh/vise.rs`, `vise/` | `docs/vise/` | `testdata/vise/`, `tests/vise_fixtures.rs`, unit tests |
 | Apple Installer tome | `src/formats/macintosh/tome.rs`, `tome/` | `docs/tome/` | `testdata/tome/`, `tests/tome_fixtures.rs`, unit tests |
+| StuffIt X | `src/formats/macintosh/stuffitx.rs`, `stuffitx/` | `docs/stuffitx/` | `testdata/stuffitx/`, `tests/stuffitx_fixtures.rs`, `tests/stuffitx_edit.rs` (also edits `mac-classic/stuffitx` of the samples when `UNRETRO_SAMPLES` is set), unit tests |
+| PackIt | `src/formats/macintosh/packit.rs`, `packit/edit.rs` | `docs/packit/` | `testdata/packit/`, `tests/packit_fixtures.rs`, `tests/packit_edit.rs` (also edits `mac-classic/packit` of the samples when `UNRETRO_SAMPLES` is set), unit tests, `tests/archive_detection.rs` |
+| DiskDoubler (parts of split files looked up from `src/loader.rs`) | `src/formats/macintosh/diskdoubler.rs`, `diskdoubler/` | `docs/diskdoubler/` | `testdata/diskdoubler/`, `tests/diskdoubler_fixtures.rs`, `tests/diskdoubler_edit.rs` (also edits `mac-classic/diskdoubler` of the samples when `UNRETRO_SAMPLES` is set), unit tests, `tests/archive_detection.rs` |
+| ARC (also uses `src/formats/amiga/lzh/`) | `src/formats/dos/arc.rs`, `src/formats/dos/arc/` | `docs/arc/` | `tests/arc_zoo_fixtures.rs` (`testdata/arc/`), `tests/arc_zoo_edit.rs` (also `dos/arc` of the samples), `tests/archive_detection.rs`, unit tests |
+| ZOO (also uses `src/formats/amiga/lzh/`) | `src/formats/dos/zoo.rs`, `zoo/` | `docs/zoo/` | `tests/arc_zoo_fixtures.rs` (`testdata/zoo/`), `tests/arc_zoo_edit.rs` (also `dos/zoo` of the samples), `tests/archive_detection.rs`, unit tests |
 | Toast images, hybrid discs, XA sector framings | `src/loader.rs` (`xa_framed_volume`, probe order), `src/formats/hybrid.rs`, `src/formats/cd_sector.rs` | `docs/toast/` | `testdata/toast/`, `tests/toast_fixtures.rs`, unit tests |
 | DMS | `src/formats/amiga/dms.rs`, `dms/` (bit reader, CRC and adaptive tree in `lzh/`) | `docs/dms/` | `testdata/dms/` (generated from the specification alone, independently of the reader), `tests/dms_fixtures.rs` (also `corpus/dms` of the samples), unit tests with the specification's test vectors |
 | NeXT disk label, UFS1 | `src/formats/next/` | `docs/ufs/` | `testdata/ufs/`, `tests/ufs_fixtures.rs` |
@@ -485,6 +490,9 @@ Each writer has format-specific tests for its admitted layouts. A writer rejects
 | Compression | The [method-preservation audit](docs/COMPRESSION-ROUNDTRIPS.md#reproduce) (recorded method and recovered bytes) |
 | Concatenated streams | Per-stream settings; independent extraction of the complete logical file |
 | UDIF | Compressed run types and the recovered volume |
+| ARC and ZOO | `cargo test --all-features --test arc_zoo_edit` with `unar` installed; with `UNRETRO_SAMPLES`, it edits every archive in `dos/arc` and `dos/zoo`, if present. `lsar` misreads some intact archives ([ARC](docs/arc/README.md#15-observed-implementation-gaps)) |
+| StuffIt X | `cargo test --all-features --test stuffitx_edit` with `unar` installed, whose walker checks elements, index and recovery data on its own; `cargo test --lib stuffitx` for each method and filter. `unar` misreads catalogs that StuffIt 7 wrote ([key 10](docs/stuffitx/container.md#10-observed-implementation-gaps)) |
+| DiskDoubler | `cargo test --all-features --test diskdoubler_edit` with `unar` installed, and with `UNRETRO_SAMPLES`. `unar` does not read uncompressed files in archives, split files or delta type 2 |
 | cpio and xar | `cargo test --all-features --test cpio_edit --test xar_edit` on macOS, so that `cpio`, `ditto` and `xar` read the output; `7zz` as well |
 | 7z | `cargo test --all-features --test sevenzip_edit` with `7zz` installed, which tests and lists the output; blocks without changes stay the same bytes |
 | Dates, modes, DOS attributes and Mac metadata | `cargo test --test 'attribute_*'` on macOS with `unar` installed, so that `lsar`, `ditto` and `/usr/bin/tar` read the output |

@@ -1498,10 +1498,33 @@ def resource_fork(payload):
     return header.ljust(256, b"\0") + data + fork_map
 
 
-@pytest.mark.parametrize("fixture", [None, "stuffit/classic-m0-text.sit", "stuffit/sit5-m0-text.sit"])
+@pytest.mark.parametrize("fixture", ["ddar.dd.hqx", "dda2.dd.hqx"])
+def test_edit_diskdoubler_archives(fixture):
+    data = (UNRETRO_TESTDATA / "diskdoubler" / fixture).read_bytes()
+    owner = {"ddar.dd.hqx": "sources.dd377.ddb.dd", "dda2.dd.hqx": "sources.ddpro11.dd3.dd"}[fixture]
+    tx = unretro.Loader(data=data, name=fixture).edit()
+    inner = tx.container(owner)
+    inner.add("Folder/Notes", b"text", type_code="TEXT", creator_code="ttxt")
+    inner.add_directory("Empty")
+    data = tx.commit_bytes()
+    tx = unretro.Loader(data=data, name=fixture).edit()
+    inner = tx.container(owner)
+    assert inner.read("folder/notes") == b"text"
+    inner.delete("Empty")
+    inner.replace("Folder/Notes", b"other")
+    assert inner.read("Folder/Notes") == b"other"
+
+
+@pytest.mark.parametrize("fixture", [
+    None,
+    "stuffit/classic-m0-text.sit",
+    "stuffit/sit5-m0-text.sit",
+    "packit/two-members.pit",
+    "stuffitx/solid.sitx",
+])
 def test_edit_resource_forks(fixture):
     archive = (UNRETRO_TESTDATA / fixture).read_bytes() if fixture else empty_zip()
-    name = "a.sit" if fixture else "a.zip"
+    name = "a" + Path(fixture or "a.zip").suffix
     first, second = resource_fork(b"first"), resource_fork(b"second")
 
     def edit(archive):
@@ -1662,8 +1685,14 @@ def permissions_tar():
     "lha/m-lh5-l1.lha",
     "lha/m-lh5-l2.lha",
     "arj/m1.arj",
+    "arc/small.arc",
+    "arc/small.pak",
+    "zoo/type1.zoo",
+    "zoo/type2.zoo",
     "stuffit/classic-m0-both-forks.sit",
     "stuffit/sit5-m0-both-forks.sit",
+    "packit/two-members.pit",
+    "diskdoubler/ddb.dd",
     "fat/notes-12.img.gz",
     "mac-edit/classic.img.gz",
 ])
@@ -1841,8 +1870,11 @@ class TestEditFolders:
         ("a.lha", b"\0"),
         ("old.rar", b"RE~^\x07\0\0"),
         ("a.arj", UNRETRO_TESTDATA / "arj/m0.arj"),
+        ("a.arc", UNRETRO_TESTDATA / "arc/small7.arc"),
+        ("a.spk", UNRETRO_TESTDATA / "arc/small.spk"),
         ("a.sit", UNRETRO_TESTDATA / "stuffit/classic-m0-tree.sit"),
         ("five.sit", UNRETRO_TESTDATA / "stuffit/sit5-m0-tree.sit"),
+        ("a.sitx", UNRETRO_TESTDATA / "stuffitx/solid.sitx"),
         ("a.cpt", UNRETRO_TESTDATA / "compactpro/test-image.cpt"),
         ("a.img", UNRETRO_TESTDATA / "fat/notes-16.img.gz"),
     ],
@@ -1901,6 +1933,49 @@ def test_amiga_hard_disk():
         unretro.Loader(path=path).edit().container("rdsk-block5.hdf")
 
 
+@pytest.mark.parametrize("expected, number, name", [
+    (unretro.ContainerFormat.StuffItX, 59, "StuffIt X Archive"),
+    (unretro.ContainerFormat.PackIt, 60, "PackIt Archive"),
+    (unretro.ContainerFormat.DiskDoubler, 61, "DiskDoubler File"),
+    (unretro.ContainerFormat.Arc, 62, "ARC Archive"),
+    (unretro.ContainerFormat.Zoo, 63, "ZOO Archive"),
+])
+def test_older_archive_formats(expected, number, name):
+    assert expected == number
+    assert expected.name == name
+    assert expected.is_multi_file
+
+
+@pytest.mark.parametrize("name", ["solid.sitx", "sections.sitx", "program.exe"])
+def test_stuffitx_archives_are_read(name):
+    path = UNRETRO_TESTDATA / "stuffitx" / name
+    assert unretro.detect_format(str(path)) == unretro.ContainerFormat.StuffItX
+    rows = [line.split("\t") for line in
+            (path.parent / "manifest.tsv").read_text(encoding="utf-8").splitlines()]
+    expected = [int(size) for archive, member, size, _ in rows
+                if archive == name and "..namedfork" not in member]
+    entries = unretro.Loader(path=str(path)).with_max_depth(1)
+    assert [len(entry.read()) for entry in entries] == expected
+
+
+def test_stuffitx_archive_is_edited():
+    def read(data):
+        loader = unretro.Loader(data=data, name="a.sitx").with_max_depth(1)
+        return {entry.relative_path: entry.read() for entry in loader}
+
+    data = (UNRETRO_TESTDATA / "stuffitx/solid.sitx").read_bytes()
+    expected = read(data)
+    member = next(iter(expected))
+    expected[member] = b"other content" * 1000
+    tx = unretro.Loader(data=data, name="a.sitx").edit()
+    tx.replace(member, expected[member])
+    tx.set_attributes(member, modified=1_000_000_000, mode=0o640)
+    edited = tx.commit_bytes()
+    assert read(edited) == expected
+    metadata = metadata_by_path(edited, "a.sitx")[member]
+    assert (metadata.modified, metadata.mode) == (1_000_000_000, "-rw-r-----")
+
+
 @pytest.mark.parametrize("fixture, expected", [
     ("mscompress", unretro.ContainerFormat.MsCompress),
     ("nsis", unretro.ContainerFormat.Nsis),
@@ -1909,8 +1984,12 @@ def test_amiga_hard_disk():
     ("msi", unretro.ContainerFormat.Msi),
     ("vise", unretro.ContainerFormat.InstallerVise),
     ("tome", unretro.ContainerFormat.AppleTome),
+    ("packit", unretro.ContainerFormat.PackIt),
+    ("diskdoubler", unretro.ContainerFormat.DiskDoubler),
+    ("arc", unretro.ContainerFormat.Arc),
+    ("zoo", unretro.ContainerFormat.Zoo),
 ])
-def test_installers_are_read(fixture, expected):
+def test_fixtures_are_read(fixture, expected):
     assert expected.is_multi_file == (fixture != "mscompress")
     files = [p for p in sorted((UNRETRO_TESTDATA / fixture).rglob("*")) if p.is_file()]
     archives = [str(p) for p in files if unretro.detect_format(str(p)) == expected]

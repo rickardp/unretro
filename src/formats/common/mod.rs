@@ -33,6 +33,8 @@ pub mod bzip2_container;
 pub mod compress;
 #[cfg(feature = "common")]
 pub mod cpio;
+#[cfg(any(feature = "amiga", feature = "dos", feature = "macintosh"))]
+pub(crate) mod crc16;
 #[cfg(any(
     feature = "common",
     feature = "dos",
@@ -55,12 +57,12 @@ pub(crate) mod input;
 pub(crate) mod lzfse;
 #[cfg(all(
     feature = "edit",
-    any(
-        feature = "amiga",
-        feature = "dos",
-        all(feature = "macintosh", feature = "lisa")
-    )
+    any(feature = "amiga", feature = "dos", feature = "macintosh")
 ))]
+#[cfg_attr(
+    not(any(feature = "amiga", feature = "dos", feature = "lisa")),
+    allow(dead_code) // DiskDoubler and StuffIt X need only the Huffman codes
+)]
 pub(crate) mod lzh_encode;
 #[cfg(any(
     feature = "common",
@@ -79,7 +81,13 @@ pub(crate) mod lzma;
     )
 ))]
 pub(crate) mod lzma2_encode;
-#[cfg(all(feature = "edit", any(feature = "common", feature = "macintosh")))]
+#[cfg(any(feature = "common", feature = "dos", feature = "macintosh"))]
+#[cfg_attr(not(feature = "common"), allow(dead_code))]
+pub(crate) mod lzw;
+#[cfg(all(
+    feature = "edit",
+    any(feature = "common", feature = "dos", feature = "macintosh")
+))]
 pub(crate) mod lzw_encode;
 #[cfg(any(feature = "dos", feature = "macintosh"))]
 pub(crate) mod md5;
@@ -94,7 +102,8 @@ pub(crate) mod program;
 pub(crate) mod sha;
 #[cfg(feature = "common")]
 pub mod tar;
-#[cfg(any(feature = "common", feature = "macintosh"))]
+#[cfg(any(feature = "common", feature = "dos", feature = "macintosh"))]
+#[cfg_attr(not(feature = "common"), allow(dead_code))]
 pub(crate) mod unix_mode;
 #[cfg(feature = "xz")]
 pub mod xz;

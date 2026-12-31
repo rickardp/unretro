@@ -15,7 +15,7 @@ fn le32(data: &[u8], at: usize) -> Option<usize> {
 
 // End of the load image of an MZ program, if the input goes on behind it.
 pub(crate) fn mz_image_end(data: &[u8]) -> Option<usize> {
-    if !data.starts_with(b"MZ") {
+    if !data.starts_with(b"MZ") && !data.starts_with(b"ZM") {
         return None;
     }
     let pages = le16(data, 4)?;

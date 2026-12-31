@@ -1,25 +1,7 @@
 // CRC-16 (poly 0x8005 reflected = 0xA001, init 0, no final XOR): every header
 // and fork checksum. CRC-32 (zip/gzip): the method 15 stream checksum.
 
-const fn crc16_table() -> [u16; 256] {
-    let mut table = [0u16; 256];
-    let mut i = 0;
-    while i < 256 {
-        let mut reg = i as u16;
-        let mut bit = 0;
-        while bit < 8 {
-            reg = if reg & 1 != 0 {
-                (reg >> 1) ^ 0xA001
-            } else {
-                reg >> 1
-            };
-            bit += 1;
-        }
-        table[i] = reg;
-        i += 1;
-    }
-    table
-}
+pub(crate) use crate::formats::common::crc16::{arc as crc16, arc_update as crc16_update};
 
 const fn crc32_table() -> [u32; 256] {
     let mut table = [0u32; 256];
@@ -41,20 +23,7 @@ const fn crc32_table() -> [u32; 256] {
     table
 }
 
-static CRC16_TABLE: [u16; 256] = crc16_table();
 static CRC32_TABLE: [u32; 256] = crc32_table();
-
-// Continues a CRC-16 from `crc` (0 to start); lets a header be summed in
-// pieces with its checksum field replaced by zeros.
-pub(crate) fn crc16_update(crc: u16, data: &[u8]) -> u16 {
-    data.iter().fold(crc, |reg, &byte| {
-        (reg >> 8) ^ CRC16_TABLE[usize::from((reg as u8) ^ byte)]
-    })
-}
-
-pub(crate) fn crc16(data: &[u8]) -> u16 {
-    crc16_update(0, data)
-}
 
 // Incremental CRC-32: start from `Crc32::new()`, `update` as output is
 // produced, compare `finish()` with the stored value.

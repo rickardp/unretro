@@ -67,6 +67,15 @@ pub enum ContainerFormat {
     /// `StuffIt` archive (`.sit`).
     #[cfg(feature = "macintosh")]
     StuffIt,
+    /// `StuffIt X` archive (`.sitx`).
+    #[cfg(feature = "macintosh")]
+    StuffItX,
+    /// `PackIt` archive (`.pit`).
+    #[cfg(feature = "macintosh")]
+    PackIt,
+    /// `DiskDoubler` or `AutoDoubler` file or archive (`.dd`), or a file it has split.
+    #[cfg(feature = "macintosh")]
+    DiskDoubler,
     /// `CompactPro` archive (`.cpt`).
     #[cfg(feature = "macintosh")]
     CompactPro,
@@ -143,6 +152,12 @@ pub enum ContainerFormat {
     /// `ARJ` archive.
     #[cfg(feature = "dos")]
     Arj,
+    /// `ARC` archive (`.arc`, `.ark`), also of `PKARC`, NoGate `PAK` and `Spark`.
+    #[cfg(feature = "dos")]
+    Arc,
+    /// `ZOO` archive (`.zoo`).
+    #[cfg(feature = "dos")]
+    Zoo,
     /// `CUE/BIN` CD image (cue sheet plus track files).
     #[cfg(feature = "dos")]
     CueBin,
@@ -247,6 +262,12 @@ impl ContainerFormat {
             #[cfg(feature = "macintosh")]
             Self::StuffIt => "StuffIt Archive",
             #[cfg(feature = "macintosh")]
+            Self::StuffItX => "StuffIt X Archive",
+            #[cfg(feature = "macintosh")]
+            Self::PackIt => "PackIt Archive",
+            #[cfg(feature = "macintosh")]
+            Self::DiskDoubler => "DiskDoubler File",
+            #[cfg(feature = "macintosh")]
             Self::CompactPro => "CompactPro Archive",
             #[cfg(feature = "macintosh")]
             Self::Xar => "xar Archive",
@@ -295,6 +316,10 @@ impl ContainerFormat {
             #[cfg(feature = "dos")]
             Self::Arj => "ARJ Archive",
             #[cfg(feature = "dos")]
+            Self::Arc => "ARC Archive",
+            #[cfg(feature = "dos")]
+            Self::Zoo => "ZOO Archive",
+            #[cfg(feature = "dos")]
             Self::FreeArc => "FreeArc Archive",
             #[cfg(feature = "dos")]
             Self::SevenZip => "7z Archive",
@@ -338,6 +363,9 @@ impl ContainerFormat {
     ///
     /// The match is case-insensitive. Returns `None` if the extension
     /// is not recognized or its feature is not enabled.
+    ///
+    /// Extensions that several formats share name one of them: `arc` is also
+    /// used by SEA `ARC` and `pak` by its NoGate variant.
     ///
     /// # Examples
     ///
@@ -389,6 +417,12 @@ impl ContainerFormat {
             #[cfg(feature = "macintosh")]
             "sit" => Some(Self::StuffIt),
             #[cfg(feature = "macintosh")]
+            "sitx" => Some(Self::StuffItX),
+            #[cfg(feature = "macintosh")]
+            "pit" => Some(Self::PackIt),
+            #[cfg(feature = "macintosh")]
+            "dd" => Some(Self::DiskDoubler),
+            #[cfg(feature = "macintosh")]
             "cpt" => Some(Self::CompactPro),
             #[cfg(feature = "macintosh")]
             "xar" | "pkg" => Some(Self::Xar),
@@ -422,6 +456,10 @@ impl ContainerFormat {
             "arc" => Some(Self::FreeArc),
             #[cfg(feature = "dos")]
             "7z" => Some(Self::SevenZip),
+            #[cfg(feature = "dos")]
+            "ark" | "sdn" => Some(Self::Arc),
+            #[cfg(feature = "dos")]
+            "zoo" => Some(Self::Zoo),
             #[cfg(feature = "dos")]
             "cab" => Some(Self::Cab),
             #[cfg(feature = "dos")]
@@ -473,6 +511,9 @@ impl ContainerFormat {
             Self::Hfs
             | Self::Apm
             | Self::StuffIt
+            | Self::StuffItX
+            | Self::PackIt
+            | Self::DiskDoubler
             | Self::CompactPro
             | Self::Xar
             | Self::InstallerVise
@@ -497,6 +538,8 @@ impl ContainerFormat {
             | Self::Gpt
             | Self::Iso9660
             | Self::Arj
+            | Self::Arc
+            | Self::Zoo
             | Self::FreeArc
             | Self::SevenZip
             | Self::Cab

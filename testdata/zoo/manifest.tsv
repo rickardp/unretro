@@ -1,0 +1,8 @@
+archive	path	method	size	crc16
+type1.zoo	STORED.TXT	stored	47	4EEE
+type1.zoo	LZW.BIN	lzw	26	53DD
+type2.zoo	STORED.TXT	stored	47	4EEE
+type2.zoo	sub/dir/a_long_name.text	lzh	47	4EEE
+type2.zoo	gen.txt	stored	3	C627
+large.zoo	BIG.BIN	lzw	129000	280E
+large.zoo	TEXT.TXT	lzh	50000	A763

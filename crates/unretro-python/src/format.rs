@@ -127,6 +127,16 @@ pub enum PyContainerFormat {
     Rdb = 57,
     /// Disk Masher System (DMS) archive of a floppy disk, or of files (FMS).
     Dms = 58,
+    /// StuffIt X archive (.sitx).
+    StuffItX = 59,
+    /// PackIt archive (.pit).
+    PackIt = 60,
+    /// DiskDoubler or AutoDoubler file or archive (.dd), or a file it has split.
+    DiskDoubler = 61,
+    /// ARC archive (.arc, .ark), also of PKARC, NoGate PAK and Spark.
+    Arc = 62,
+    /// ZOO archive (.zoo).
+    Zoo = 63,
     /// Unknown format.
     Unknown = 99,
 }
@@ -196,6 +206,11 @@ impl PyContainerFormat {
             Self::Grp => "Build GRP File",
             Self::Hog => "Descent HOG File",
             Self::SevenZip => "7z Archive",
+            Self::StuffItX => "StuffIt X Archive",
+            Self::PackIt => "PackIt Archive",
+            Self::DiskDoubler => "DiskDoubler File",
+            Self::Arc => "ARC Archive",
+            Self::Zoo => "ZOO Archive",
             Self::Unknown => "Unknown",
         }
     }
@@ -251,7 +266,12 @@ impl PyContainerFormat {
             | Self::Xar
             | Self::Wad2
             | Self::Grp
-            | Self::Hog => true,
+            | Self::Hog
+            | Self::StuffItX
+            | Self::PackIt
+            | Self::DiskDoubler
+            | Self::Arc
+            | Self::Zoo => true,
             Self::Gzip
             | Self::MsCompress
             | Self::Compress
@@ -334,6 +354,11 @@ impl From<ContainerFormat> for PyContainerFormat {
             ContainerFormat::Grp => Self::Grp,
             ContainerFormat::Hog => Self::Hog,
             ContainerFormat::SevenZip => Self::SevenZip,
+            ContainerFormat::StuffItX => Self::StuffItX,
+            ContainerFormat::PackIt => Self::PackIt,
+            ContainerFormat::DiskDoubler => Self::DiskDoubler,
+            ContainerFormat::Arc => Self::Arc,
+            ContainerFormat::Zoo => Self::Zoo,
             ContainerFormat::Unknown => Self::Unknown,
             // `ContainerFormat` is `#[non_exhaustive]`; future variants
             // surface as `Unknown` until the Python bindings are extended.

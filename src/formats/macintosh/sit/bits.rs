@@ -4,7 +4,7 @@
 
 // Low-bit-first (methods 2, 13, 14): bit 0 of each byte comes first, and the
 // first bit read is the least significant bit of a multi-bit field.
-pub(super) struct LsbBitReader<'a> {
+pub(in crate::formats::macintosh) struct LsbBitReader<'a> {
     data: &'a [u8],
     byte: usize,
     // Bits of `data[byte]` already consumed, 0..=7.
@@ -12,7 +12,7 @@ pub(super) struct LsbBitReader<'a> {
 }
 
 impl<'a> LsbBitReader<'a> {
-    pub(super) const fn new(data: &'a [u8]) -> Self {
+    pub(in crate::formats::macintosh) const fn new(data: &'a [u8]) -> Self {
         Self {
             data,
             byte: 0,
@@ -20,29 +20,29 @@ impl<'a> LsbBitReader<'a> {
         }
     }
 
-    pub(super) fn bits_left(&self) -> u64 {
+    pub(in crate::formats::macintosh) fn bits_left(&self) -> u64 {
         (self.data.len().saturating_sub(self.byte) as u64) * 8 - u64::from(self.bit)
     }
 
-    pub(super) fn bit_pos(&self) -> u64 {
+    pub(in crate::formats::macintosh) fn bit_pos(&self) -> u64 {
         (self.byte as u64) * 8 + u64::from(self.bit)
     }
 
     // `count` must be at most 32.
-    pub(super) fn read_bits(&mut self, count: u32) -> Option<u32> {
+    pub(in crate::formats::macintosh) fn read_bits(&mut self, count: u32) -> Option<u32> {
         let value = self.peek_bits(count);
         self.skip_bits(u64::from(count))?;
         Some(value)
     }
 
-    pub(super) fn read_bit(&mut self) -> Option<u32> {
+    pub(in crate::formats::macintosh) fn read_bit(&mut self) -> Option<u32> {
         self.read_bits(1)
     }
 
     // Next `count` (at most 32) bits without consuming them. Bits beyond the
     // end of input read as 0 here only: the `skip_bits` that must follow for
     // the bits actually used fails if any of them was missing.
-    pub(super) fn peek_bits(&self, count: u32) -> u32 {
+    pub(in crate::formats::macintosh) fn peek_bits(&self, count: u32) -> u32 {
         debug_assert!(count <= 32);
         let count = count.min(32);
         let mut value = 0u64;
@@ -61,7 +61,7 @@ impl<'a> LsbBitReader<'a> {
         (value & ((1u64 << count) - 1)) as u32
     }
 
-    pub(super) fn skip_bits(&mut self, count: u64) -> Option<()> {
+    pub(in crate::formats::macintosh) fn skip_bits(&mut self, count: u64) -> Option<()> {
         if count > self.bits_left() {
             return None;
         }
@@ -94,7 +94,6 @@ impl<'a> MsbBitReader<'a> {
         (self.data.len().saturating_sub(self.byte) as u64) * 8 - u64::from(self.bit)
     }
 
-    #[cfg(test)]
     pub(super) fn bit_pos(&self) -> u64 {
         (self.byte as u64) * 8 + u64::from(self.bit)
     }

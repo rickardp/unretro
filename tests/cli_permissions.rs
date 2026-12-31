@@ -232,3 +232,43 @@ fn many_read_only_files_need_few_descriptors() {
         assert_eq!(mode(&dir.path().join("out").join(name)), 0o444, "{name}");
     }
 }
+
+/// The data is an archive, which is extracted to a folder with its name.
+#[test]
+fn the_fork_of_an_opened_archive_is_left_out_with_a_warning() {
+    let testdata = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata");
+    let archive = std::fs::read(testdata.join("diskdoubler/dda.dd")).unwrap();
+    let fork = resource_fork();
+    // MacBinary I.
+    let mut file = vec![0u8; 128];
+    file[1] = 5;
+    file[2..7].copy_from_slice(b"a.sea");
+    file[65..73].copy_from_slice(b"DDARDDEX");
+    file[83..87].copy_from_slice(&(archive.len() as u32).to_be_bytes());
+    file[87..91].copy_from_slice(&(fork.len() as u32).to_be_bytes());
+    for data in [&archive, &fork] {
+        file.extend_from_slice(data);
+        file.resize(file.len().next_multiple_of(128), 0);
+    }
+    let folder = TempDir::new().unwrap();
+    let archive = zip(&[member("a.bin", &file, 0o644), member("z", b"last", 0o644)]);
+    std::fs::write(folder.path().join("x.zip"), archive).unwrap();
+    let options: &[&str] = if cfg!(target_os = "macos") {
+        &["--preserve-resource-fork", "--preserve-all"]
+    } else {
+        // The fork inside the archive cannot be written elsewhere.
+        &[]
+    };
+    for option in options {
+        let output = extract(folder.path(), "x.zip", option);
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{errors}");
+        assert!(
+            errors.contains("resource fork of 'a.bin/a.sea'"),
+            "{errors}"
+        );
+        let out = folder.path().join("out");
+        assert_eq!(contents(&out.join("a.bin/a.sea/a")), b"Testing 123\r");
+        assert_eq!(contents(&out.join("z")), b"last");
+    }
+}

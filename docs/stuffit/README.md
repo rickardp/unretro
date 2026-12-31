@@ -260,7 +260,8 @@ documents:
 - **Writing.** Nothing here describes how to create or modify an archive
   or how to compress. The encoders used to make test vectors are not part
   of the specification.
-- **StuffIt X** (`.sitx`) and other formats that merely share the name.
+- **StuffIt X** (`.sitx`), a format of its own with its own specification in
+  [../stuffitx/](../stuffitx/README.md), and others that merely share the name.
 - **Methods 5, 6 and 8**, known by name only, and any unassigned method
   number: reported as "unsupported method".
 - **Wrappers.** Locating an archive inside MacBinary, BinHex, a

@@ -4,6 +4,8 @@
 use crate::compat::Vec;
 use crate::error::Result;
 
+#[cfg(feature = "dos")]
+use super::StreamEnd;
 use super::bits::BitReader;
 use super::window::Window;
 use super::{corrupt, truncated};
@@ -221,6 +223,14 @@ struct Decoder {
 }
 
 impl Decoder {
+    const fn new() -> Self {
+        Self {
+            t: Code::new(),
+            c: Code::new(),
+            p: Code::new(),
+        }
+    }
+
     fn read_t(&mut self, bits: &mut BitReader<'_>) -> Result<()> {
         let Some(n) = read_count(bits, 5, T_SYMBOLS, &mut self.t)? else {
             return Ok(());
@@ -276,6 +286,12 @@ impl Decoder {
         self.p.set_lengths(&lengths)
     }
 
+    fn read_tables(&mut self, bits: &mut BitReader<'_>, variant: Variant) -> Result<()> {
+        self.read_t(bits)?;
+        self.read_c(bits)?;
+        self.read_p(bits, variant)
+    }
+
     fn read_distance(&self, bits: &mut BitReader<'_>) -> Result<usize> {
         let q = u32::from(self.p.decode(bits)?);
         let offset = match q {
@@ -306,11 +322,7 @@ fn decode(packed: &[u8], unpacked_len: usize, variant: Variant, fill: u8) -> Res
 // Fills `window` (from `window()`, non-zero length) or fails.
 pub(super) fn decode_into(packed: &[u8], variant: Variant, window: &mut Window) -> Result<()> {
     let mut bits = BitReader::new(packed);
-    let mut decoder = Decoder {
-        t: Code::new(),
-        c: Code::new(),
-        p: Code::new(),
-    };
+    let mut decoder = Decoder::new();
     // Each block header consumes bits and each symbol produces output, so
     // both loops are bounded by the input and by the window's length.
     while !window.is_full() {
@@ -318,9 +330,7 @@ pub(super) fn decode_into(packed: &[u8], variant: Variant, window: &mut Window) 
         if block == 0 {
             return Err(corrupt(WHAT, "empty block"));
         }
-        decoder.read_t(&mut bits)?;
-        decoder.read_c(&mut bits)?;
-        decoder.read_p(&mut bits, variant)?;
+        decoder.read_tables(&mut bits, variant)?;
         for _ in 0..block {
             if window.is_full() {
                 break;
@@ -336,6 +346,40 @@ pub(super) fn decode_into(packed: &[u8], variant: Variant, window: &mut Window) 
         }
     }
     Ok(())
+}
+
+// As above, but a block count of 0 ends the data and `window` is only the
+// limit.
+#[cfg(feature = "dos")]
+pub(super) fn decode_marked(packed: &[u8], window: &mut Window) -> StreamEnd {
+    fn run(bits: &mut BitReader<'_>, window: &mut Window) -> Result<StreamEnd> {
+        let mut decoder = Decoder::new();
+        loop {
+            let block = read_bits(bits, 16)?;
+            if block == 0 {
+                return Ok(StreamEnd::Marked);
+            }
+            decoder.read_tables(bits, Variant::Lh5)?;
+            for _ in 0..block {
+                let symbol = usize::from(decoder.c.decode(bits)?);
+                if window.is_full() {
+                    return Ok(StreamEnd::OverLimit);
+                }
+                if let Ok(literal) = u8::try_from(symbol) {
+                    window.push(literal)?;
+                    continue;
+                }
+                let distance = decoder.read_distance(bits)?;
+                let length = symbol - 256 + MIN_MATCH;
+                let over = length > window.remaining();
+                window.copy_distance(distance, length)?;
+                if over {
+                    return Ok(StreamEnd::OverLimit);
+                }
+            }
+        }
+    }
+    run(&mut BitReader::new(packed), window).unwrap_or(StreamEnd::Broken)
 }
 
 #[cfg(test)]

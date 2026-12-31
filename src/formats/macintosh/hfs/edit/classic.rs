@@ -7,7 +7,10 @@ use super::{
     space::Geometry,
     unsupported, word,
 };
-use crate::{Result, formats::macintosh::encoding::decode_mac_roman};
+use crate::{
+    Result,
+    formats::macintosh::encoding::{decode_mac_roman, encode_mac_roman},
+};
 use std::{cmp::Ordering, ops::Range};
 
 pub(super) static HFS: Format = Format {
@@ -52,7 +55,7 @@ pub(super) static HFS: Format = Format {
         extents_clump: 74,
     },
     names: Names {
-        encode: |name| names::encode(name).filter(|name| (1..=31).contains(&name.len())),
+        encode: |name| encode_mac_roman(name).filter(|name| (1..=31).contains(&name.len())),
         decode: |name| Some(decode_mac_roman(name)),
         fold: names::fold,
         rule: "expected Mac Roman names of up to 31 characters without a colon",

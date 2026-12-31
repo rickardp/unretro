@@ -263,7 +263,15 @@ pub(super) fn finder_info_flags(body: &[u8]) -> u16 {
         .map_or(0, |flags| u16::from_be_bytes([flags[0], flags[1]]))
 }
 
-type AppleSingleParts = (String, Vec<u8>, Vec<u8>, [u8; 4], [u8; 4], AppleTimes, u16);
+type AppleSingleParts<'a> = (
+    String,
+    &'a [u8],
+    &'a [u8],
+    [u8; 4],
+    [u8; 4],
+    AppleTimes,
+    u16,
+);
 
 #[must_use]
 pub fn is_apple_single_file(data: &[u8]) -> bool {
@@ -274,7 +282,11 @@ pub fn is_apple_single_file(data: &[u8]) -> bool {
     magic == APPLE_SINGLE_MAGIC
 }
 
-fn parse_apple_single(data: &[u8]) -> Result<AppleSingleParts> {
+pub(super) fn apple_single_data_fork(data: &[u8]) -> Option<&[u8]> {
+    parse_apple_single(data).ok().map(|parts| parts.1)
+}
+
+fn parse_apple_single(data: &[u8]) -> Result<AppleSingleParts<'_>> {
     if data.len() < 26 {
         return Err(Error::invalid_format("AppleSingle too short"));
     }
@@ -340,8 +352,8 @@ fn parse_apple_single(data: &[u8]) -> Result<AppleSingleParts> {
 
     Ok((
         filename,
-        data_fork.to_vec(),
-        resource_fork.to_vec(),
+        data_fork,
+        resource_fork,
         file_type,
         creator,
         times,
@@ -379,8 +391,8 @@ impl AppleSingleContainer {
         Ok(Self {
             prefix,
             filename,
-            data_fork,
-            resource_fork,
+            data_fork: data_fork.to_vec(),
+            resource_fork: resource_fork.to_vec(),
             file_type,
             creator,
             modified: times.modified,

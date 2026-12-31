@@ -1,4 +1,6 @@
 use crate::compat::String;
+#[cfg(feature = "edit")]
+use crate::compat::Vec;
 
 const MAC_ROMAN_HIGH: [char; 128] = [
     // 0x80-0x8F
@@ -36,6 +38,20 @@ pub fn decode_mac_roman(data: &[u8]) -> String {
         result.push(mac_roman_to_char(b));
     }
     result
+}
+
+// The inverse, or `None` for a character outside the set.
+#[cfg(feature = "edit")]
+pub(crate) fn encode_mac_roman_char(c: char) -> Option<u8> {
+    if c.is_ascii() {
+        return Some(c as u8);
+    }
+    (128..=255).find(|&b| mac_roman_to_char(b) == c)
+}
+
+#[cfg(feature = "edit")]
+pub(crate) fn encode_mac_roman(name: &str) -> Option<Vec<u8>> {
+    name.chars().map(encode_mac_roman_char).collect()
 }
 
 #[cfg(test)]

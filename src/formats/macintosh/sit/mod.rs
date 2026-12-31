@@ -3,10 +3,10 @@
 // delivery steps of containers.md 2.2.
 
 mod arsenic;
-mod bits;
+pub(in crate::formats::macintosh) mod bits;
 mod classic;
 mod crc;
-mod huffman;
+pub(in crate::formats::macintosh) mod huffman;
 mod lzw;
 mod method13;
 mod names;

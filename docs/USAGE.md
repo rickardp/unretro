@@ -170,6 +170,8 @@ date and time of day but not as an instant. With `local` false the value is Unix
 | LHA / LZH | Unix or Windows time of an extended header, else the MS-DOS field | no / yes |
 | ARJ | MS-DOS date and time; Unix time for archives written on Unix or NeXT hosts | yes / no |
 | FreeArc | file time | no |
+| ARC | MS-DOS date and time; RISC OS time stamp for Spark | yes / no |
+| ZOO | MS-DOS date and time, with the stored [time zone](#zoo-archives) applied if there is one | yes / no |
 | 7z | modification time (fraction dropped); zero is "not set" | no |
 | Microsoft CAB | MS-DOS date and time | yes |
 | InstallShield (`.Z`, cabinets) | MS-DOS date and time | yes |
@@ -185,7 +187,8 @@ date and time of day but not as an instant. With `local` false the value is Unix
 | UDF | modification time of the file entry; with a stored UTC offset it is applied | no / yes |
 | HFS, MFS | modification date | yes |
 | HFS Plus, HFSX | content modification date (a hard link has its target's) | no |
-| StuffIt, CompactPro, MacBinary, Installer VISE, Apple tomes | modification date | yes |
+| StuffIt, CompactPro, PackIt, DiskDoubler, MacBinary, Installer VISE, Apple tomes | modification date | yes |
+| StuffIt X | modification time in the catalog | no |
 | AppleSingle, standalone AppleDouble | modification time of the File Dates entry | no |
 | ADF | last change of the file header | yes |
 | DMS | date in the name record of a file (FMS, DMS 2.04) | yes |
@@ -203,8 +206,8 @@ value. A date the container stores as zero or with fields out of range is not se
 
 ### Unix Permissions and DOS Attributes
 
-`Metadata::mode` is an `ls`-style string. It is set for TAR, cpio, xar, UFS and BFS, for ZIP, ARJ, RAR and
-7z files made on Unix, and for LHA files that record permissions. The CLI shows it,
+`Metadata::mode` is an `ls`-style string. It is set for TAR, cpio, xar, StuffIt X, UFS and BFS, for ZIP, ARJ, RAR and
+7z files made on Unix, and for LHA and ZOO files that record permissions. The CLI shows it,
 and applies it on extraction when asked to preserve permissions.
 
 `Metadata::dos_attributes` holds the read-only (`0x01`), hidden (`0x02`), system (`0x04`)
@@ -265,17 +268,17 @@ See [docs/cdtext/](cdtext/README.md).
 ### Creation Times, Finder Flags and Empty Folders
 
 `Metadata::created` is an `Option<Timestamp>` like `modified`. It is set for FAT, 7z, HFS, MFS,
-HFS Plus and HFSX, StuffIt, CompactPro, Installer VISE, Apple tomes, MacBinary, AppleSingle and files with an
+HFS Plus and HFSX, StuffIt, StuffIt X, CompactPro, PackIt, DiskDoubler, Installer VISE, Apple tomes, MacBinary, AppleSingle and files with an
 AppleDouble sidecar that holds dates. It has the same `local` flag as `modified` in the
 table above; a sidecar's dates are UTC. FAT stores it to the odd second, unlike `modified`. A sidecar's modification time is used only when the
 archive has none.
 
 `Metadata::finder_flags` is the 16-bit Finder flags word (`macintosh` feature), as stored:
-HFS, MFS, HFS Plus, StuffIt, CompactPro, Installer VISE, Apple tomes, xar, BinHex, MacBinary, AppleSingle and AppleDouble.
+HFS, MFS, HFS Plus, StuffIt, StuffIt X, CompactPro, PackIt, DiskDoubler, Installer VISE, Apple tomes, xar, BinHex, MacBinary, AppleSingle and AppleDouble.
 Flags without any bit set are `None`. MacBinary I stores only the high byte.
 
 `VisitReport::empty_directories` lists the full paths of the folders in which nothing is
-stored, for ZIP, TAR, cpio, xar, LHA/LZH, ARJ, RAR, 7z, StuffIt, CompactPro, Installer VISE and FAT. Files that could not
+stored, for ZIP, TAR, cpio, xar, LHA/LZH, ARJ, RAR, 7z, StuffIt, StuffIt X, CompactPro, DiskDoubler, Installer VISE, ARC and FAT. Files that could not
 be read, links and devices count as contents. The folders are not visited as entries. With
 a path filter, only folders equal to or below it are listed. The list may be incomplete
 when a `ContainerEntriesSkipped` diagnostic says so: a damaged archive or an incomplete
@@ -346,8 +349,9 @@ Requires the `macintosh` feature (`ContainerFormat::StuffIt`). Decoded natively,
 [docs/stuffit/](stuffit/README.md).
 
 - Classic (`SIT!`, StuffIt 1.x to 4.x) and StuffIt 5 archives, detected at offset 0 by
-  structural checks rather than the signature alone. StuffIt X (`.sitx`), encrypted
-  forks and segmented archives are not supported.
+  structural checks rather than the signature alone. Encrypted
+  forks and segmented archives are not supported. StuffIt X (`.sitx`) is a
+  [format of its own](#stuffit-x-archives).
 - Compression methods 0 (stored), 1 (run-length), 2 (LZW), 3 (Huffman), 13 (LZ77 with
   Huffman codes), 14 (raw deflate stream) and 15 (Arsenic).
 - A classic `ST46` installer stays an ordinary file when its archive is complete
@@ -404,6 +408,126 @@ in `no_std` and `wasm32` builds.
 - Limits: all forks of one archive together may unpack to at most 2048 times the
   archive length (of all its segments), and to at least 16 MiB; forks beyond that are
   left out the same way.
+
+## StuffIt X Archives
+
+Requires the `macintosh` feature (`ContainerFormat::StuffItX`). The format is described in
+[stuffitx/README.md](stuffitx/README.md).
+
+- Detected by `StuffIt!` and a well-formed first element, whatever the file is called, also
+  within the first 4 MiB of a Windows program (self-extracting archives). MacBinary, BinHex
+  and AppleSingle wrappers are opened first.
+- Compression methods: stored, Brimstone (PPMd), Cyanide, Darkhorse, deflate, Blend, scrambled
+  and Iron. The recompression of JPEG and PNG images is not supported.
+- Filters applied before compression: x86 and M68k programs, TIFF images and worksheets of
+  Excel 2. The one for English text needs a
+  word list (CRC-32 `FB1DCFD5`) that is not part of this crate, as its licence is unclear;
+  files packed with it are reported and left out. Others were never
+  seen and are not supported.
+- Solid archives, archives that were added to (several catalogs) and archives with recovery
+  data ("redundancy") are read. The recovery data is not used to repair damage.
+- Files are left out, with a diagnostic, if they are encrypted, use an unsupported method or
+  fail the CRC-32 of the stream they are in. In a solid archive this concerns all files of the
+  stream. If only the resource fork cannot be read, the data fork is still listed. When the
+  catalog is encrypted too, files are named `unnamed-<number>`.
+- Type, creator, Finder flags, permissions, and creation and modification times (UTC) are kept.
+  File and archive comments are ignored, and so are the thumbnails that StuffIt 2009 and later
+  store with images.
+- Symbolic links are listed as files that hold the path of their target.
+- Limits: the files of one archive may together unpack to at most 1024 times its length, at
+  least 16 MiB and at most 4 GiB. At most about a million files and folders are listed, and
+  sorted blocks (Cyanide, Iron) above 64 MiB are refused.
+- The text-encoded variant (`StuffIt?`) is recognized but not supported.
+- StuffIt X archives [can be edited](#editing-stuffit-x-archives), also inside MacBinary, BinHex and
+  AppleSingle files.
+
+## PackIt Archives
+
+Requires the `macintosh` feature (`ContainerFormat::PackIt`). The format is described in
+[packit/README.md](packit/README.md).
+
+- Stored (`PMag`) and Huffman coded (`PMa4`) members are read, with both forks, Finder type,
+  creator and flags, and times. The format has no folders. One checksum covers both forks
+  of a member; a member that fails it is left out and reported.
+- Encrypted members (`PMa5`, `PMa6`) are reported, not decrypted. Their length is unknown,
+  so the listing ends there.
+- Detected by the marker and checksum of the first member. An archive that begins with an
+  encrypted member has nothing to check, so it is only recognized with the extension `.pit`
+  or the Finder type `PIT `.
+- An archive without members, only an end marker, opens as an empty archive.
+- PackIt archives [can be edited](#editing-archives), also inside MacBinary and BinHex files:
+  add, replace and delete files and their resource forks, and set type, creator, Finder flags
+  and dates.
+  - A replaced file keeps its method, name and dates; other members are copied byte for byte.
+    A coded member is packed again as a whole when a fork or an attribute changes. New files
+    are Huffman coded if the archive has a coded member, else stored, as the first version of
+    PackIt reads only stored ones.
+  - New names have 1 to 63 Mac Roman characters without `/`, `:`, `\` or control characters.
+    There are no folders, so a path with a folder and `add_directory` are refused.
+  - A member whose name has a `/` is found under the name that readers show, with `_`; the
+    stored name stays. Members that share a name can be neither replaced nor deleted.
+  - Dates are local times from 1984 to 2040; readers take earlier ones for a clock that was
+    not set. New files have no dates unless they are given.
+  - A member that fails its checksum can be deleted or kept, not changed. Archives that are
+    cut off, damaged elsewhere, or hold encrypted members are not edited.
+  - An archive with other bytes behind its end marker must keep one file, or nothing would
+    tell what it is. The commit fails otherwise.
+
+## DiskDoubler Files
+
+Requires the `macintosh` feature (`ContainerFormat::DiskDoubler`). The format is described
+in [diskdoubler/README.md](diskdoubler/README.md).
+
+- Compressed files of DiskDoubler and AutoDoubler, combined archives (`DDAR`, and `DDA2` of
+  DiskDoubler Pro) with their folders, and the self-expanding forms of all three are read,
+  with both forks and Finder metadata. The program of a self-expanding file is in its
+  resource fork. The format is told by a checked header, whatever the file is called: the
+  extension `.dd` alone means nothing, as raw disk images use it too.
+- A compressed file stores no name. Its one entry is named after the file, without a final
+  `.dd` or `.sea`. The outermost folder of a `DDA2` archive has the name of the archive and
+  is not listed. Folders nested more than 100 deep are reported and not listed; their
+  contents appear higher up.
+- All compression methods but number 3 are read, and both kinds of delta coding. Method 3,
+  of which only the name is known, is reported as unsupported. No real file is known for
+  methods 3, 4 and 5.
+- Every checksum is verified. A file whose data fork is damaged is left out and reported; of
+  one whose resource fork is damaged only the data fork is listed. Forks that a single file
+  or `DDA2` archive holds uncompressed under a file header have no checksum.
+- Split files are joined. Any part opens the set; the others are found beside it by the last
+  number in the name (`Name.1`, `Name.2`, `Name.dd.1.hqx`), on disk or in the parent
+  container. The set has one entry, the joined file with its resource fork and Finder
+  metadata, which is opened in turn if it is an archive. In a folder or archive with all
+  parts, only the first one is listed. The parts may each be in BinHex, MacBinary or
+  AppleSingle. Every part must have a correct checksum. If one is missing or damaged,
+  the set is reported and its parts are listed as the files they are, out of their
+  wrappers. A bare part opened by itself then lists nothing.
+- Parts inside StuffIt and CompactPro archives are not joined.
+- DiskDoubler files and archives [can be edited](#editing-archives), also inside other
+  containers. In `DDAR` and `DDA2` archives files, their resource forks and empty folders can
+  be added and deleted. A single compressed file holds exactly one file: both forks can be
+  replaced, and the resource fork added or deleted, but no second file added. Type, creator,
+  Finder flags and dates can be set in all forms.
+  - A replaced fork keeps its method and delta coding, for the methods 0, 1, 2 and 6 to 10.
+    Forks of methods 3 to 5 can be kept or deleted, not replaced. A fork that was
+    empty gets the method of the other fork. Files that an archive holds uncompressed stay
+    so; everything untouched is copied byte for byte.
+  - New files get the method that most forks of the archive have, or are stored if that does
+    not make them smaller or the archive has no compressed file. New names have 1 to 31
+    Mac Roman characters without `/`, `:`, `\` or control characters. Folders nest at most
+    100 deep.
+  - Dates are local times from 1984 to 2040; readers take earlier ones for a clock that was
+    not set. New files have no dates unless they are given, and new folders have none.
+  - A `DDAR` file that fails the checksum of its record can be deleted or kept, not changed.
+    An uncompressed file in such an archive cannot become one that readers would take for a
+    compressed file; the commit fails.
+  - The index at the end of forks of methods 6 and 9 counts from the start of the archive in
+    some `DDA2` archives. It is then made again when its file moves, also in files that are
+    not edited themselves. All other bytes of those stay the same.
+  - Self-expanding files, recognized by a program in the resource fork, and the parts of split
+    files are read-only. The fork is looked for in the container around the file and, on
+    macOS, in the file on disk; if it cannot be read, the file is refused. So are archives that are cut off, have a broken record or other
+    bytes between records, and `DDA2` archives without a matching table of contents. The
+    data fork of a self-expanding file on its own cannot be told from an archive.
 
 ## Installer VISE Archives
 
@@ -985,7 +1109,8 @@ and `wasm32` builds). The format is described in [freearc/README.md](freearc/REA
 - Versions 0.24 to 0.67 (0.25 to 0.35 untested: no copies were found). Detected by `ArC\x01` at offset 0 and a header whose checksum
   matches, whatever the file is called; game installers often name such archives
   `setup-1.bin`. Self-extractors (Windows and Linux programs) are detected by the archive at
-  their end. FreeArc'Next and the unrelated `.arc` format of SEA ARC are not supported.
+  their end. FreeArc'Next is not supported. The older `.arc` files of SEA ARC are
+  [another format](#arc-archives).
 - All built-in methods, in any combination: `storing`, `lzma`, `rep`, `4x4`, `lz4`, `dict`,
   `delta`, `exe`, `dispack070`, `mm`, `tta`, `ppmd`, `tor`, `grzip`, `lzp`.
   `Metadata::compression_method` is the method string of the archive. Files packed by an
@@ -1012,6 +1137,53 @@ and `wasm32` builds). The format is described in [freearc/README.md](freearc/REA
   reported, and AppleDouble files not read by then are listed as files of their own.
 - Folder entries are not listed, and comments and recovery records are ignored. The archive
   is read-only.
+
+## ARC Archives
+
+Requires the `dos` feature (`ContainerFormat::Arc`). The format is described in
+[arc/README.md](arc/README.md).
+
+- Archives of SEA ARC 1 to 7, PKARC and PKPAK, NoGate PAK 1 and 2 and RISC OS Spark, decoded
+  natively (also in `no_std` and `wasm32` builds) with every method: stored, packed,
+  squeezed, crunched, squashed, crushed, trimmed, distilled and Spark's compressed. Methods 1
+  (from before ARC 1.0) and 7, and Spark's `81`, `85` and `86`, were only tested on synthetic data, as no real file is known.
+- Folders are those of ARC 6 and 7 (method 30), Spark's directories, and the member paths
+  that PAK stores behind the archive. A Spark archive inside an archive looks like a
+  directory and is shown as one. `/` in a name is no separator and becomes `_`.
+- Each file must match its stored checksum; others are left out with a diagnostic. A file
+  that is shorter than its header says is accepted, as some programs round sizes up.
+- Encrypted (garbled) files are not decrypted. The format does not mark them: if no file of
+  an archive can be read, the diagnostic says that they may be encrypted.
+- Damaged archives are read up to the break, and from the next intact member on if that
+  follows within 1 KiB.
+- Not shown: comments of all kinds, creator programs, RISC OS file types and attributes. The
+  Macintosh variant ArcMac is not recognized.
+- They have no signature, so detection follows the chain of members to the end mark. A
+  chain that breaks off behind an intact member is only accepted in a file named `.arc`, `.ark`, `.pak`, `.spk` or
+  `.sdn`. FreeArc's `.arc` and Quake's `.pak` files are told apart by their content.
+- Self-extracting programs are recognized by an archive near the end of the program image,
+  or in the first 16 KiB of a file named `.com`.
+- Files can be added, replaced and deleted; see [editing ARC archives](#arc-archives-1).
+
+## ZOO Archives
+
+Requires the `dos` feature (`ContainerFormat::Zoo`). The format is described in
+[zoo/README.md](zoo/README.md).
+
+- Versions 1.x and 2.x and all methods (stored, LZW, LZH), decoded natively (also in
+  `no_std` and `wasm32` builds). Detected by the tag and position in the header, also behind
+  a DOS program. The text at the start does not matter. No archive
+  of ZOO 1.00 or 1.10 was found to test with.
+- Long names and folders are used where stored. Deleted entries are not listed. Of a file
+  with several generations only the current one is listed; without a current one the others
+  are, as `name;2`.
+- Entries made by ZOO 2 may state a time zone, and `Metadata::modified` is then UTC. The
+  zone is not reliable: some archives seem to have it with the opposite sign, which puts
+  the time off by twice the difference to UTC.
+- Each file must match its stored checksum; others are left out with a diagnostic. Archives
+  made on VMS state sizes that are too large; the real size is shown.
+- Comments are not shown.
+- Files can be added, replaced and deleted; see [editing ZOO archives](#zoo-archives-1).
 
 ## Microsoft Cabinets
 
@@ -2047,7 +2219,8 @@ the name or value, are reported as a non-fatal warning.
 Resource forks are not exploded into per-resource files next to their owner:
 
 - A fork attached to a file (`app/..namedfork/rsrc`) is written as the native fork of
-  `app` with `--preserve-resource-fork`, and skipped otherwise.
+  `app` with `--preserve-resource-fork`, and skipped otherwise. If `app` is an archive that
+  was extracted to a folder of that name, the fork is left out with a non-fatal warning.
 - A bare resource-fork file or standalone AppleDouble file inside an archive or
   directory is written as the plain file it is.
 - Naming such a fork-only file as the archive (`xvf app.rsrc`) extracts its resources as
@@ -2163,9 +2336,9 @@ tx.commit()?;
 
 `read` returns the current member bytes, including additions, replacements and edits inside a child archive. A deleted member is immediately absent from reads. Each existing member accepts one mutation per transaction. Conflicting edits to a whole member and its descendants are rejected before publication. A staged addition reserves its name until commit.
 
-Regular-file deletion is supported in TAR, cpio, xar, ZIP, LHA, ARJ, RAR, 7z, StuffIt, CompactPro, PAK, WAD, iMUSE, FAT, ADF, HFS, HFS Plus and flat Linux directory transactions, subject to each writer’s format restrictions. A Macintosh resource map supports deletion by type and ID. Single-payload wrappers keep their required payload. Fixed-layout images and externally indexed game formats retain their existing slot and extent restrictions. WAD2/WAD3, GRP, HOG and DMS files are read-only. See the [Python transaction example](../crates/unretro-python/README.md#editing-archives).
+Regular-file deletion is supported in TAR, cpio, xar, ZIP, LHA, ARJ, RAR, 7z, ARC, ZOO, StuffIt, StuffIt X, CompactPro, PackIt, DiskDoubler archives, PAK, WAD, iMUSE, FAT, ADF, HFS, HFS Plus and flat Linux directory transactions, subject to each writer’s format restrictions. A Macintosh resource map supports deletion by type and ID. Single-payload wrappers keep their required payload. Fixed-layout images and externally indexed game formats retain their existing slot and extent restrictions. WAD2/WAD3, GRP, HOG and DMS files are read-only. See the [Python transaction example](../crates/unretro-python/README.md#editing-archives).
 
-`add` accepts a path in a folder that does not exist yet. StuffIt, CompactPro, xar, FAT, ADF, HFS and HFS Plus store the new folders. ZIP, TAR, cpio, LHA, ARJ, RAR, 7z and PAK keep only the path. WAD, iMUSE and flat Linux directories have no folders. New names are stored as given: composed and decomposed Unicode spellings are different names. HFS Plus is the exception: it stores names decomposed, so both spellings name the same file, and a reader reports the decomposed one. `add_directory("logs")` stores an empty folder in ZIP, TAR, cpio, xar, LHA, ARJ, RAR, 7z, StuffIt, CompactPro, FAT, ADF, HFS and HFS Plus (with mode 755 in ZIP, TAR, cpio, xar and [most](#7z-archives-1) 7z archives), and `delete("logs")` removes a stored folder once everything in it is deleted, which can be in the same transaction. A folder that still holds something, or (with the `macintosh` feature) that an AppleDouble file (`._logs`) describes, is refused with `Conflict`. A read-only or system folder of a FAT volume, a protected or hard-linked one of an Amiga volume, or a folder record with contents of its own, cannot be deleted. Neither can a folder of an HFS or HFS Plus volume that is locked, holds the system to start up from or has unknown flags. A folder without a record of its own cannot be deleted either; it disappears with its last file, unless `add_directory` stores it after the file is deleted. Other formats refuse both calls for folders, and attributes cannot be set on folders.
+`add` accepts a path in a folder that does not exist yet. StuffIt, StuffIt X, CompactPro, DiskDoubler archives, xar, FAT, ADF, HFS and HFS Plus store the new folders, as do archives of ARC 6, ARC 7 and Spark. ZIP, TAR, cpio, LHA, ARJ, RAR, 7z, ZOO 2, Quake PAK and NoGate PAK 2 keep only the path. Other ARC archives, ZOO 1, WAD, iMUSE, PackIt and flat Linux directories have no folders. New names are stored as given: composed and decomposed Unicode spellings are different names. HFS Plus is the exception: it stores names decomposed, so both spellings name the same file, and a reader reports the decomposed one. `add_directory("logs")` stores an empty folder in ZIP, TAR, cpio, xar, LHA, ARJ, RAR, 7z, ARC (of ARC 6, ARC 7 and Spark), StuffIt, StuffIt X, CompactPro, DiskDoubler archives, FAT, ADF, HFS and HFS Plus (with mode 755 in ZIP, TAR, cpio, xar and [most](#7z-archives-1) 7z archives), and `delete("logs")` removes a stored folder once everything in it is deleted, which can be in the same transaction. A folder that still holds something, or (with the `macintosh` feature) that an AppleDouble file (`._logs`) describes, is refused with `Conflict`. A read-only or system folder of a FAT volume, a protected or hard-linked one of an Amiga volume, or a folder record with contents of its own, cannot be deleted. Neither can a folder of an HFS or HFS Plus volume that is locked, holds the system to start up from or has unknown flags. A folder without a record of its own cannot be deleted either; it disappears with its last file, unless `add_directory` stores it after the file is deleted. Other formats refuse both calls for folders, and attributes cannot be set on folders.
 
 | Format | Editable members and lookup | Output |
 | --- | --- | --- |
@@ -2175,12 +2348,17 @@ Regular-file deletion is supported in TAR, cpio, xar, ZIP, LHA, ARJ, RAR, 7z, St
 | xar | Regular files, resource forks and empty folders in unsigned archives. Case-sensitive names. | Replacements keep zlib, bzip2, `.xz` or no compression, and the checksum type. New data is stored uncompressed. Unknown elements, other extended attributes and untouched data are kept. |
 | ZIP | Regular files and empty folders in single-disk classic ZIP. Case-sensitive names. | Replacements keep Stored, Deflate, BZIP2, LZMA or XZ. New files use Stored. Untouched records retain their compressed bytes and metadata. |
 | LHA/LZH and ARJ | Regular files and empty folders in supported LHA level 0–3 headers and single-volume ARJ archives. | Replacements keep the LHA header level and method (LH0, LH1, LH4–7, LZ4, LZ5 or LZS), or ARJ method 0–4. When a size change would exceed the reader’s whole-archive expansion limit, the writer may recompress a highly compressed sibling with its original method. New entries use storage mode. New folders are `-lhd-` or type 3 entries. |
+| ARC, PKARC, NoGate PAK, Spark | Files, and empty folders in archives of ARC 6, ARC 7 and Spark. Names are looked up without regard to case. | Replacements keep the method, whichever it is. New files use the best method that the maker of the archive had. Untouched members are copied verbatim. Self-extractors, encrypted archives and PAK archives with a security envelope are refused. See [ARC archives](#arc-archives-1). |
+| ZOO | Files in archives of ZOO 1 and 2. Names are looked up without regard to case. | Replacements keep the method: stored, LZW or LZH. Entries marked as deleted, older generations and comments are kept, and offsets and checksums updated. Self-extractors are refused. See [ZOO archives](#zoo-archives-1). |
 | WAD (`IWAD`, `PWAD`) | Unique lump names, with additions appended. | Preserves directory order, duplicate names and markers. |
 | iMUSE | Add raw iMUS tracks. Replace or delete existing supported tracks in LB83/LB23, including COMP tracks with block codecs 0–3. | Replacements retain the block codecs. The editor updates lengths and offsets when a track grows or shrinks. |
 | SCUMM, SCUMM speech and Wolf3D VSWAP | Exact-size replacement of indexed chunks, complete VOC clips, or supported pages. | Preserves external offsets and ordinal IDs. |
 | MacBinary I–III, AppleSingle, standalone AppleDouble and BinHex | Replace an existing fork or delete its resource fork. AppleSingle and standalone AppleDouble can also add missing fork descriptors, except where that would move records with unknown contents. | Preserves the other fork and supported Finder metadata. A standalone AppleDouble keeps an empty resource fork after deletion, because macOS rejects sidecars without the descriptor. Use `name/..namedfork/rsrc` for the resource fork, or `..namedfork/rsrc` in a standalone AppleDouble. |
 | Resource fork | Add, replace or delete by type and signed ID, for example `TEXT/#128`. | Retains names, IDs and map attributes. Edits that make the fork larger than 16 MiB are rejected, because the Resource Manager cannot open it. |
 | StuffIt and CompactPro | Add files and empty folders in classic StuffIt, StuffIt 5 and CompactPro; missing folders in the path are created. Delete empty folders. Replace individual forks, delete a resource fork, or delete a file with both forks. | StuffIt retains fork methods 0, 1, 2, 3, 13, 15, and the verified raw-Deflate variant of method 14. CompactPro retains RLE or RLE+LZH. |
+| PackIt | Add, replace or delete files and their resource forks. There are no folders. Names are looked up without regard to case. | Members stay stored or Huffman coded, and untouched ones are copied byte for byte. See [PackIt archives](#packit-archives). |
+| StuffIt X | Add, replace or delete files and their resource forks, and add or delete empty folders; missing folders in the path of an added file are created. Names are looked up without regard to case. | Replacements keep the method and the filter. Streams without a changed fork are copied byte for byte; the others are packed again as a whole. Catalog fields, comments, thumbnails, sections, indexes and recovery data are kept or made again. Encrypted archives and self-extractors are refused. See [StuffIt X archives](#editing-stuffit-x-archives). |
+| DiskDoubler and AutoDoubler | In `DDAR` and `DDA2` archives, add, replace or delete files and their resource forks, and add or delete empty folders; missing folders in the path are created. In a single compressed file, replace either fork, or add or delete the resource fork. Names are looked up without regard to case. | Forks keep their method (0, 1, 2 and 6 to 10) and delta coding, and untouched files are copied byte for byte. Self-expanding and split files are read-only. See [DiskDoubler files](#diskdoubler-files). |
 | MBR, GPT, Apple Partition Map, NeXT disk labels | Replace a partition with exactly as many bytes, or enter its filesystem. | Use zero-based slot names such as `p0.img`; the logical drives of an MBR are `p4.img` and up. Partition tables remain in place. GPT requires consistent primary and backup tables. |
 | FAT12/16/32 | Add, delete or resize regular files in supported writable directories, and add or delete empty ones; missing directories in the path of an added file are created. | Retains the disk size and updates allocation metadata. Replacements keep the stored modification date. Added files are dated 1980-01-01 unless a date is given, so that edits are reproducible. Names that are not 8.3 get a unique alias such as `LONGNA~1.TXT`. Adding to a directory clears any leftover bytes after its end marker. |
 | ADF | Add, delete or resize files, and add or delete empty folders, on `DOS\0` to `DOS\7` volumes of floppies and hard disks with blocks of 512 bytes; missing folders in the path of an added file are created. Names are looked up by the volume's own case rule, which covers accented letters except on `DOS\0` and `DOS\1`. | Retains the image size, comments and protection bits (except the archive bit of a replaced file) and updates the bitmap, hash chains, directory caches and checksums. Added entries are dated 1978-01-01 unless a date is given, and replacements keep the stored date. Amiga hard disk images with a partition table (RDB) are read-only. See [Amiga volumes](#amiga-volumes). |
@@ -2193,6 +2371,7 @@ Regular-file deletion is supported in TAR, cpio, xar, ZIP, LHA, ARJ, RAR, 7z, St
 | Nero NRG and CUE/BIN | Replace supported cooked data or audio tracks with the same byte length. | Preserves track boundaries and pregaps. An audio track is replaced by a 44.1 kHz 16-bit stereo PCM WAV file with as many samples; only the samples are stored, and the image keeps its CD-Text. Tracks stored with raw sectors or subchannel data are reported as unsupported members. For CUE, enter the sheet in the enclosing archive or flat Linux directory; the transaction applies track changes to its single sibling BIN. |
 | Quake PAK | Case-insensitive names. New paths can be up to 55 UTF-8 bytes. | Keeps original name fields and member order. |
 
+
 For GZIP, BZIP2, Zstandard and Unix compress (`common`), or XZ and legacy LZMA (`xz`), use `replace` on the sole payload or enter it with `container`. For example, `tx.container("release.tar")?.add("notes.txt", b"updated")?` edits the TAR inside `release.tgz`. Concatenated BZIP2, Zstandard and XZ streams expose one logical payload. Replacements keep the stream count, each BZIP2 stream’s block-size setting, and each XZ stream’s checksum and padding. XZ retains the original filter chains and dictionary declarations when rewriting blocks. GZIP with extra fields and concatenated GZIP members remain outside the writable subset.
 
 The TAR editor rejects sparse archives and unsupported global pax attributes. It copies members with set-ID bits, extended attributes, a local pax size override, or unknown payload-dependent attributes without letting their data be replaced; attributes can still be set on regular ones. A file cannot be replaced while a pax hard link to it stores its own copy of the data. The ZIP editor rejects ZIP64, split, prefixed, and aligned archives. Method 95 replacements preserve concatenated XZ streams and their per-stream settings. Encrypted, special, and set-ID members and members with unrecognized extra fields retain their original records unless explicitly deleted.
@@ -2203,7 +2382,28 @@ A pbzx payload or a DMS archive cannot be edited, only replaced as a whole or ke
 
 Use a normalized relative path with `add`. Existing spellings such as `./notes` reserve the same name as `notes`. The editor reserves implicit directories and rejects file/directory conflicts, ambiguous targets, and overlapping edits. When an unflagged ZIP name has different UTF-8 and code page 437 spellings, both are reserved. Path-addressed edits require an unambiguous stored identity. Traversal includes empty PAK files.
 
-`Loader::edit_with_limits` takes an `EditLimits`: start from `EditLimits::default()` and assign the fields to change. It sets transaction-wide limits for the root snapshot, retained decoded and staged data, member count, member names, and bytes emitted during a commit. Setting attributes stored by the format holds one or two extra copies of the encoded archive in memory during the commit; the output limit bounds each, the retained-data limit does not. Edited child archives can spill to temporary storage. Dropping the transaction discards staged changes. For a single-file root, `commit_bytes()` returns the complete edited file on every platform.
+`Loader::edit_with_limits` takes an `EditLimits`: start from `EditLimits::default()` and assign the fields to change. It sets transaction-wide limits for the root snapshot, retained decoded and staged data, member count, member names, and bytes emitted during a commit. Setting attributes stored by the format holds one or two extra copies of the encoded archive in memory during the commit; the output limit bounds each, the retained-data limit does not. Committing an ARC edit can also unpack files that stay, one at a time, to check that readers still accept the archive: up to 1024 times its size (16 MiB minimum, 4 GiB maximum), whatever their headers state. Committing an edit to StuffIt X holds one stream at a time unpacked in memory, with the same limit. Edited child archives can spill to temporary storage. Dropping the transaction discards staged changes. For a single-file root, `commit_bytes()` returns the complete edited file on every platform.
+
+### ARC archives
+
+- Every method that is read is also written, so a replaced file keeps its method. Two of them have no real file to compare with: the encoders for method 7 and for Spark's `81`, `85` and `86` were only checked against this crate's decoder and [documented examples](arc/README.md#33-crunched-with-a-hash-table-methods-5-6-7). Trimmed (ARC 7) reproduces the documented example, but no other program was at hand to read the results.
+- A new file is stored, packed or compressed, whichever is smallest. The method for compressing is the best one that the archive already shows: distilled or crushed for PAK, trimmed for ARC 7, squashed for PKARC, Spark's compressed with the same code width, and otherwise the newest crunched one. An archive of ARC 5 thus gets nothing that ARC 5 cannot read.
+- New names have at most 12 characters: of code page 437, or in Spark archives of Latin-1 without `.`, `#`, `$`, `%`, `&`, `@`, `^`, `"`, `|` and spaces, which RISC OS does not use in names (it has the hard space, `U+00A0`). New folders appear in archives of ARC 6 or 7 (recognized by folders or information items in them) and Spark. In a PAK archive with a list of records, a folder is only a path. Other ARC archives refuse paths.
+- Records of PAK (comments and paths) and comments of PKARC go with their files and are numbered anew. A PAK security envelope covers the whole archive, so such an archive is refused, as is one with records of an unknown type. Information items of ARC 6 and 7 go with the member they describe. A folder with information of its own cannot be deleted. The item that names the program of the last change is left as it is.
+- Times are local MS-DOS ones. A Spark file with a RISC OS time stamp takes UTC and gets its MS-DOS fields from the same clock. RISC OS file types, load addresses and access attributes are kept, but cannot be set; new files have type `FFD` (data). New files have the date 0 unless one is given.
+- Self-extractors are refused, as are archives in which no member can be read (encrypted, most likely), whose chain of members is broken or whose last member is cut off. A single damaged member is copied as it is. Nothing tells encrypted members from damaged ones, so an archive with only damaged files left cannot be opened for editing again either; delete those first, or together with the last good one.
+- An archive that lost its last file consists of an end mark of two bytes. Only its name (`.arc`, `.ark`, `.pak`, `.spk`, `.sdn`) tells what it is, so it can be edited again under such a name, but is not recognized when reading. Under another name the last file cannot be deleted.
+- An edit is refused if readers would no longer recognize the archive by its first members, for example when only one file is left before a member of an unknown method. In a Spark archive, an uncompressed file with the type of an archive (`DDC`) cannot be replaced with nothing or with a Spark archive, as that would make it a folder.
+- `lsar` and `unar` (1.10.7) do not recognize an archive whose first member is larger packed than unpacked. A file keeps its method, so replacing the first one with incompressible, tiny or empty data can cause that. unretro reads such archives.
+- An edit after which readers would refuse some file for its expansion limit fails with `ResourceLimit`. Highly repetitive new data is compressed a little less to stay below it.
+
+### ZOO archives
+
+- LZW and LZH are both written. A new file uses LZH in archives that contain LZH and LZW in others, or is stored if that is not larger. Its entry is of the kind that the archive has.
+- Names in archives of ZOO 2 are Latin-1 without `;`, with at most 254 bytes each for the name and the folder; a short MS-DOS name is derived. In archives of ZOO 1.0 to 1.3, names have at most 12 characters of code page 437, and paths are refused. ZOO stores no empty folders.
+- Deleting removes the entry with its data and the comment stored beside it, instead of only marking it. Entries that are already marked are kept, though not shown. When the current generation of a file is deleted, older ones appear as `name;2`; delete those as well to be rid of the file. In an archive that keeps generations, a new file of the same name gets the next number.
+- Times are local MS-DOS ones, except that an entry with a time zone takes UTC and keeps the zone. New entries of ZOO 2 archives take either. A mode can be set where the entry has the field and does not hold something else in it.
+- Self-extractors are refused, as are archives with a broken chain, and those whose data or comments do not lie within or after their entries in the usual order. No intact archive of the latter kind was found among 1,600.
 
 ### 7z archives
 
@@ -2251,6 +2451,18 @@ HFS Plus and HFSX volumes are edited like [HFS volumes](#hfs-volumes), with the 
 - Hard links, symbolic links, devices, locked files, files with unknown flags and the files of the journal can be neither replaced nor deleted. A file with transparent compression or a set-ID mode can be deleted but not replaced. A locked folder keeps its items. The private folders behind hard links are not listed, as in traversal.
 - Encrypted volumes, volumes with attributes or extents of an unknown kind and those with names that are not decomposed take only replacements of the same size and attributes. A volume whose file IDs have wrapped around (`kHFSCatalogNodeIDsReused`) is not edited.
 
+### Editing StuffIt X archives
+
+- A stream can hold the forks of several files (solid archives). When one of them changes or goes, the whole stream is unpacked, checked and packed again with its method (stored, Brimstone, Cyanide, Darkhorse, deflate, Blend, scrambled or Iron) and its filter (x86, M68k or TIFF). The results are not as small as those of StuffIt in every case. All other streams stay the same bytes.
+- Some streams can only be copied: those with the filter for English text, which needs the word list that this crate lacks, or for Excel worksheets, and recompressed JPEG and PNG images. Replacing a file in one is refused. Deleting one is refused at the commit while another file still needs the stream. Otherwise, delete such a file and add the new one instead.
+- New files are packed with Brimstone, or scrambled if that is smaller, each fork in a stream of its own. They go into the last section of the archive.
+- Files keep all fields of their catalog record, and the archive its comment. A thumbnail stays with its image, also when the image is replaced, and goes with it.
+- Times are UTC, from 1601 to 9999. The moment 1904-01-01 stands for no time and cannot be set. New files have no time, mode or Finder information unless it is given.
+- New names have 1 to 255 UTF-16 units, and folders nest at most 100 levels.
+- The index that newer versions of StuffIt add is made again, and so are the parity bytes of recovery data. If an archive's recovery data shows damage, it is refused, as the damage would be made permanent.
+- Archives are refused if they are encrypted, even if only in part, are behind a program or text-encoded, are cut off, have fields or elements that are not known, store a folder behind the catalog with its name, or have an index that does not match. An index that lists nothing, which some archives have, stays empty.
+- An archive that packs better than the [reader accepts](#stuffit-x-archives) gets a block of zero bytes in front of its end, which readers pass over.
+
 ### Dates, permissions, DOS attributes and Mac metadata
 
 `add_with` and `replace_with` take a `FileAttributes`, and `set_attributes` changes an existing or staged file without touching its data. A field left at `None` keeps the stored value. `FileAttributes::from(&metadata)` copies what a reader reported, except set-ID and sticky bits, and clears the Finder flags when a type or creator is present without flags. The resource fork is the path `<file>/..namedfork/rsrc`, as in traversal. Add the file before its fork, and set attributes on the file, not on the fork.
@@ -2273,6 +2485,8 @@ tx.add("App/..namedfork/rsrc", std::fs::read("App.rsrc")?)?;
 | Format | Modified | Created | Mode | DOS attributes | Type, creator, flags and resource fork |
 | --- | --- | --- | --- | --- | --- |
 | StuffIt, CompactPro, MacBinary | local | local | no | no | native |
+| PackIt, DiskDoubler | local, from 1984 | local, from 1984 | no | no | native |
+| StuffIt X | UTC | UTC | yes | no | native |
 | AppleSingle, standalone AppleDouble | UTC | UTC | no | no | native |
 | BinHex | no | no | no | no | native |
 | HFS | local | local | no | no | native |
@@ -2285,6 +2499,10 @@ tx.add("App/..namedfork/rsrc", std::fs::read("App.rsrc")?)?;
 | gzip | UTC | no | no | no | no |
 | LHA | UTC with a Unix or Windows time, else local; new entries take either | no | entries that record it, and new ones | entries that record them, and new ones | AppleDouble |
 | ARJ | UTC on Unix hosts, else local; new entries take either | no | Unix and new entries | DOS and new entries | AppleDouble |
+| ARC, PKARC, PAK | local | no | no | no | AppleDouble, where the name fits |
+| Spark | UTC with a RISC OS time stamp, else local | no | no | no | no |
+| ZOO 1 | local | no | no | no | AppleDouble, where the name fits |
+| ZOO 2 | UTC with a time zone, else local; new entries take either | no | entries with the field, and new ones | no | AppleDouble |
 | RAR 1.5 to 4.x | local | no | Unix and new entries | DOS and new entries | AppleDouble |
 | RAR 5 | UTC | no | Unix and new entries | Windows and new entries | AppleDouble |
 | 7z | UTC | UTC | Unix and new entries | Windows and new entries | AppleDouble |

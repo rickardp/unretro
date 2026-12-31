@@ -1,4 +1,5 @@
-//! LHA and ARJ compression. LHA wire formats follow `docs/lha/methods.md`.
+//! LHA and ARJ compression, and what ARC and ZOO share with it. LHA wire formats
+//! follow `docs/lha/methods.md`.
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -28,26 +29,62 @@ pub(crate) fn pack(method: &[u8; 5], plain: &[u8]) -> io::Result<Vec<u8>> {
     Ok(match method {
         b"-lz5-" => lz5(tokens),
         b"-lzs-" => lzs(tokens),
-        b"-lh1-" => lh1(tokens),
+        b"-lh1-" => lh1(tokens, None).bytes,
         b"-ar4-" => arj4(tokens),
         _ => {
             let distance_width = if window <= 8192 { 4 } else { 5 };
             let ratio = if method[1] == b'a' { 1024 } else { 2048 };
-            let output = static_blocks(tokens, distance_width, 16384);
+            let output = static_blocks(tokens, distance_width, 16384).bytes;
             if output.len() >= plain.len().div_ceil(ratio) {
                 output
             } else {
                 // Every block has at least 32 header bits and each token emits at most 256 bytes.
                 let limit = 4 * ratio / 256;
                 let tokens = Matches::new(plain, window, min_len, max_len, probes);
-                static_blocks(tokens, distance_width, limit)
+                static_blocks(tokens, distance_width, limit).bytes
             }
         }
     })
 }
 
+/// `-lh5-` data closed by an empty block (`docs/zoo/README.md`, section 3.3).
+#[cfg(feature = "dos")]
+pub(crate) fn lh5_marked(plain: &[u8]) -> Vec<u8> {
+    let encode = |limit| {
+        let mut bits = static_blocks(Matches::new(plain, 8192, 3, 256, 32), 4, limit);
+        bits.write(0, 16);
+        bits.bytes
+    };
+    let packed = encode(16384);
+    if packed.len() >= plain.len().div_ceil(1024) {
+        packed
+    } else {
+        encode(16)
+    }
+}
+
+/// The `-lh1-` variant of ARC 7 (`docs/arc/README.md`, section 3.8).
+#[cfg(feature = "dos")]
+pub(crate) fn trimmed(plain: &[u8]) -> Vec<u8> {
+    lh1(Matches::new(plain, 4096, 3, 59, 32), Some(256)).bytes
+}
+
+/// The matches within `window` of 3 to `max_len` bytes.
+#[cfg(feature = "dos")]
+pub(crate) fn matches(plain: &[u8], window: usize, max_len: usize) -> impl Iterator<Item = Token> {
+    Matches::new(plain, window, 3, max_len, 32)
+}
+
+/// Length and bits of the code of each symbol, first bit highest. Symbols that
+/// do not occur have length 0. At least two must occur.
+#[cfg(feature = "dos")]
+pub(crate) fn prefix_code(frequencies: &[usize]) -> Vec<(u8, usize)> {
+    let code = Code::from_frequencies(frequencies);
+    code.lengths.into_iter().zip(code.words).collect()
+}
+
 #[derive(Clone, Copy)]
-enum Token {
+pub(crate) enum Token {
     Byte(u8),
     Copy { length: usize, distance: usize },
 }
@@ -142,14 +179,20 @@ impl Iterator for Matches<'_> {
     }
 }
 
+// Most significant bit first.
 #[derive(Default)]
-struct Bits {
-    bytes: Vec<u8>,
+pub(crate) struct Bits {
+    pub(crate) bytes: Vec<u8>,
     used: u8,
 }
 
 impl Bits {
-    fn write(&mut self, value: usize, mut width: u8) {
+    #[cfg(feature = "macintosh")]
+    pub(crate) const fn is_aligned(&self) -> bool {
+        self.used == 0
+    }
+
+    pub(crate) fn write(&mut self, value: usize, mut width: u8) {
         while width != 0 {
             if self.used == 0 {
                 self.bytes.push(0);
@@ -351,14 +394,14 @@ fn describe_lengths(lengths: &[u8]) -> Vec<(usize, usize, u8)> {
     fields
 }
 
-fn static_blocks(mut tokens: Matches<'_>, distance_width: u8, token_limit: usize) -> Vec<u8> {
+fn static_blocks(mut tokens: Matches<'_>, distance_width: u8, token_limit: usize) -> Bits {
     let mut bits = Bits::default();
     let mut block = Vec::new();
     loop {
         block.clear();
         block.extend(tokens.by_ref().take(token_limit));
         if block.is_empty() {
-            return bits.bytes;
+            return bits;
         }
         let mut main_freq = [0; 510];
         let mut distance_freq = [0; 17];
@@ -514,7 +557,8 @@ impl Adaptive {
     }
 }
 
-fn lh1(tokens: Matches<'_>) -> Vec<u8> {
+// With an `end` symbol, lengths start behind it.
+fn lh1(tokens: Matches<'_>, end: Option<usize>) -> Bits {
     let mut tree = Adaptive::new();
     let mut bits = Bits::default();
     let distance_lengths = [(3, 1), (4, 3), (5, 8), (6, 12), (7, 24), (8, 16)]
@@ -523,12 +567,16 @@ fn lh1(tokens: Matches<'_>) -> Vec<u8> {
         .collect();
     let distances = Code::canonical(distance_lengths, None);
     for token in tokens {
-        tree.write_symbol(&mut bits, token.symbol());
+        let shift = usize::from(end.is_some() && matches!(token, Token::Copy { .. }));
+        tree.write_symbol(&mut bits, token.symbol() + shift);
         if let Token::Copy { distance, .. } = token {
             let offset = distance - 1;
             distances.emit(&mut bits, offset / 64);
             bits.write(offset, 6);
         }
     }
-    bits.bytes
+    if let Some(end) = end {
+        tree.write_symbol(&mut bits, end);
+    }
+    bits
 }

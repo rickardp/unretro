@@ -1,0 +1,29 @@
+archive	path	size	fnv1a64
+solid.sitx	Folder/Read me	3500	aa34d114f343dff2
+solid.sitx	Folder/Read me/..namedfork/rsrc	332	e2e48e077c1d240a
+solid.sitx	Folder/Café	770	d150a44ed2645d1d
+solid.sitx	Copy	770	d150a44ed2645d1d
+solid.sitx	Icon_	0	cbf29ce484222325
+solid.sitx	Icon_/..namedfork/rsrc	332	e2e48e077c1d240a
+sections.sitx	Code/x86	33	96b39e5f8a50adac
+sections.sitx	Code/M68k	33	d3611e1776693186
+sections.sitx	Code/last	114	1043a2147fcb822b
+program.exe	Code/x86	33	96b39e5f8a50adac
+program.exe	Code/M68k	33	d3611e1776693186
+program.exe	Code/last	114	1043a2147fcb822b
+mac9.sitx	Test Image	0	cbf29ce484222325
+mac9.sitx	Test Image/..namedfork/rsrc	9134	46aa78739fa1e344
+mac9.sitx	Test Text	11	1b507107bc4a618f
+mac9.sitx	Test Text/..namedfork/rsrc	332	6462b0a555159b33
+mac9.sitx	testfile.jpg	220	e09ac051487336aa
+mac9.sitx	testfile.PICT	2694	57ce196a1eb2a911
+mac9.sitx	testfile.PICT/..namedfork/rsrc	44549	f47af39dcc501879
+mac9.sitx	testfile.png	87	a565ce1ca42c0e6b
+mac9.sitx	testfile.txt	12	b4119224f263afe6
+mac9.sitx	testfile.txt/..namedfork/rsrc	332	dc38f182fd4533c1
+win2009.sitx	sources/testfile.png	87	a565ce1ca42c0e6b
+win2009.sitx	sources/testfile.txt	12	b4119524f263b4ff
+win2010-compatible.sitx	sources/testfile.jpg	220	e09ac051487336aa
+win2010-compatible.sitx	sources/testfile.png	87	a565ce1ca42c0e6b
+win2010-compatible.sitx	sources/testfile.txt	12	b4119524f263b4ff
+win2010-basic.sitx	testfile.txt	12	b4119524f263b4ff

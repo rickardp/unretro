@@ -4,7 +4,7 @@ use crate::formats::common::crc32::crc32;
 use crate::formats::macintosh::encode_matches::{Item, lz_items};
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
-use std::io;
+use std::io::{self, Write};
 
 pub(crate) fn pack(method: u8, plain: &[u8]) -> io::Result<Vec<u8>> {
     if u32::try_from(plain.len()).is_err() {
@@ -15,7 +15,11 @@ pub(crate) fn pack(method: u8, plain: &[u8]) -> io::Result<Vec<u8>> {
     }
     match method {
         3 if plain.is_empty() => Ok(Vec::new()),
-        3 => Ok(static_huffman(plain)),
+        3 => {
+            let mut packed = Vec::new();
+            static_huffman(&|out| out.write_all(plain), &mut packed)?;
+            Ok(packed)
+        }
         13 if plain.is_empty() => Ok(Vec::new()),
         13 => Ok(lz_huffman(plain)),
         15 => Ok(arsenic(plain)),
@@ -33,6 +37,19 @@ struct Bits<const MSB: bool> {
 }
 
 impl<const MSB: bool> Bits<MSB> {
+    // Hand over the bytes that are complete.
+    fn drain(&mut self, out: &mut dyn Write) -> io::Result<()> {
+        let open = if self.used == 0 {
+            None
+        } else {
+            self.bytes.pop()
+        };
+        out.write_all(&self.bytes)?;
+        self.bytes.clear();
+        self.bytes.extend(open);
+        Ok(())
+    }
+
     fn bit(&mut self, bit: u8) {
         if self.used == 0 {
             self.bytes.push(0);
@@ -105,14 +122,51 @@ fn visit_tree(nodes: &[Node], index: usize, path: Code, visit: &mut impl FnMut(N
     }
 }
 
-fn static_huffman(plain: &[u8]) -> Vec<u8> {
-    let mut counts = [0; 256];
-    for &byte in plain {
-        counts[usize::from(byte)] += 1;
+struct Counts([u64; 256]);
+
+impl Write for Counts {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        for &byte in bytes {
+            self.0[usize::from(byte)] += 1;
+        }
+        Ok(bytes.len())
     }
-    let nodes = huffman_tree(&counts);
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+struct HuffmanWriter<'a> {
+    codes: [Code; 256],
+    bits: Bits<true>,
+    out: &'a mut dyn Write,
+}
+
+impl Write for HuffmanWriter<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let step = &bytes[..bytes.len().min(16 * 1024)];
+        for &byte in step {
+            self.codes[usize::from(byte)].write(&mut self.bits);
+        }
+        self.bits.drain(self.out)?;
+        Ok(step.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// One tree and the codes of what `plain` writes, the same data each time it is
+/// called, and not nothing.
+pub(crate) fn static_huffman(
+    plain: &dyn Fn(&mut dyn Write) -> io::Result<()>,
+    out: &mut dyn Write,
+) -> io::Result<()> {
+    let mut counts = Counts([0; 256]);
+    plain(&mut counts)?;
+    let nodes = huffman_tree(&counts.0);
     let mut codes = [Code::default(); 256];
-    let mut out = Bits::<true>::default();
+    let mut bits = Bits::<true>::default();
     visit_tree(
         &nodes,
         nodes.len() - 1,
@@ -120,16 +174,15 @@ fn static_huffman(plain: &[u8]) -> Vec<u8> {
         &mut |node, path| match node {
             Node::Leaf(symbol) => {
                 codes[symbol] = path;
-                out.bit(1);
-                out.prefix(symbol as u64, 8);
+                bits.bit(1);
+                bits.prefix(symbol as u64, 8);
             }
-            Node::Branch(_, _) => out.bit(0),
+            Node::Branch(_, _) => bits.bit(0),
         },
     );
-    for &byte in plain {
-        codes[usize::from(byte)].write(&mut out);
-    }
-    out.bytes
+    let mut writer = HuffmanWriter { codes, bits, out };
+    plain(&mut writer)?;
+    writer.out.write_all(&writer.bits.bytes)
 }
 
 // The header transmits canonical lengths using these fixed, noncanonical meta codes.
@@ -415,7 +468,7 @@ fn run_block(plain: &[u8], block: &mut Vec<u8>) -> usize {
 }
 
 // Sort cyclic rotations by doubling the length of their known prefix each pass.
-fn sorted_rotations(block: &[u8]) -> Vec<usize> {
+pub(in crate::formats::macintosh) fn sorted_rotations(block: &[u8]) -> Vec<usize> {
     let n = block.len();
     let mut order: Vec<_> = (0..n).collect();
     order.sort_unstable_by_key(|&i| block[i]);

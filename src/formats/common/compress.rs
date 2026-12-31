@@ -8,6 +8,8 @@ use crate::format::ContainerFormat;
 use crate::sanitize_path_component;
 use crate::{Container, ContainerInfo, Entry, Metadata, Streamed};
 
+pub(crate) use super::lzw::Strings;
+use super::lzw::{CLEAR, Codes, MAX_WIDTH, MIN_WIDTH, Step, read_code};
 use super::pieces::{Codec, Pieces, Wrapped};
 
 #[cfg(feature = "edit")]
@@ -19,11 +21,6 @@ const HEADER_LEN: usize = 3;
 const FLAG_WIDTH_MASK: u8 = 0x1F;
 const FLAG_RESERVED: u8 = 0x60;
 const FLAG_BLOCK_MODE: u8 = 0x80;
-
-const MIN_WIDTH: u32 = 9;
-const MAX_WIDTH: u32 = 16;
-
-const CLEAR: u32 = 256;
 
 struct Header {
     max_width: u32,
@@ -43,6 +40,12 @@ fn parse_header(data: &[u8]) -> Option<Header> {
         max_width,
         block_mode: flags & FLAG_BLOCK_MODE != 0,
     })
+}
+
+fn codes(data: &[u8]) -> Result<Codes> {
+    let header =
+        parse_header(data).ok_or_else(|| Error::invalid_format("Not a compress (.Z) file"))?;
+    Ok(Codes::new(header.max_width, header.block_mode, HEADER_LEN))
 }
 
 /// Check if data looks like a `compress` file.
@@ -68,22 +71,6 @@ pub fn is_compress_file(data: &[u8]) -> bool {
         }
     }
     true
-}
-
-// Reads `width` (9..=16) bits starting at stream bit `bit`, least significant
-// bit first. The caller guarantees the code lies inside `data`.
-fn read_code(data: &[u8], bit: u64, width: u32) -> u32 {
-    let Ok(index) = usize::try_from(bit / 8) else {
-        return 0;
-    };
-    let byte = |offset: usize| {
-        index
-            .checked_add(offset)
-            .and_then(|at| data.get(at))
-            .map_or(0, |&value| u32::from(value))
-    };
-    let raw = byte(0) | (byte(1) << 8) | (byte(2) << 16);
-    (raw >> (bit % 8)) & ((1 << width) - 1)
 }
 
 fn malformed(what: impl core::fmt::Display) -> Error {
@@ -220,10 +207,10 @@ fn decode_measured(data: &[u8], size: u64) -> Result<Vec<u8>> {
 }
 
 fn walk(data: &[u8], sink: &mut dyn Sink) -> Result<()> {
-    let mut codes = Codes::new(data)?;
-    let mut table: Vec<Span> = vec![Span::default(); codes.table_limit as usize];
+    let mut codes = codes(data)?;
+    let mut table: Vec<Span> = vec![Span::default(); codes.table_size()];
     let mut previous = Span::default();
-    while let Some(Step { code, entry }) = codes.next(data)? {
+    while let Some(Step { code, entry }) = codes.next(data).map_err(malformed)? {
         let current = if code < CLEAR {
             sink.literal(code as u8)?
         } else if entry == Some(code) {
@@ -242,111 +229,6 @@ fn walk(data: &[u8], sink: &mut dyn Sink) -> Result<()> {
         previous = current;
     }
     Ok(())
-}
-
-struct Step {
-    // A literal, an existing table entry or `entry` itself.
-    code: u32,
-    // The table entry that this code completes: the string of the previous
-    // code and the first byte of this one.
-    entry: Option<u32>,
-}
-
-// Reads the codes of a file other than CLEAR.
-#[derive(Clone)]
-struct Codes {
-    block_mode: bool,
-    width_limit: u32,
-    table_limit: u32,
-    width: u32,
-    free: u32,
-    // Whether there is a previous code since the start or the last CLEAR.
-    follows: bool,
-    seen_code: bool,
-    pos: u64,
-    // Where the codes of the current width began.
-    origin: u64,
-}
-
-impl Codes {
-    fn new(data: &[u8]) -> Result<Self> {
-        let header =
-            parse_header(data).ok_or_else(|| Error::invalid_format("Not a compress (.Z) file"))?;
-        let pos = (HEADER_LEN as u64) * 8;
-        let mut codes = Self {
-            block_mode: header.block_mode,
-            // Maximum width 9 is read the historical way: 10-bit codes once the
-            // 512-entry table is full. Newer ncompress keeps 9-bit codes instead;
-            // such streams fail here rather than being guessed at.
-            width_limit: header.max_width.max(MIN_WIDTH + 1),
-            table_limit: 1 << header.max_width,
-            width: MIN_WIDTH,
-            free: 0,
-            follows: false,
-            seen_code: false,
-            pos,
-            origin: pos,
-        };
-        codes.clear();
-        Ok(codes)
-    }
-
-    fn clear(&mut self) {
-        self.width = MIN_WIDTH;
-        self.free = CLEAR + u32::from(self.block_mode);
-        self.follows = false;
-    }
-
-    // Moves to the next multiple of eight codes from the origin. The skipped
-    // bits hold arbitrary data.
-    fn skip_group(&mut self) {
-        let group = u64::from(self.width) * 8;
-        let used = (self.pos - self.origin) % group;
-        if used != 0 {
-            self.pos = self.pos.saturating_add(group - used);
-        }
-        self.origin = self.pos;
-    }
-
-    fn next(&mut self, data: &[u8]) -> Result<Option<Step>> {
-        let total_bits = (data.len() as u64).saturating_mul(8);
-        loop {
-            if self.free >= 1 << self.width && self.width < self.width_limit {
-                self.skip_group();
-                self.width += 1;
-            }
-            // Left-over bits short of a whole code end the stream.
-            if self.pos.saturating_add(u64::from(self.width)) > total_bits {
-                return Ok(None);
-            }
-            let code = read_code(data, self.pos, self.width);
-            self.pos += u64::from(self.width);
-
-            if self.block_mode && code == CLEAR {
-                if !self.seen_code {
-                    return Err(malformed("stream starts with a CLEAR code"));
-                }
-                self.skip_group();
-                self.clear();
-                continue;
-            }
-            self.seen_code = true;
-
-            if !self.follows {
-                if code >= CLEAR {
-                    return Err(malformed("string code without a previous code"));
-                }
-                self.follows = true;
-                return Ok(Some(Step { code, entry: None }));
-            }
-            let entry = (self.free < self.table_limit).then_some(self.free);
-            if code >= CLEAR && code >= self.free && entry != Some(code) {
-                return Err(malformed("code beyond the string table"));
-            }
-            self.free += u32::from(entry.is_some());
-            return Ok(Some(Step { code, entry }));
-        }
-    }
 }
 
 // What a piece has at least, unless it is the last one.
@@ -369,59 +251,6 @@ impl Codec for Lzw {
     // There is nothing to verify.
     fn verifies_along(_data: &[u8]) -> bool {
         true
-    }
-}
-
-// The state of decoding without reference to the output. Entries are chains
-// of codes that lead to a literal.
-#[derive(Clone)]
-pub(crate) struct Strings {
-    codes: Codes,
-    previous: u32,
-    // Of the string of the previous code.
-    first_byte: u8,
-    prefixes: Vec<u16>,
-    last_bytes: Vec<u8>,
-}
-
-impl Strings {
-    fn new(data: &[u8]) -> Result<Self> {
-        let codes = Codes::new(data)?;
-        let size = codes.table_limit as usize;
-        Ok(Self {
-            codes,
-            previous: 0,
-            first_byte: 0,
-            prefixes: vec![0; size],
-            last_bytes: vec![0; size],
-        })
-    }
-
-    // Appends the string of the next code; false at the end.
-    fn step(&mut self, data: &[u8], out: &mut Vec<u8>) -> Result<bool> {
-        let Some(Step { code, entry }) = self.codes.next(data)? else {
-            return Ok(false);
-        };
-        if let Some(entry) = entry {
-            self.prefixes[entry as usize] = self.previous as u16;
-            // Right if the code is this very entry.
-            self.last_bytes[entry as usize] = self.first_byte;
-        }
-        self.previous = code;
-
-        let start = out.len();
-        let mut at = code;
-        while at >= CLEAR {
-            out.push(self.last_bytes[at as usize]);
-            at = u32::from(self.prefixes[at as usize]);
-        }
-        out.push(at as u8);
-        out[start..].reverse();
-        self.first_byte = at as u8;
-        if let Some(entry) = entry {
-            self.last_bytes[entry as usize] = self.first_byte;
-        }
-        Ok(true)
     }
 }
 
@@ -452,10 +281,14 @@ impl<'a> Pieces<'a> for StringPieces<'a> {
     fn next(&mut self) -> Result<Option<&[u8]>> {
         let strings = match &mut self.strings {
             Some(strings) => strings,
-            none => none.insert(Strings::new(self.data)?),
+            none => none.insert(Strings::new(codes(self.data)?)),
         };
         self.piece.clear();
-        while self.piece.len() < PIECE && strings.step(self.data, &mut self.piece)? {}
+        while self.piece.len() < PIECE
+            && strings
+                .step(self.data, &mut self.piece)
+                .map_err(malformed)?
+        {}
         Ok(Some(&self.piece[..]).filter(|piece| !piece.is_empty()))
     }
 

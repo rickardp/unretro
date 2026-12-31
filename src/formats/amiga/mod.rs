@@ -5,8 +5,13 @@
 //! - **RDB** - Hard disk images with a Rigid Disk Block
 //! - **DMS** - Disk Masher System archive of a floppy disk or of files
 
+#[cfg(feature = "amiga")]
 pub mod adf;
+#[cfg(feature = "amiga")]
 pub mod dms;
+#[cfg(feature = "amiga")]
 pub mod lha;
-mod lzh;
+#[cfg_attr(not(feature = "amiga"), allow(dead_code, unused_imports))]
+pub(crate) mod lzh;
+#[cfg(feature = "amiga")]
 pub mod rdb;

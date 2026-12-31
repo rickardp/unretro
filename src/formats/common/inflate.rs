@@ -13,7 +13,9 @@ pub(crate) struct Inflated {
 
 const MAX_CODE_BITS: usize = 15;
 const MAX_LITLEN_CODES: usize = 286;
-const MAX_DIST_CODES: usize = 32;
+// 32 but for `Variant::Wide`.
+const MAX_DIST_CODES: usize = 64;
+const DIST_SYMBOLS: usize = 32;
 const END_OF_BLOCK: usize = 256;
 
 const LITLEN_PRIMARY_BITS: u32 = 10;
@@ -37,13 +39,23 @@ pub(crate) enum Variant {
     // docs/7z/codecs.md, section 6.
     #[cfg_attr(not(feature = "dos"), allow(dead_code))]
     Deflate64,
+    // Six bits for the number of distance codes: docs/stuffitx/codecs.md, section 8.
+    #[cfg_attr(not(feature = "macintosh"), allow(dead_code))]
+    Wide,
 }
 
 impl Variant {
     const fn dist_symbols(self) -> usize {
         match self {
-            Self::Deflate => 30,
+            Self::Deflate | Self::Wide => 30,
             Self::Deflate64 => 32,
+        }
+    }
+
+    const fn dist_count_bits(self) -> u32 {
+        match self {
+            Self::Deflate | Self::Deflate64 => 5,
+            Self::Wide => 6,
         }
     }
 }
@@ -56,11 +68,11 @@ const LENGTH_EXTRA: [u8; 29] = [
     0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
 ];
 // The last two only in Deflate64.
-const DIST_BASE: [u16; MAX_DIST_CODES] = [
+const DIST_BASE: [u16; DIST_SYMBOLS] = [
     1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537,
     2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577, 32769, 49153,
 ];
-const DIST_EXTRA: [u8; MAX_DIST_CODES] = [
+const DIST_EXTRA: [u8; DIST_SYMBOLS] = [
     0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13,
     13, 14, 14,
 ];
@@ -416,7 +428,7 @@ impl Tables {
         variant: Variant,
     ) -> Result<()> {
         let litlen_count = reader.take(5)? as usize + 257;
-        let dist_count = reader.take(5)? as usize + 1;
+        let dist_count = reader.take(variant.dist_count_bits())? as usize + 1;
         let codelen_count = reader.take(4)? as usize + 4;
         if litlen_count > MAX_LITLEN_CODES {
             return Err(malformed("inflate: too many literal/length codes"));
@@ -481,7 +493,7 @@ fn reserve(out: &mut Vec<u8>, additional: usize, limit: usize) -> Result<()> {
 
 // Appends `length` bytes starting `distance` bytes back; `1 <= distance <= out.len()`.
 #[inline(always)]
-fn copy_match(out: &mut Vec<u8>, distance: usize, length: usize) {
+pub(crate) fn copy_match(out: &mut Vec<u8>, distance: usize, length: usize) {
     let start = out.len() - distance;
     if distance >= length {
         out.extend_from_within(start..start + length);
@@ -588,10 +600,29 @@ fn compressed_symbols<const PAUSE: bool, const FED: bool, const LONG: bool>(
 // `input`. `size_hint` is an untrusted declared output size.
 pub(crate) fn inflate(input: &[u8], size_hint: u64, max_output: u64) -> Result<Inflated> {
     let limit = usize::try_from(max_output).unwrap_or(usize::MAX);
-    let mut out = Vec::new();
-    out.try_reserve(prealloc_hint(size_hint).min(limit))
+    let mut data = Vec::new();
+    data.try_reserve(prealloc_hint(size_hint).min(limit))
         .map_err(|_| out_of_memory())?;
+    let consumed = inflate_into(input, limit, Variant::Deflate, &mut data)?;
+    Ok(Inflated { data, consumed })
+}
 
+// Decodes a stream of `Variant::Wide`. After an error `out` has the bytes before
+// it; more than `limit` bytes tell that the stream did not end by then.
+#[cfg(feature = "macintosh")]
+pub(crate) fn inflate_wide(input: &[u8], limit: usize, out: &mut Vec<u8>) -> Result<()> {
+    const LARGEST_ITEM: usize = 0xFFFF;
+    inflate_into(
+        input,
+        limit.saturating_add(LARGEST_ITEM),
+        Variant::Wide,
+        out,
+    )
+    .map(|_| ())
+}
+
+// The number of input bytes used.
+fn inflate_into(input: &[u8], limit: usize, variant: Variant, out: &mut Vec<u8>) -> Result<usize> {
     let mut reader = BitReader::new(input);
     let mut fixed: Option<Tables> = None;
     let mut dynamic = Tables::new();
@@ -600,18 +631,18 @@ pub(crate) fn inflate(input: &[u8], size_hint: u64, max_output: u64) -> Result<I
     loop {
         let header = reader.take(3)?;
         match header >> 1 {
-            0 => stored_block(&mut reader, &mut out, limit)?,
+            0 => stored_block(&mut reader, out, limit)?,
             1 => {
                 if fixed.is_none() {
-                    fixed = Some(Tables::fixed(Variant::Deflate)?);
+                    fixed = Some(Tables::fixed(variant)?);
                 }
                 if let Some(tables) = fixed.as_ref() {
-                    compressed_block(&mut reader, tables, &mut out, limit)?;
+                    compressed_block(&mut reader, tables, out, limit)?;
                 }
             }
             2 => {
-                dynamic.read_dynamic(&mut reader, &mut codelen, Variant::Deflate)?;
-                compressed_block(&mut reader, &dynamic, &mut out, limit)?;
+                dynamic.read_dynamic(&mut reader, &mut codelen, variant)?;
+                compressed_block(&mut reader, &dynamic, out, limit)?;
             }
             _ => return Err(malformed("inflate: reserved block type")),
         }
@@ -620,10 +651,7 @@ pub(crate) fn inflate(input: &[u8], size_hint: u64, max_output: u64) -> Result<I
         }
     }
 
-    Ok(Inflated {
-        data: out,
-        consumed: reader.consumed(),
-    })
+    Ok(reader.consumed())
 }
 
 // Input that does for any symbol.

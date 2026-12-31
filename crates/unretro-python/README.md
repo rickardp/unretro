@@ -108,7 +108,7 @@ It differs from `os.walk` in these points:
 
 - A root that is missing or cannot be read raises `RuntimeError`.
 - Empty folders are known only for ZIP, TAR, cpio, xar, LHA/LZH, ARJ, RAR, 7z, StuffIt,
-  CompactPro, Installer VISE and FAT. Other formats and directories on disk show the folders that hold something.
+  StuffIt X, CompactPro, DiskDoubler, Installer VISE, ARC and FAT. Other formats and directories on disk show the folders that hold something.
 - A nested container that is not opened (damaged, or below `max_depth`) is in `dirnames`
   but gets no tuple.
 - A file with a resource fork is in `filenames` only; walk the file's own path to see its
@@ -224,6 +224,18 @@ Invalid combinations raise `ValueError`:
   fail it and encrypted files are left out. Segmented archives (`Name.cpt.#1`, `Name.cpt.#2`, ...) are read through
   their last segment, with the earlier ones found beside it; see the CompactPro section
   of the usage guide.
+- `ContainerFormat.StuffItX` covers StuffIt X (`.sitx`) archives, also in self-extracting
+  Windows programs and with recovery data. Files that fail their CRC-32, are encrypted, or use
+  a method that is not supported are left out with a warning. Archives that are neither
+  self-extracting nor encrypted can be edited; see the StuffIt X sections of the usage guide.
+- `ContainerFormat.Arc` covers SEA ARC, PKARC, NoGate PAK and RISC OS Spark archives,
+  `ContainerFormat.Zoo` ZOO archives, both with every compression method and also behind DOS
+  programs. A few methods and versions were only tested on synthetic data. Files that fail their checksum, such as encrypted ones, are left out with a
+  warning. See the ARC and ZOO sections of the usage guide.
+- `ContainerFormat.PackIt` covers PackIt (`.pit`) archives, which can also be edited,
+  `ContainerFormat.DiskDoubler` the compressed files, archives and split files of DiskDoubler
+  and AutoDoubler (`.dd`), of which all but split and self-expanding files can be edited.
+  See their sections of the usage guide.
 - `ContainerFormat.Adf` covers Amiga floppy and hard disk volumes (OFS and FFS, including
   the international, directory-cache and long-name variants, blocks of 512 to 32,768
   bytes; `.adz`, `.adf.gz` and `.hdz` through the gzip layer). Hard links to files are
@@ -320,7 +332,7 @@ Project metadata and test defaults are defined in `pyproject.toml`.
 
 ## Editing archives
 
-Open a transaction with `Loader.edit()`. Each `container()` call opens one nested archive. Each path is relative to its archive and can include directories. Root and nested views share the staged changes. Where an archive format has folders, `add` creates the missing ones in the path. In ZIP, TAR, cpio, xar, LHA, ARJ, RAR, 7z, StuffIt, CompactPro, FAT, ADF, HFS and HFS Plus, `add_directory(path)` adds an empty folder and `delete(path)` also removes an empty one. For a TAR split across concatenated BZIP2, Zstandard or XZ streams, open the TAR once with `container("name.tar")`. The transaction preserves the stream count when it rebuilds the wrapper.
+Open a transaction with `Loader.edit()`. Each `container()` call opens one nested archive. Each path is relative to its archive and can include directories. Root and nested views share the staged changes. Where an archive format has folders, `add` creates the missing ones in the path. In ZIP, TAR, cpio, xar, LHA, ARJ, RAR, 7z, ARC (of ARC 6, ARC 7 and Spark), StuffIt, StuffIt X, CompactPro, DiskDoubler archives, FAT, ADF, HFS and HFS Plus, `add_directory(path)` adds an empty folder and `delete(path)` also removes an empty one. For a TAR split across concatenated BZIP2, Zstandard or XZ streams, open the TAR once with `container("name.tar")`. The transaction preserves the stream count when it rebuilds the wrapper.
 
 ```python
 tx = unretro.Loader(path="release.zip").edit()

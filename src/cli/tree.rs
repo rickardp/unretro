@@ -447,6 +447,12 @@ fn format_name(format: &ContainerFormat) -> &'static str {
         #[cfg(feature = "macintosh")]
         ContainerFormat::StuffIt => "StuffIt",
         #[cfg(feature = "macintosh")]
+        ContainerFormat::StuffItX => "StuffIt X",
+        #[cfg(feature = "macintosh")]
+        ContainerFormat::PackIt => "PackIt",
+        #[cfg(feature = "macintosh")]
+        ContainerFormat::DiskDoubler => "DiskDoubler",
+        #[cfg(feature = "macintosh")]
         ContainerFormat::CompactPro => "CompactPro",
         #[cfg(feature = "macintosh")]
         ContainerFormat::Xar => "XAR",
@@ -498,6 +504,10 @@ fn format_name(format: &ContainerFormat) -> &'static str {
         ContainerFormat::Rar => "RAR",
         #[cfg(feature = "dos")]
         ContainerFormat::Arj => "ARJ",
+        #[cfg(feature = "dos")]
+        ContainerFormat::Arc => "ARC",
+        #[cfg(feature = "dos")]
+        ContainerFormat::Zoo => "ZOO",
         #[cfg(feature = "dos")]
         ContainerFormat::FreeArc => "FreeArc",
         #[cfg(feature = "dos")]

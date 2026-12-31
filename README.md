@@ -78,10 +78,10 @@ with `std` and the format features you need.
 |---|---|
 | `common` | ZIP, GZIP, BZIP2, [Zstandard](docs/USAGE.md#zstandard-files) (`.zst`, `.tar.zst`, `.tzst`), TAR, cpio, Unix compress (`.Z`) |
 | `xz` | XZ, legacy LZMA (`.lzma`) |
-| `macintosh` | HFS (incl. MFS, HFS Plus, HFSX), Apple Partition Map, StuffIt, CompactPro, BinHex, MacBinary, AppleSingle, AppleDouble, Resource Fork, xar (`.xar`, installer `.pkg` with gzip, bzip2 or pbzx payloads), Installer VISE, Apple Installer tomes |
+| `macintosh` | HFS (incl. MFS, HFS Plus, HFSX), Apple Partition Map, StuffIt, StuffIt X, CompactPro, PackIt, DiskDoubler/AutoDoubler, BinHex, MacBinary, AppleSingle, AppleDouble, Resource Fork, xar (`.xar`, installer `.pkg` with gzip, bzip2 or pbzx payloads), Installer VISE, Apple Installer tomes |
 | `amiga` | LHA/LZH (also self-extracting), ADF (OFS/FFS disk images, incl. long filenames), DMS (`.dms`, `.fms`), hard disk images (RDB partition tables, OFS/FFS volumes of any block size; `.hdf`, `.hdz`) |
 | `game` | SCUMM (incl. `MONSTER.SOU` speech bundles), iMUSE bundles, Doom WAD, Quake WAD2, Half-Life WAD3, Quake PAK, Build GRP, Descent HOG (Descent 1 to 3, `.mn3`), Wolf3D |
-| `dos` | FAT, MBR (with logical drives), GPT, ISO 9660 (Joliet, Rock Ridge, High Sierra, El Torito boot images, multi-session, raw 2352-byte and XA 2056/2336-byte sectors), UDF, RAR, 7z, ARJ (also self-extracting), FreeArc, Microsoft CAB, InstallShield (`.Z`, cabinets, self-extractors), NSIS, Inno Setup, Wise and Windows Installer (`.msi`, `.msm`) installers, Microsoft COMPRESS (`SZDD`, `KWAJ`), CUE/BIN CD images, Nero NRG disc images |
+| `dos` | FAT, MBR (with logical drives), GPT, ISO 9660 (Joliet, Rock Ridge, High Sierra, El Torito boot images, multi-session, raw 2352-byte and XA 2056/2336-byte sectors), UDF, RAR, 7z, ARJ (also self-extracting), ARC (also PKARC, PAK, Spark), ZOO, FreeArc, Microsoft CAB, InstallShield (`.Z`, cabinets, self-extractors), NSIS, Inno Setup, Wise and Windows Installer (`.msi`, `.msm`) installers, Microsoft COMPRESS (`SZDD`, `KWAJ`), CUE/BIN CD images, Nero NRG disc images |
 | `next` | NeXT disk labels, UFS (UFS1: NeXTSTEP, OPENSTEP, Rhapsody, BSD) |
 | `beos` | Be File System (BFS) |
 | `lisa` | Apple Lisa file system (DiskCopy 4.2 with tags, DART, raw ProFile dumps) |
@@ -229,6 +229,21 @@ Segmented Compact Pro archives (`Name.cpt.#1`, `Name.cpt.#2`, ...) are read thro
 last segment, which finds the earlier ones next to it; see
 [docs/USAGE.md](docs/USAGE.md#compactpro-archives).
 
+StuffIt X archives (`.sitx`, `macintosh`) are read natively, also in self-extracting programs,
+and can be edited unless they are self-extracting or encrypted; see
+[docs/USAGE.md](docs/USAGE.md#stuffit-x-archives) for what is not supported.
+
+SEA ARC, PKARC, NoGate PAK and RISC OS Spark archives (`.arc`, `.ark`, `.pak`, `.sdn`,
+`.spk`; [no real file](docs/USAGE.md#arc-archives) was found for a few methods) and ZOO archives (`.zoo`) are read natively wherever `dos`
+is enabled, also behind self-extracting programs, and can be edited unless they are self-extracting. Reader and writer follow the specifications in
+[docs/arc/](docs/arc/README.md) and [docs/zoo/](docs/zoo/README.md). See
+[docs/USAGE.md](docs/USAGE.md#arc-archives).
+
+PackIt archives (`.pit`) and the files of DiskDoubler and AutoDoubler (`.dd`), compressed
+files, archives and split sets, are read natively wherever `macintosh` is enabled. Both can
+also be edited, except split and self-expanding files; see docs/USAGE.md for
+[PackIt](docs/USAGE.md#packit-archives) and [DiskDoubler](docs/USAGE.md#diskdoubler-files).
+
 Classic Mac resources always appear as `<owner>/..namedfork/rsrc/<TYPE>/<name or #id>`,
 whether the fork comes from MacBinary/AppleSingle/archives/HFS, an AppleDouble sidecar
 (`._name`, `__MACOSX/.../._name`, paired in archives and plain directories alike), a
@@ -240,7 +255,7 @@ standalone AppleDouble file, or a bare resource-fork file. See
 - Traversal is visitor-based (`Loader::visit`, `Loader::visit_with_report`).
 - Nested containers are discovered and recursed into automatically up to `max_depth`, within a cumulative size budget per input ([docs/USAGE.md](docs/USAGE.md#max-recursion-depth)).
 - `visit_with_report` is best-effort: root-level failures are surfaced distinctly from recoverable nested diagnostics.
-- Folders in which nothing is stored are not entries. The formats ZIP, TAR, cpio, xar, LHA/LZH, ARJ, RAR, 7z, StuffIt, CompactPro, Installer VISE and FAT report them: the CLI extracts them and shows them in tree and JSON listings, Python shows them in `walk` and `listdir`, and Rust lists them in `VisitReport::empty_directories`.
+- Folders in which nothing is stored are not entries. The formats ZIP, TAR, cpio, xar, LHA/LZH, ARJ, RAR, 7z, StuffIt, StuffIt X, CompactPro, DiskDoubler, Installer VISE, ARC and FAT report them: the CLI extracts them and shows them in tree and JSON listings, Python shows them in `walk` and `listdir`, and Rust lists them in `VisitReport::empty_directories`.
 - Python `Loader` and `walk` emit a `UserWarning` on the calling thread at exhaustion when traversal skipped damaged or unsupported files. Warning filters can turn incomplete results into errors.
 - The CLI writes files beneath the selected extraction directory.
 - Documentation in `docs/` is the source of truth for architecture and operational behavior.

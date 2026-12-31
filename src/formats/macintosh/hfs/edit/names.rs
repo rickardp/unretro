@@ -1,5 +1,7 @@
 //! Names of classic HFS volumes.
-use crate::formats::macintosh::encoding::mac_roman_to_char;
+#[cfg(test)]
+use crate::formats::macintosh::encoding::encode_mac_roman as encode;
+use crate::formats::macintosh::encoding::{encode_mac_roman_char, mac_roman_to_char};
 
 /// The place of each Mac Roman character in the order of catalog keys, which
 /// gives characters that differ only in case the same place.
@@ -27,21 +29,10 @@ pub(super) fn ranks(name: &[u8]) -> impl Iterator<Item = u8> {
     name.iter().map(|&b| RANK[usize::from(b)])
 }
 
-fn encode_char(c: char) -> Option<u8> {
-    if c.is_ascii() {
-        return Some(c as u8);
-    }
-    (128..=255).find(|&b| mac_roman_to_char(b) == c)
-}
-
-pub(super) fn encode(name: &str) -> Option<Vec<u8>> {
-    name.chars().map(encode_char).collect()
-}
-
 /// One spelling for all paths that a volume takes as the same.
 pub(super) fn fold(path: &str) -> String {
     path.chars()
-        .map(|c| match encode_char(c) {
+        .map(|c| match encode_mac_roman_char(c) {
             Some(b) if !b.is_ascii() => {
                 let same = |other: &u8| RANK[usize::from(*other)] == RANK[usize::from(b)];
                 let ascii = (0..128).find(same);

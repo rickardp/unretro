@@ -56,55 +56,84 @@ fn read_tree(reader: &mut MsbBitReader<'_>) -> Result<Vec<Node>> {
     }
 }
 
+// A tree and the codes behind it, read in portions: PackIt has a header at the
+// front of the same stream.
+pub(in crate::formats::macintosh) struct Stream<'a> {
+    reader: MsbBitReader<'a>,
+    nodes: Vec<Node>,
+}
+
+impl<'a> Stream<'a> {
+    pub(in crate::formats::macintosh) fn new(packed: &'a [u8]) -> Result<Self> {
+        let mut reader = MsbBitReader::new(packed);
+        let nodes = read_tree(&mut reader)?;
+        Ok(Self { reader, nodes })
+    }
+
+    // The tree is one leaf: bytes cost no bits, so the input bounds nothing.
+    pub(in crate::formats::macintosh) fn is_constant(&self) -> bool {
+        matches!(self.nodes.first(), Some(Node::Leaf(_)))
+    }
+
+    // Input bytes used so far, the last one perhaps in part.
+    pub(in crate::formats::macintosh) fn consumed(&self) -> usize {
+        self.reader.bit_pos().div_ceil(8) as usize
+    }
+
+    // The next `len` bytes, or an error.
+    pub(in crate::formats::macintosh) fn read(&mut self, len: usize) -> Result<Vec<u8>> {
+        if len > max_decompressed_size() {
+            return Err(limit_exceeded());
+        }
+        if let Some(&Node::Leaf(value)) = self.nodes.first() {
+            let mut output = Vec::new();
+            while output.len() < len {
+                let step = (len - output.len()).min(PREALLOC_LIMIT);
+                output.try_reserve(step).map_err(|_| limit_exceeded())?;
+                output.resize(output.len() + step, value);
+            }
+            return Ok(output);
+        }
+        let mut output = Vec::with_capacity(prealloc_hint(len as u64));
+        while output.len() < len {
+            // Child indices only increase, so a walk ends within the node count.
+            let mut node = 0;
+            loop {
+                match self.nodes.get(node) {
+                    Some(&Node::Leaf(value)) => {
+                        output.push(value);
+                        break;
+                    }
+                    Some(Node::Branch(children)) => {
+                        let bit = self.reader.read_bit().ok_or_else(|| truncated(WHAT))?;
+                        node = usize::from(children[bit as usize & 1]);
+                    }
+                    None => return Err(corrupt(WHAT, "invalid tree")),
+                }
+            }
+        }
+        Ok(output)
+    }
+}
+
 // Returns exactly `unpacked_len` bytes or an error (containers.md 2.2).
-pub(super) fn decode(packed: &[u8], unpacked_len: usize) -> Result<Vec<u8>> {
+pub(in crate::formats::macintosh) fn decode(packed: &[u8], unpacked_len: usize) -> Result<Vec<u8>> {
     if unpacked_len == 0 {
         return Ok(Vec::new());
     }
-    // A single-leaf tree costs no bits per byte, so nothing else bounds its
-    // output; tested before the tree, whatever its shape.
     if unpacked_len > max_decompressed_size() {
         return Err(limit_exceeded());
     }
-    let mut reader = MsbBitReader::new(packed);
-    let nodes = read_tree(&mut reader)?;
-
-    if let Some(&Node::Leaf(value)) = nodes.first() {
-        let mut output = Vec::new();
-        while output.len() < unpacked_len {
-            let step = (unpacked_len - output.len()).min(PREALLOC_LIMIT);
-            output.try_reserve(step).map_err(|_| limit_exceeded())?;
-            output.resize(output.len() + step, value);
-        }
-        return Ok(output);
-    }
-
+    let mut stream = Stream::new(packed)?;
     // A two-leaf tree takes 19 bits and every byte at least one more.
-    if unpacked_len as u128 > (packed.len() as u128 * 8).saturating_sub(19) {
+    if !stream.is_constant() && unpacked_len as u128 > (packed.len() as u128 * 8).saturating_sub(19)
+    {
         return Err(corrupt(
             WHAT,
             "declared length exceeds what the stream can produce",
         ));
     }
-    let mut output = Vec::with_capacity(prealloc_hint(unpacked_len as u64));
-    while output.len() < unpacked_len {
-        // Child indices only increase, so a walk ends within the node count.
-        let mut node = 0;
-        loop {
-            match nodes.get(node) {
-                Some(&Node::Leaf(value)) => {
-                    output.push(value);
-                    break;
-                }
-                Some(Node::Branch(children)) => {
-                    let bit = reader.read_bit().ok_or_else(|| truncated(WHAT))?;
-                    node = usize::from(children[bit as usize & 1]);
-                }
-                None => return Err(corrupt(WHAT, "invalid tree")),
-            }
-        }
-    }
-    Ok(output)
+    stream.read(unpacked_len)
 }
 
 #[cfg(test)]

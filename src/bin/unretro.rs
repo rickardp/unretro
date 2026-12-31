@@ -539,6 +539,16 @@ fn extract_files(
                         return Ok(VisitAction::Handled);
                     }
 
+                    // The contents of an opened archive are in a folder with
+                    // its name, which can have no fork.
+                    if fs::symlink_metadata(&out_base_path).is_ok_and(|meta| meta.is_dir()) {
+                        nonfatal_warnings.push(format!(
+                            "resource fork of '{base_path}' not written: \
+                             its contents were extracted to a folder"
+                        ));
+                        return Ok(VisitAction::Handled);
+                    }
+
                     // Try to write resource fork
                     let base_file = output_directory
                         .as_ref()
@@ -1450,11 +1460,11 @@ fn print_usage(program: &str) {
     eprintln!();
     eprintln!(" Supported formats:");
     eprintln!("  ZIP, TAR, cpio, gzip, bzip2, Zstandard, XZ/LZMA, compress (.Z), LHA, ARJ, RAR,");
-    eprintln!("  7z, FreeArc, xar (.pkg), Microsoft CAB, InstallShield (.Z, .cab/.hdr,");
-    eprintln!("  setup.exe),");
-    eprintln!("  NSIS, Inno Setup, Wise, Windows Installer (.msi, .msm), Microsoft COMPRESS");
-    eprintln!("  (SZDD, KWAJ), Installer VISE, Apple Installer tomes, pbzx,");
-    eprintln!("  StuffIt (.sit), Compact Pro, BinHex (.hqx), MacBinary, AppleSingle,");
+    eprintln!("  7z, ARC/PKARC/PAK/Spark, ZOO, FreeArc, xar (.pkg), Microsoft CAB,");
+    eprintln!("  InstallShield (.Z, .cab/.hdr, setup.exe), NSIS, Inno Setup, Wise,");
+    eprintln!("  Windows Installer (.msi, .msm), Microsoft COMPRESS (SZDD, KWAJ),");
+    eprintln!("  Installer VISE, Apple Installer tomes, pbzx, StuffIt (.sit, .sitx),");
+    eprintln!("  Compact Pro, PackIt, DiskDoubler, BinHex (.hqx), MacBinary, AppleSingle,");
     eprintln!("  AppleDouble, Mac resource forks; disk and disc images: HFS/HFS+/MFS,");
     eprintln!("  Apple Partition Map, Toast, DiskCopy, Lisa, Amiga ADF, RDB and DMS, FAT,");
     eprintln!("  MBR, GPT, ISO 9660, UDF, CUE/BIN, Nero NRG, NeXT/UFS, BeOS BFS; game data:");

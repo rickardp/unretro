@@ -15,16 +15,27 @@ pub const BINHEX_HEADER: &[u8] = b"(This file must be converted with BinHex";
 
 #[must_use]
 pub fn is_binhex_file(data: &[u8]) -> bool {
-    find_binhex_start(data).is_some()
+    // Programs that handle BinHex files hold the marker as a string.
+    find_binhex_start(data).is_some_and(|start| {
+        let next_line = data[start..]
+            .iter()
+            .skip_while(|byte| !matches!(byte, b'\r' | b'\n'))
+            .find(|byte| !byte.is_ascii_whitespace());
+        next_line == Some(&b':') || read_header(data).is_ok()
+    })
 }
 
 // BinHex files were commonly distributed via email/Usenet and may have
-// lengthy headers before the marker, so search the first 2KB.
+// lengthy headers and descriptions before the marker (2.8 KB seen).
 fn find_binhex_start(data: &[u8]) -> Option<usize> {
-    let search_limit = data.len().min(2048);
-    data[..search_limit]
+    const NEAR: usize = 2 * 1024;
+    const FAR: usize = 16 * 1024;
+    let start = data[..data.len().min(FAR)]
         .windows(BINHEX_HEADER.len())
-        .position(|window| window == BINHEX_HEADER)
+        .position(|window| window == BINHEX_HEADER)?;
+    // Farther on it may be in a file that an archive has stored.
+    let is_text = |byte: &u8| *byte >= b' ' || matches!(byte, b'\t' | b'\n' | b'\r' | 0x0C);
+    (start + BINHEX_HEADER.len() <= NEAR || data[..start].iter().all(is_text)).then_some(start)
 }
 
 // The RFC prints a space inside the table; without it there are exactly 64
@@ -201,6 +212,61 @@ impl<'a> Decoder<'a> {
     }
 }
 
+struct Header {
+    name: Vec<u8>,
+    file_type: [u8; 4],
+    creator: [u8; 4],
+    finder_flags: u16,
+    data_len: u32,
+    resource_len: u32,
+}
+
+// The header, and the decoder in front of the data fork.
+fn read_header(data: &[u8]) -> Result<(Decoder<'_>, Header)> {
+    let payload = find_binhex_start(data)
+        .and_then(|start| data.get(start.checked_add(BINHEX_HEADER.len())?..))
+        .and_then(|rest| {
+            let colon = rest.iter().position(|&b| b == b':')?;
+            rest.get(colon.checked_add(1)?..)
+        })
+        .ok_or_else(|| invalid("no encoded data after the marker line"))?;
+    let mut decoder = Decoder::new(payload);
+
+    let name_len = decoder.read("header")?;
+    if name_len == 0 {
+        return Err(invalid("empty filename"));
+    }
+    let mut name = Vec::with_capacity(usize::from(name_len));
+    for _ in 0..name_len {
+        name.push(decoder.read("header")?);
+    }
+    let _version = decoder.read("header")?;
+    let file_type = decoder.read_array::<4>("header")?;
+    let creator = decoder.read_array::<4>("header")?;
+    let finder_flags = u16::from_be_bytes(decoder.read_array("header")?);
+    let data_len = u32::from_be_bytes(decoder.read_array("header")?);
+    let resource_len = u32::from_be_bytes(decoder.read_array("header")?);
+    decoder.verify_crc("header")?;
+    let header = Header {
+        name,
+        file_type,
+        creator,
+        finder_flags,
+        data_len,
+        resource_len,
+    };
+    Ok((decoder, header))
+}
+
+// The first `N` bytes of the data fork, unverified.
+pub(crate) fn data_fork_head<const N: usize>(data: &[u8]) -> Option<[u8; N]> {
+    let (mut decoder, header) = read_header(data).ok()?;
+    if (header.data_len as usize) < N {
+        return None;
+    }
+    decoder.read_array("data fork").ok()
+}
+
 pub struct BinHexContainer {
     prefix: String,
     filename: String,
@@ -214,30 +280,15 @@ pub struct BinHexContainer {
 
 impl BinHexContainer {
     pub fn from_bytes(data: &[u8], prefix: String, _depth: u32) -> Result<Self> {
-        let payload = find_binhex_start(data)
-            .and_then(|start| data.get(start.checked_add(BINHEX_HEADER.len())?..))
-            .and_then(|rest| {
-                let colon = rest.iter().position(|&b| b == b':')?;
-                rest.get(colon.checked_add(1)?..)
-            })
-            .ok_or_else(|| invalid("no encoded data after the marker line"))?;
-        let mut decoder = Decoder::new(payload);
-
-        let name_len = decoder.read("header")?;
-        if name_len == 0 {
-            return Err(invalid("empty filename"));
-        }
-        let mut name = Vec::with_capacity(usize::from(name_len));
-        for _ in 0..name_len {
-            name.push(decoder.read("header")?);
-        }
-        let _version = decoder.read("header")?;
-        let file_type = decoder.read_array::<4>("header")?;
-        let creator = decoder.read_array::<4>("header")?;
-        let finder_flags = u16::from_be_bytes(decoder.read_array("header")?);
-        let data_len = u32::from_be_bytes(decoder.read_array("header")?);
-        let resource_len = u32::from_be_bytes(decoder.read_array("header")?);
-        decoder.verify_crc("header")?;
+        let (mut decoder, header) = read_header(data)?;
+        let Header {
+            name,
+            file_type,
+            creator,
+            finder_flags,
+            data_len,
+            resource_len,
+        } = header;
 
         checked_output_size(
             u64::from(data_len) + u64::from(resource_len),
@@ -436,6 +487,16 @@ mod tests {
         stream.extend(escape(&crc16(expanded).to_be_bytes()));
         stream.extend_from_slice(&[0, 0]);
         file(&stream)
+    }
+
+    #[test]
+    fn a_program_that_names_the_marker_is_not_a_binhex_file() {
+        assert!(is_binhex_file(REFERENCE));
+        let mail = [&vec![b'x'; 5000], REFERENCE].concat();
+        assert!(is_binhex_file(&mail));
+        let source = [b"puts(\"", &MARKER_LINE[..45], b"\");\nputs(\":\");\n"].concat();
+        assert!(!is_binhex_file(&source));
+        assert!(!is_binhex_file(&[MARKER_LINE, &[0; 40]].concat()));
     }
 
     #[test]

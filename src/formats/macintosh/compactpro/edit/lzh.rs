@@ -1,5 +1,5 @@
 // Compact Pro accounts for each literal as two units and each match as three.
-use super::super::{BLOCK_SIZE, CIRCSIZE};
+use super::super::CIRCSIZE;
 use std::io::{self, Write};
 
 pub(super) struct Encoder<'a> {
@@ -7,17 +7,19 @@ pub(super) struct Encoder<'a> {
     positions: Vec<usize>,
     block: Vec<u8>,
     units: u32,
+    block_size: u32,
     bits: u8,
     written: u64,
 }
 
 impl<'a> Encoder<'a> {
-    pub(super) fn new(out: &'a mut dyn Write) -> Self {
+    pub(super) fn new(block_size: u32, out: &'a mut dyn Write) -> Self {
         Self {
             out,
             positions: vec![usize::MAX; 4096],
             block: Vec::new(),
             units: 0,
+            block_size,
             bits: 0,
             written: 0,
         }
@@ -89,7 +91,7 @@ impl Write for Encoder<'_> {
                 self.units += 2;
                 pos += 1;
             }
-            if self.units >= BLOCK_SIZE {
+            if self.units >= self.block_size {
                 self.finish_block()?;
             }
         }

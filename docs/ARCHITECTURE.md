@@ -153,7 +153,7 @@ Two layers are used:
 - Root metadata (`root_path`, `root_container_path`, `root_format`).
 - Visitation counters.
 - Diagnostic list with machine-readable `TraversalDiagnosticCode`.
-- Empty folders of ZIP, TAR, cpio, xar, LHA/LZH, ARJ, RAR, 7z, StuffIt, CompactPro, Installer VISE and FAT (`empty_directories`), at most 16 MiB of paths per traversal.
+- Empty folders of ZIP, TAR, cpio, xar, LHA/LZH, ARJ, RAR, 7z, StuffIt, StuffIt X, CompactPro, DiskDoubler, Installer VISE, ARC and FAT (`empty_directories`), at most 16 MiB of paths per traversal.
 
 Root vs recoverable behavior:
 
@@ -222,10 +222,13 @@ Design intent:
 `src/formats/` is grouped by domain:
 
 - `common/`: directory, zip, gzip, bzip2, Zstandard, tar, cpio, xz, compress
-  - `compress.rs` reads Unix `compress` (`.Z`) files: header check and LZW decoder in
-    one file, with the output measured before it is allocated. Written only from the
-    prose specification in `docs/compress/` (clean-room; see its README).
-- `macintosh/`: hfs, apm, stuffit, compactpro, binhex, macbinary, apple_double, resource_fork, xar, pbzx, vise, tome
+  - `compress.rs` reads Unix `compress` (`.Z`) files, with the output measured before it is
+    allocated. Its LZW code stream is in `lzw.rs`, for formats that use it without a header.
+    Written only from the prose specification in `docs/compress/` (clean-room; see its README).
+- `members.rs`: the container for readers that hold all readable members unpacked (paths,
+  forks, metadata, empty folders, problems, sibling lookup, output budget). `MemberList` is
+  filled by the reader. Used by stuffitx, packit, diskdoubler, arc and zoo.
+- `macintosh/`: hfs, apm, stuffit, stuffitx, packit, diskdoubler, compactpro, binhex, macbinary, apple_double, resource_fork, xar, pbzx, vise, tome
   - `vise.rs` looks for the other parts of a set also in folders beside its own;
     `open_mac_installer` in `src/loader.rs` resolves those names. `tome.rs` lists the files of a
     data fork, or the resources of the `part` resource it was opened from. Both are clean-room.
@@ -248,6 +251,32 @@ Design intent:
     lookup for the earlier segments, files beside the archive on disk or entries of the
     parent container, as for ARJ and RAR volumes, and leaves an earlier segment out of
     the listing when the next one beside it reads it.
+  - `diskdoubler/split.rs` joins the parts of a split file, bare or in BinHex, MacBinary or
+    AppleSingle. The loader opens the set from any part and hides the later parts of a set that
+    can be joined. It checks each set once per container. The parts of any other set are
+    listed as files, out of their wrappers.
+  - `stuffitx.rs` finds the archive; `stuffitx/recovery.rs` takes the element list out of
+    recovery data, `elements.rs` parses it, `catalog.rs` the names and dates, and
+    `contents.rs` joins entries, forks and streams by their identifiers. Each stream is
+    unpacked once, checked and cut into the forks of its files. `stuffitx/codecs.rs`
+    dispatches to one decoder per compression method in `stuffitx/codecs/`, which gets the
+    packed bytes and an output limit; `filters.rs` undoes the filter applied before it. The
+    word list of the English text filter is not part of the crate, as its licence is
+    unclear: `filters::dictionary` is the only place to supply it. For the editor
+    (`stuffitx/edit.rs`) each codec also has an encoder. Methods with an adaptive model use
+    one model for both directions, which takes its range coder as a parameter.
+    The editor copies elements and packs only changed streams and catalogs again.
+  - `stuffitx.rs`, `packit.rs`, `diskdoubler.rs`, `dos/arc.rs` and `dos/zoo.rs` follow the
+    specifications in `docs/` (clean-room).
+  - `diskdoubler.rs` reads the file header and the two archive forms;
+    `diskdoubler/codecs.rs` has the compression methods, checksums and delta coding of one
+    fork. It uses `common/lzw.rs`, `sit/huffman.rs` and the LZH and run-length decoders of
+    `compactpro.rs`. `packit.rs` reads its members through `sit/huffman.rs`.
+  - `diskdoubler/edit.rs` turns all three forms into one tree of files and folders, and
+    writes it in order with new counts, checksums and end record. `diskdoubler/encode.rs` has
+    the encoders; it shares those of `compactpro/edit.rs`, `common/lzw_encode.rs` and
+    `common/lzh_encode.rs`. A self-expanding file is told by the resource fork beside it, so
+    `edit/container.rs` looks at that fork before it enters one.
   - `stuffit.rs` is the container glue (paths, forks as entries, output budget,
     skipped-entry diagnostics); `sit/` holds the classic and StuffIt 5 parsers and one
     decoder per compression method. `sit/` is written only from the prose specification
@@ -264,7 +293,8 @@ Design intent:
   - `lha.rs` is the container glue (paths, sorting, the per-archive decoding budget,
     skipped-entry diagnostics); `lzh/` holds the header parser for levels 0 to 3 and one decoder per
     method family. `lzh/` is written only from the prose specification in `docs/lha/`
-    (clean-room; see its README).
+    (clean-room; see its README). It is also compiled with `dos`, for the methods that
+    ARC and ZOO share with LHA.
   - `adf.rs` walks a volume once and keeps the file contents; `adf/edit.rs` changes
     volumes: `edit/scan.rs` checks one against its bitmap, caches and link lists, and
     `edit/disk.rs` keeps the changed blocks until they are written over a copy of the image.
@@ -281,7 +311,14 @@ Design intent:
     which reads members in place. They have no editor.
     The loader probes them before the Apple partition map and HFS, whose two-byte
     signatures their names and data can imitate.
-- `dos/`: fat, mbr, gpt, iso9660, udf, rar, sevenzip, arj, freearc, cab, installshield, mscompress, nsis, inno, wise, msi, cue, nrg
+- `dos/`: fat, mbr, gpt, iso9660, udf, rar, sevenzip, arj, arc, zoo, freearc, cab, installshield, mscompress, nsis, inno, wise, msi, cue, nrg
+  - `arc.rs` first follows the whole chain of members, as the records behind it name folders
+    and tell the two methods 10 apart, and then decodes with `arc/codecs.rs`. `zoo.rs` holds
+    its LZW decoder; its LZH is that of `amiga/lzh/`.
+    `arc/edit.rs` checks the whole chain when it opens and writes an archive as a list of
+    pieces, copied or new; the encoders are in `arc/codecs/encode.rs`. `zoo/edit.rs`
+    moves entries and updates their absolute offsets. LZW and LZH output shares
+    `common/lzw_encode.rs` and `common/lzh_encode.rs` with other formats.
   - `cab.rs` and `installshield/cabinet.rs` decode members during `visit` and again on
     demand for sibling lookups. `installshield/z.rs` and `installshield/exe.rs` decode when
     opened. All are written only from `docs/cab/` and `docs/installshield/` (clean-room).

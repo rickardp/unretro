@@ -37,7 +37,7 @@ impl Fork {
     fn decode(&self, bytes: &[u8], emit: impl FnMut(u8)) -> Result<()> {
         let input = &bytes[self.packed.clone()];
         if self.lzh {
-            lzh_to(input, self.size, emit)
+            lzh_to(input, self.size, super::BLOCK_SIZE, emit)
         } else if rle_to(input, self.size, emit) != 0 {
             Err(Error::invalid_format("truncated CompactPro RLE"))
         } else {
@@ -313,9 +313,26 @@ fn encode_fork(p: &Payload<'_>, compressed: bool, out: &mut dyn Write) -> Result
     if !compressed {
         return encode_rle(p, out);
     }
-    let mut lzh = lzh::Encoder::new(out);
+    let mut lzh = lzh::Encoder::new(super::BLOCK_SIZE, out);
     encode_rle(p, &mut lzh)?;
     u32::try_from(lzh.finish()?).map_err(|_| limit_error("CompactPro packed fork length"))
+}
+// A fork of `DiskDoubler`: the run-length code, inside LZH blocks of the given
+// size if there is one.
+pub(in crate::formats::macintosh) fn pack_fork(
+    plain: &[u8],
+    block_size: Option<u32>,
+) -> Result<Vec<u8>> {
+    let mut coded = Vec::new();
+    encode_rle(&Payload::Slice(plain), &mut coded)?;
+    let Some(block_size) = block_size else {
+        return Ok(coded);
+    };
+    let mut packed = Vec::new();
+    let mut lzh = lzh::Encoder::new(block_size, &mut packed);
+    lzh.write_all(&coded)?;
+    lzh.finish()?;
+    Ok(packed)
 }
 struct Checksum(u32);
 impl Write for Checksum {

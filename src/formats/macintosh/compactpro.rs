@@ -625,7 +625,7 @@ impl ForkReader<'_> {
             }
         };
         let output = if file.cpt_flag & flag != 0 {
-            decompress_rle_lzh(&input, unpacked as usize)?
+            decompress_rle_lzh(&input, unpacked as usize, BLOCK_SIZE)?
         } else {
             decompress_rle(&input, unpacked as usize)
         };
@@ -928,7 +928,7 @@ impl<F: FnMut(u8)> RleOutput<F> {
     }
 }
 
-fn decompress_rle(input: &[u8], output_len: usize) -> Vec<u8> {
+pub(super) fn decompress_rle(input: &[u8], output_len: usize) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(crate::limits::prealloc_hint(output_len as u64));
     rle_to(input, output_len, |byte| bytes.push(byte));
     bytes
@@ -1056,13 +1056,17 @@ impl PrefixCode {
 
 // LZSS over an 8 KiB window with three prefix codes per block; the result is
 // run-length coded. Layout cross-checked against archives made by Compact Pro.
-fn decompress_rle_lzh(input: &[u8], output_len: usize) -> Result<Vec<u8>> {
+pub(super) fn decompress_rle_lzh(
+    input: &[u8],
+    output_len: usize,
+    block_size: u32,
+) -> Result<Vec<u8>> {
     let mut bytes = Vec::with_capacity(crate::limits::prealloc_hint(output_len as u64));
-    lzh_to(input, output_len, |byte| bytes.push(byte))?;
+    lzh_to(input, output_len, block_size, |byte| bytes.push(byte))?;
     Ok(bytes)
 }
 
-fn lzh_to(input: &[u8], output_len: usize, emit: impl FnMut(u8)) -> Result<()> {
+fn lzh_to(input: &[u8], output_len: usize, block_size: u32, emit: impl FnMut(u8)) -> Result<()> {
     let mut rle = RleOutput::new(output_len, emit);
     let mut window = [0u8; CIRCSIZE];
     let mut at = 0usize;
@@ -1079,7 +1083,7 @@ fn lzh_to(input: &[u8], output_len: usize, emit: impl FnMut(u8)) -> Result<()> {
         let block_start = reader.pos;
         let mut block = 0;
 
-        while block < BLOCK_SIZE && rle.remaining > 0 {
+        while block < block_size && rle.remaining > 0 {
             if reader.bit()? != 0 {
                 let byte = literals.decode(&mut reader)? as u8;
                 window[at % CIRCSIZE] = byte;
@@ -1228,13 +1232,19 @@ mod tests {
     #[test]
     fn lzh_block_of_odd_length_is_followed_by_three_bytes() {
         let (packed, plain) = two_blocks(0, 3);
-        assert_eq!(decompress_rle_lzh(&packed, plain.len()).unwrap(), plain);
+        assert_eq!(
+            decompress_rle_lzh(&packed, plain.len(), BLOCK_SIZE).unwrap(),
+            plain
+        );
     }
 
     #[test]
     fn lzh_block_of_even_length_is_followed_by_two_bytes() {
         let (packed, plain) = two_blocks(2, 2);
-        assert_eq!(decompress_rle_lzh(&packed, plain.len()).unwrap(), plain);
+        assert_eq!(
+            decompress_rle_lzh(&packed, plain.len(), BLOCK_SIZE).unwrap(),
+            plain
+        );
     }
 
     #[test]
@@ -1251,14 +1261,17 @@ mod tests {
         bits.push(0, 6);
         packed.extend_from_slice(&bits.bytes);
         plain.extend_from_slice(&[0, 1, 2]);
-        assert_eq!(decompress_rle_lzh(&packed, plain.len()).unwrap(), plain);
+        assert_eq!(
+            decompress_rle_lzh(&packed, plain.len(), BLOCK_SIZE).unwrap(),
+            plain
+        );
     }
 
     #[test]
     fn lzh_rejects_an_oversubscribed_code_table() {
         // Three codes of length 1.
         let input = [2, 0x11, 0x10, 0, 0, 0, 0];
-        assert!(decompress_rle_lzh(&input, 100).is_err());
+        assert!(decompress_rle_lzh(&input, 100, BLOCK_SIZE).is_err());
     }
 
     #[test]
@@ -1266,7 +1279,7 @@ mod tests {
         let (packed, plain) = two_blocks(0, 3);
         for cut in [0, 1, 100, 134, 5000, packed.len() - 1] {
             assert!(
-                decompress_rle_lzh(&packed[..cut], plain.len()).is_err(),
+                decompress_rle_lzh(&packed[..cut], plain.len(), BLOCK_SIZE).is_err(),
                 "cut at {cut}"
             );
         }

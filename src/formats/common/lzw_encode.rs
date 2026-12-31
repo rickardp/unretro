@@ -51,6 +51,9 @@ pub(crate) struct Encoder<'a> {
     max_width: u32,
     table_limit: u32,
     prefix: Option<u32>,
+    // Length of the string of `prefix`, and how long one may get.
+    length: usize,
+    longest: usize,
     block: bool,
 }
 
@@ -68,8 +71,17 @@ impl<'a> Encoder<'a> {
             max_width,
             table_limit: 1 << max_width,
             prefix: None,
+            length: 0,
+            longest: usize::MAX,
             block,
         }
+    }
+
+    // Each code then stands for at most `longest` bytes.
+    #[cfg(any(feature = "dos", feature = "macintosh"))]
+    pub(crate) const fn with_longest(mut self, longest: usize) -> Self {
+        self.longest = longest;
+        self
     }
 
     pub(crate) fn finish(mut self) -> io::Result<()> {
@@ -84,9 +96,12 @@ impl Write for Encoder<'_> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         for &byte in bytes {
             if let Some(prefix) = self.prefix {
-                if let Some(&code) = self.dictionary.get(&(prefix, byte)) {
-                    self.prefix = Some(code);
-                    continue;
+                if self.length < self.longest {
+                    if let Some(&code) = self.dictionary.get(&(prefix, byte)) {
+                        self.prefix = Some(code);
+                        self.length += 1;
+                        continue;
+                    }
                 }
                 self.codes.emit(prefix)?;
                 // The decoder inserts its entry one code later than this encoder.
@@ -112,6 +127,7 @@ impl Write for Encoder<'_> {
                 }
             }
             self.prefix = Some(u32::from(byte));
+            self.length = 1;
         }
         Ok(bytes.len())
     }

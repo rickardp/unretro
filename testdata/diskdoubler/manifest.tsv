@@ -1,0 +1,51 @@
+fixture	path	size	fnv64
+dda.dd	dda	12	b4119224f263afe6
+dda.dd	dda/..namedfork/rsrc	332	dc38f182fd4533c1
+ddb.dd	ddb	12	b4119224f263afe6
+ddb.dd	ddb/..namedfork/rsrc	332	dc38f182fd4533c1
+ads.dd	ads	12	b4119224f263afe6
+ads.dd	ads/..namedfork/rsrc	332	dc38f182fd4533c1
+ad.dd	ad	12	b4119224f263afe6
+ad.dd	ad/..namedfork/rsrc	332	dc38f182fd4533c1
+dd1.dd	dd1	12	b4119224f263afe6
+dd1.dd	dd1/..namedfork/rsrc	332	dc38f182fd4533c1
+dd2.dd	dd2	12	b4119224f263afe6
+dd2.dd	dd2/..namedfork/rsrc	332	dc38f182fd4533c1
+dd3.dd	dd3	12	b4119224f263afe6
+dd3.dd	dd3/..namedfork/rsrc	332	dc38f182fd4533c1
+ddar.dd.hqx	Test Image	0	cbf29ce484222325
+ddar.dd.hqx	Test Image/..namedfork/rsrc	9134	46aa78739fa1e344
+ddar.dd.hqx	Test Text	11	1b507107bc4a618f
+ddar.dd.hqx	Test Text/..namedfork/rsrc	332	6462b0a555159b33
+ddar.dd.hqx	testfile.jpg	220	e09ac051487336aa
+ddar.dd.hqx	testfile.PICT	2694	57ce196a1eb2a911
+ddar.dd.hqx	testfile.PICT/..namedfork/rsrc	44549	f47af39dcc501879
+ddar.dd.hqx	testfile.png	87	a565ce1ca42c0e6b
+ddar.dd.hqx	testfile.TIF	1738	1a9322a22786f451
+ddar.dd.hqx	testfile.TIF/..namedfork/rsrc	44549	ef03cabca6840b01
+ddar.dd.hqx	testfile.txt	12	b4119224f263afe6
+ddar.dd.hqx	testfile.txt/..namedfork/rsrc	332	dc38f182fd4533c1
+dda2.dd.hqx	sources/Test Image	0	cbf29ce484222325
+dda2.dd.hqx	sources/Test Image/..namedfork/rsrc	9134	46aa78739fa1e344
+dda2.dd.hqx	sources/Test Text	11	1b507107bc4a618f
+dda2.dd.hqx	sources/Test Text/..namedfork/rsrc	332	6462b0a555159b33
+dda2.dd.hqx	sources/testfile.jpg	220	e09ac051487336aa
+dda2.dd.hqx	sources/testfile.PICT	2694	57ce196a1eb2a911
+dda2.dd.hqx	sources/testfile.PICT/..namedfork/rsrc	44549	f47af39dcc501879
+dda2.dd.hqx	sources/testfile.png	87	a565ce1ca42c0e6b
+dda2.dd.hqx	sources/testfile.TIF	1738	1a9322a22786f451
+dda2.dd.hqx	sources/testfile.TIF/..namedfork/rsrc	44549	ef03cabca6840b01
+dda2.dd.hqx	sources/testfile.txt	12	b4119224f263afe6
+dda2.dd.hqx	sources/testfile.txt/..namedfork/rsrc	332	dc38f182fd4533c1
+split.dd.1.hqx	sources/Test Image	0	cbf29ce484222325
+split.dd.1.hqx	sources/Test Image/..namedfork/rsrc	9134	46aa78739fa1e344
+split.dd.1.hqx	sources/Test Text	11	1b507107bc4a618f
+split.dd.1.hqx	sources/Test Text/..namedfork/rsrc	332	6462b0a555159b33
+split.dd.1.hqx	sources/testfile.jpg	220	e09ac051487336aa
+split.dd.1.hqx	sources/testfile.PICT	2694	57ce196a1eb2a911
+split.dd.1.hqx	sources/testfile.PICT/..namedfork/rsrc	44549	f47af39dcc501879
+split.dd.1.hqx	sources/testfile.png	87	a565ce1ca42c0e6b
+split.dd.1.hqx	sources/testfile.TIF	1738	1a9322a22786f451
+split.dd.1.hqx	sources/testfile.TIF/..namedfork/rsrc	44549	ef03cabca6840b01
+split.dd.1.hqx	sources/testfile.txt	12	b4119224f263afe6
+split.dd.1.hqx	sources/testfile.txt/..namedfork/rsrc	332	dc38f182fd4533c1

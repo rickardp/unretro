@@ -7,6 +7,8 @@
 //!   boot images, multi-session, raw 2352-byte sectors)
 //! - **RAR** - Widely-used archive format (RAR 1.3 to 7)
 //! - **ARJ** - ARJ archives (methods 0-4)
+//! - **ARC** - SEA ARC, PKARC, NoGate PAK and RISC OS Spark (all methods)
+//! - **ZOO** - ZOO archives (all methods)
 //! - **`FreeArc`** - `FreeArc` archives and self-extractors (all built-in methods)
 //! - **7z** - `7z` archives, volumes and self-extractors
 //! - **CAB** - Microsoft cabinets, multi-cabinet sets and self-extractors
@@ -18,6 +20,7 @@
 
 use crate::compat::{String, ToString};
 
+pub mod arc;
 pub mod arj;
 pub mod cab;
 pub mod cue;
@@ -35,6 +38,7 @@ pub mod nsis;
 pub mod sevenzip;
 pub mod udf;
 pub mod wise;
+pub mod zoo;
 
 mod cdtext;
 pub(crate) mod exe;

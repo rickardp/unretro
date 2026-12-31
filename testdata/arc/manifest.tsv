@@ -1,0 +1,24 @@
+archive	path	method	size	crc16
+small.arc	M1.TXT	stored	47	4EEE
+small.arc	M2.TXT	stored	47	4EEE
+small.arc	M3.BIN	packed	26	53DD
+small.arc	M4.BIN	squeezed	26	53DD
+small.arc	M5.TXT	crunched	47	4EEE
+small.arc	M6.BIN	crunched	26	53DD
+small.arc	M7.BIN	crunched	26	53DD
+small.arc	M8.BIN	crunched	26	53DD
+small.arc	M9.BIN	squashed	26	53DD
+small.pak	CRUSHED.BIN	crushed	26	53DD
+small.pak	DIR/DISTILL.TXT	distilled	47	4EEE
+small.pak	SPACES.TXT	distilled	50	FB6A
+small7.arc	Trimmed member.bin	trimmed	26	53DD
+small7.arc	DIR/INNER.TXT	trimmed	47	4EEE
+small.spk	Dir/Text	compressed	47	4EEE
+small.spk	Data	crunched	26	53DD
+small.spk	Old	stored	47	4EEE
+crunched.arc	M5.BIN	crunched	129000	280E
+crunched.arc	M6.BIN	crunched	129000	280E
+crunched.arc	M7.BIN	crunched	129000	280E
+crushed.pak	BIG.BIN	crushed	129000	280E
+trimmed.arc	TEXT.TXT	trimmed	40000	6949
+distilled.pak	TEXT.TXT	distilled	20040	487C

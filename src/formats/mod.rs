@@ -3,10 +3,11 @@
 //! Formats are organized into categories:
 //!
 //! - **common** - Always included formats (`ZIP`, `GZIP`, `BZIP2`, `Zstandard`)
-//! - **macintosh** - Classic Macintosh formats (`HFS`, `StuffIt`, `BinHex`, `MacBinary`)
+//! - **macintosh** - Classic Macintosh formats (`HFS`, `StuffIt`, `StuffIt X`, `PackIt`,
+//!   `DiskDoubler`, `BinHex`, `MacBinary`)
 //! - **amiga** - Amiga formats (`LHA`, `ADF`, `RDB`, `DMS`)
 //! - **game** - Game-specific formats (`SCUMM`)
-//! - **dos** - DOS/PC formats (`FAT`, `MBR`, `GPT`, `ISO 9660`, `RAR`, `ARJ`, `CUE/BIN`, `NRG`)
+//! - **dos** - DOS/PC formats (`FAT`, `MBR`, `GPT`, `ISO 9660`, `RAR`, `ARJ`, `ARC`, `ZOO`, `CUE/BIN`, `NRG`)
 //! - **next** - NeXT / BSD formats (NeXT disklabel, `UFS`)
 //! - **beos** - BeOS formats (`BFS`)
 //! - **lisa** - Apple Lisa formats (Lisa file system)
@@ -16,7 +17,8 @@ pub mod common;
 #[cfg(feature = "macintosh")]
 pub mod macintosh;
 
-#[cfg(feature = "amiga")]
+// ARC and ZOO use the LHA decoders.
+#[cfg(any(feature = "amiga", feature = "dos"))]
 pub mod amiga;
 
 #[cfg(feature = "game")]
@@ -36,6 +38,9 @@ pub mod lisa;
 
 #[cfg(any(feature = "macintosh", feature = "dos"))]
 pub(crate) mod cd_sector;
+
+#[cfg(any(feature = "macintosh", feature = "dos"))]
+pub(crate) mod members;
 
 #[cfg(all(feature = "macintosh", feature = "dos"))]
 pub(crate) mod hybrid;

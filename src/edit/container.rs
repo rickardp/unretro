@@ -413,10 +413,39 @@ impl ArchiveNode {
             Some(ContainerFormat::Arj) => Box::new(
                 crate::formats::dos::arj::edit::ArjEditor::open_limited(bytes, &mut budget)?,
             ),
+            #[cfg(feature = "dos")]
+            Some(ContainerFormat::Arc) => Box::new(
+                crate::formats::dos::arc::edit::ArcEditor::open_limited(bytes, name, &mut budget)?,
+            ),
+            // Without members only the name tells the format.
+            #[cfg(feature = "dos")]
+            None if crate::formats::dos::arc::edit::is_empty_archive(name, bytes) => Box::new(
+                crate::formats::dos::arc::edit::ArcEditor::open_limited(bytes, name, &mut budget)?,
+            ),
+            #[cfg(feature = "dos")]
+            Some(ContainerFormat::Zoo) => Box::new(
+                crate::formats::dos::zoo::edit::ZooEditor::open_limited(bytes, &mut budget)?,
+            ),
             #[cfg(feature = "macintosh")]
             Some(ContainerFormat::StuffIt) => Box::new(
                 crate::formats::macintosh::stuffit::edit::Editor::open(bytes, &mut budget)?,
             ),
+            #[cfg(feature = "macintosh")]
+            Some(ContainerFormat::StuffItX) => Box::new(
+                crate::formats::macintosh::stuffitx::edit::Editor::open(bytes, &mut budget)?,
+            ),
+            #[cfg(feature = "macintosh")]
+            Some(ContainerFormat::PackIt) => Box::new(
+                crate::formats::macintosh::packit::edit::Editor::open(bytes, &mut budget)?,
+            ),
+            #[cfg(feature = "macintosh")]
+            Some(ContainerFormat::DiskDoubler) => {
+                Box::new(crate::formats::macintosh::diskdoubler::edit::Editor::open(
+                    bytes,
+                    name,
+                    &mut budget,
+                )?)
+            }
             #[cfg(feature = "macintosh")]
             Some(ContainerFormat::CompactPro) => Box::new(
                 crate::formats::macintosh::compactpro::edit::CompactProEditor::open(
@@ -1377,10 +1406,38 @@ impl ArchiveNode {
                 self.changes.insert(index, Edit::Container(Box::new(child)));
                 return self.entered_child(index, path);
             }
+            #[cfg(feature = "macintosh")]
+            self.check_self_expanding(path, &source[range.clone()])?;
             let child = Self::open(source, range, location, self.depth - 1, budget)?;
             self.changes.insert(index, Edit::Container(Box::new(child)));
         }
         self.entered_child(index, path)
+    }
+
+    // Such a file is an application, whose data fork holds an archive.
+    #[cfg(feature = "macintosh")]
+    fn check_self_expanding(&self, path: &str, data: &[u8]) -> Result<()> {
+        use crate::formats::macintosh::diskdoubler;
+        if !diskdoubler::is_diskdoubler_file(data) {
+            return Ok(());
+        }
+        match self.read_inner(&format!("{path}{FORK_SUFFIX}")) {
+            Ok(fork) if diskdoubler::edit::has_program(&fork) => {
+                Err(diskdoubler::edit::self_expanding())
+            }
+            Ok(_) => Ok(()),
+            // There is none; `Conflict` comes from formats without forks.
+            Err(Error::Edit(err))
+                if matches!(
+                    err.kind,
+                    EditErrorKind::NotFound | EditErrorKind::Conflict | EditErrorKind::InvalidPath
+                ) =>
+            {
+                Ok(())
+            }
+            // It may hold the program.
+            Err(err) => Err(err),
+        }
     }
 
     fn entered_child(&mut self, index: usize, path: &str) -> Result<&mut Self> {

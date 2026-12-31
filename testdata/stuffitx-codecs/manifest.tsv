@@ -1,0 +1,27 @@
+file	method	size	crc32	contents
+b0.bin	0	0	00000000	empty
+b1.bin	0	11	17eaf9b7	worked example of brimstone.md
+b2.bin	0	1200	5da88bff	W(1200), e = 13, M = 4: no restart
+b3.bin	0	1200	f1269b00	W(500), N(200), 300 zero bytes, W(200, seed 9); e = 12, M = 4: 7 restarts, splits, rescaling, a context falling back to binary, the clamp of coder A
+b4.bin	0	320	23f59770	B4 input; e = 16, M = 2: rescaling, dropped states, shrinking an array into a freed block
+c0.bin	1	0	00000000	empty
+c1.bin	1	11	17eaf9b7	abracadabra, S = 112
+c2.bin	1	500	4969fa2a	W(500) in blocks of 300 and 200, S = 253; run-flag rule
+c3.bin	1	801	58a499d6	K(200), 400 zero bytes, A, 200 zero bytes
+d0.bin	2	0	00000000	empty
+d1.bin	2	11	17eaf9b7	one match
+d2.bin	2	700	5c7f6f73	W(700), distances up to 503
+d3.bin	2	1301	bcadefc5	D3 input; long repeats with D0, D1 and D2, lengths up to 272
+d4.bin	2	300	e02e024e	N(300, seed 7) with each byte mod 4: single repeated bytes, D1 to D3
+i1.bin	6	11	17eaf9b7	BWT, plain
+i2.bin	6	600	d0421579	W(600) in blocks of 400 and 200; BWT, plain
+i3.bin	6	600	d0421579	W(600); BWT, adaptive
+i4.bin	6	600	d0421579	W(600); ST4, plain
+i5.bin	6	860	da1a2699	W(300), 500 zero bytes, K(60); ST4, adaptive, unusual parameters 3 5 7 2 3 4 5 6 1
+i6.bin	6	11	17eaf9b7	raw block
+i7.bin	6	640	de814a5d	N(640); BWT, adaptive
+m1.bin	3	700	5c7f6f73	W(700), dynamic block
+m2.bin	3	44	effe87eb	abracadabra four times, fixed block
+m3.bin	3	11	17eaf9b7	stored block
+s1.bin	5	11	17eaf9b7	K = B4
+x1.bin	4	766	2f12078c	W(200, seed 3) by Cyanide, W(300, seed 4) by Darkhorse, stored by mode 0, W(260, seed 5) by Brimstone

@@ -63,15 +63,19 @@ use crate::formats::macintosh::pbzx::{PbzxContainer, is_pbzx_file};
 #[cfg(feature = "macintosh")]
 use crate::formats::macintosh::stuffit::{StuffItContainer, is_stuffit_archive};
 #[cfg(feature = "macintosh")]
+use crate::formats::macintosh::stuffitx::{self, is_stuffitx_archive, is_stuffitx_self_extractor};
+#[cfg(feature = "macintosh")]
 use crate::formats::macintosh::{
     ResourceForkContainer,
     apm::{ApmContainer, is_apm_image},
     apple_double,
     compactpro::{self, CompactProContainer, is_compactpro_archive},
+    diskdoubler::{self, is_diskdoubler_file, split},
     hfs::{HfsContainer, is_hfs_image},
     macbinary::{
         AppleSingleContainer, MacBinaryContainer, is_apple_single_file, is_macbinary_file,
     },
+    packit::{self, is_encrypted_packit_archive, is_packit_archive},
     resource_fork::{BareResourceForkContainer, RESOURCE_FORK_SUFFIX, ResourceFork},
 };
 #[cfg(feature = "macintosh")]
@@ -102,6 +106,8 @@ use crate::formats::game::wolf3d::{Wolf3dContainer, is_wolf3d_file};
 #[cfg(feature = "game")]
 use crate::formats::game::imuse_bundle::{ImuseBundleContainer, is_imuse_bundle};
 
+#[cfg(feature = "dos")]
+use crate::formats::dos::arc::{self, is_arc_archive, is_arc_self_extractor};
 #[cfg(feature = "dos")]
 use crate::formats::dos::arj::{self, ArjContainer, is_arj_archive, is_arj_self_extractor};
 #[cfg(feature = "dos")]
@@ -144,6 +150,9 @@ use crate::formats::macintosh::{
     vise::{self, InstallerViseContainer, is_installer_vise},
     xar::{XarContainer, is_xar_archive},
 };
+
+#[cfg(feature = "dos")]
+use crate::formats::dos::zoo::{self, is_zoo_archive, is_zoo_self_extractor};
 
 #[cfg(feature = "dos")]
 use crate::formats::dos::cue::{self, CueBinContainer, is_cue_sheet};
@@ -300,8 +309,8 @@ pub struct VisitReport {
     /// Recoverable and hard diagnostics emitted during traversal.
     pub diagnostics: Vec<TraversalDiagnostic>,
     /// Full paths of the folders in which nothing is stored, for ZIP, TAR,
-    /// cpio, xar, LHA, ARJ, RAR, `7z`, StuffIt, CompactPro, Installer VISE and
-    /// FAT. Files that could not be read, links and devices count as contents,
+    /// cpio, xar, LHA, ARJ, RAR, `7z`, StuffIt, StuffIt X, CompactPro, DiskDoubler,
+    /// Installer VISE, ARC and FAT. Files that could not be read, links and devices count as contents,
     /// although they are not visited. With a path filter, only folders equal
     /// to or below it are listed.
     ///
@@ -907,6 +916,22 @@ impl Loader {
                     }
 
                     #[cfg(all(feature = "macintosh", feature = "std"))]
+                    if is_split_part(format, source.as_slice()) {
+                        let name = path.file_name().and_then(|name| name.to_str());
+                        let container = open_split_part(
+                            source.as_slice(),
+                            name.unwrap_or_default(),
+                            &path_str,
+                            self.max_depth,
+                            &|name, take| {
+                                let part = read_volume(&path.with_file_name(name));
+                                part.map(|part| take(&part)).is_some()
+                            },
+                        )?;
+                        return Ok((Some(source), container));
+                    }
+
+                    #[cfg(all(feature = "macintosh", feature = "std"))]
                     if matches!(
                         format,
                         Some(ContainerFormat::InstallerVise | ContainerFormat::AppleTome)
@@ -1365,6 +1390,10 @@ where
     let reloads = core::cell::RefCell::new(Reloads::new());
     #[cfg(feature = "macintosh")]
     let unread_sidecars = core::cell::RefCell::new(crate::compat::FastMap::<String, ()>::default());
+    // Whether the split files seen so far can be joined.
+    #[cfg(feature = "macintosh")]
+    let split_sets =
+        core::cell::RefCell::new(crate::compat::FastMap::<split::SetKey, bool>::default());
     #[cfg(feature = "macintosh")]
     let is_root_fork = is_root_container
         && matches!(
@@ -1455,12 +1484,35 @@ where
         // An earlier segment of a Compact Pro set is read through the last
         // one, which holds the index.
         #[cfg(feature = "macintosh")]
+        let mut is_unjoined = false;
+        // Set for one part of the set only.
+        #[cfg(feature = "macintosh")]
+        let mut split_problem = None;
+        #[cfg(feature = "macintosh")]
         if depth > 1 {
             if let Some(rel) = extract_relative_path(entry.path, &prefix) {
                 if compactpro::is_read_through_later_segment(&rel, entry.data, &|name| {
                     container.read_file(name).map(Cow::into_owned)
                 }) {
                     return Ok(true);
+                }
+                // The parts of a split DiskDoubler file through the first one,
+                // if all are there and sound.
+                if let Some((set, is_later)) =
+                    split::set_of(&rel, entry.data).filter(|_| !container.is_opaque(entry))
+                {
+                    let known = split_sets.borrow().get(&set).copied();
+                    let is_sound = known.unwrap_or_else(|| {
+                        split_problem = split::problem(&rel, entry.data, &|name, take| {
+                            container.read_file(name).map(|part| take(&part)).is_some()
+                        });
+                        split_sets.borrow_mut().insert(set, split_problem.is_none());
+                        split_problem.is_none()
+                    });
+                    if is_sound && is_later {
+                        return Ok(true);
+                    }
+                    is_unjoined = !is_sound;
                 }
             }
         }
@@ -1544,6 +1596,9 @@ where
         // parsed AppleDouble resource fork.
         let detected_format = {
             let opaque = container.is_opaque(entry);
+            // Left as the file it is, so that it can be joined later.
+            #[cfg(feature = "macintosh")]
+            let opaque = opaque || is_unjoined && entry.data.starts_with(split::MAGIC);
             let base = if opaque {
                 None
             } else {
@@ -1559,8 +1614,15 @@ where
                         || ad_resource_fork
                             .as_deref()
                             .is_some_and(crate::formats::macintosh::hfs::is_ndif_resource_fork);
+                    let type_code = ad_metadata_override
+                        .as_ref()
+                        .or(entry.metadata)
+                        .and_then(|metadata| metadata.type_code);
                     if has_ndif {
                         Some(ContainerFormat::Hfs)
+                    } else if type_code == Some(*b"PIT ") && is_encrypted_packit_archive(entry.data)
+                    {
+                        Some(ContainerFormat::PackIt)
                     } else {
                         base
                     }
@@ -1624,6 +1686,15 @@ where
         } else {
             true
         };
+
+        #[cfg(feature = "macintosh")]
+        if let Some(problem) = split_problem.take_if(|_| recurse && !is_container) {
+            report.push_diagnostic(
+                TraversalDiagnosticCode::NestedContainerOpenFailed,
+                entry.path,
+                format!("{}: {problem}", split::LABEL),
+            );
+        }
 
         // Recurse into containers AFTER calling visitor, based on return value.
         let mut own_nesting = None;
@@ -1690,7 +1761,14 @@ where
                     .transpose()
                 });
                 #[cfg(not(feature = "dos"))]
-                let cue: Option<Result<Box<dyn Container>>> = None;
+                let cue: Option<Result<Box<dyn Container + '_>>> = None;
+                #[cfg(feature = "macintosh")]
+                let cue = cue.or_else(|| {
+                    (is_unjoined && is_split_part(detected_format, entry.data)).then(|| {
+                        let problem = split_problem.take();
+                        split::open_unjoined(entry.data, entry.path, depth - 1, problem)
+                    })
+                });
                 cue.unwrap_or_else(|| {
                     open_container_internal_with_siblings(
                         entry.data,
@@ -2335,6 +2413,21 @@ fn open_detached(
             depth,
         )?)),
         #[cfg(feature = "macintosh")]
+        Some(ContainerFormat::StuffItX) => {
+            Ok(Box::new(stuffitx::open(data, prefix.to_string(), depth)?))
+        }
+        #[cfg(feature = "macintosh")]
+        Some(ContainerFormat::PackIt) => {
+            Ok(Box::new(packit::open(data, prefix.to_string(), depth)?))
+        }
+        #[cfg(feature = "macintosh")]
+        Some(ContainerFormat::DiskDoubler) => Ok(Box::new(diskdoubler::open(
+            data,
+            prefix.to_string(),
+            depth,
+            last_path_component(path),
+        )?)),
+        #[cfg(feature = "macintosh")]
         Some(ContainerFormat::InstallerVise | ContainerFormat::AppleTome) => open_mac_installer(
             data,
             path,
@@ -2466,6 +2559,15 @@ fn open_detached(
             None
         })?
         .ok_or_else(|| Error::invalid_format("Not an installer archive")),
+        #[cfg(feature = "dos")]
+        Some(ContainerFormat::Arc) => Ok(Box::new(arc::open(
+            data,
+            prefix.to_string(),
+            depth,
+            last_path_component(path),
+        )?)),
+        #[cfg(feature = "dos")]
+        Some(ContainerFormat::Zoo) => Ok(Box::new(zoo::open(data, prefix.to_string(), depth)?)),
         #[cfg(feature = "dos")]
         Some(ContainerFormat::FreeArc) => Ok(Box::new(FreeArcContainer::from_bytes(
             data,
@@ -2619,6 +2721,11 @@ where
     #[cfg(feature = "macintosh")]
     {
         let format = pre_detected_format.or_else(|| detect_format(path, Some(data)));
+        if is_split_part(format, data) {
+            return open_split_part(data, path, prefix, depth, &|name, take| {
+                get_sibling(name).map(|part| take(&part)).is_some()
+            });
+        }
         if matches!(
             format,
             Some(ContainerFormat::InstallerVise | ContainerFormat::AppleTome)
@@ -2695,6 +2802,38 @@ where
 
     // For other formats, just use the normal open
     open_container_internal(data, path, prefix, depth, options, pre_detected_format)
+}
+
+// A part of a file split by DiskDoubler, which may be in a wrapper.
+#[cfg(feature = "macintosh")]
+fn is_split_part(format: Option<ContainerFormat>, data: &[u8]) -> bool {
+    matches!(
+        format,
+        Some(
+            ContainerFormat::DiskDoubler
+                | ContainerFormat::BinHex
+                | ContainerFormat::MacBinary
+                | ContainerFormat::AppleSingle
+        )
+    ) && split::is_part(data)
+}
+
+// The file whose part this is, or just the content of the wrapper.
+#[cfg(feature = "macintosh")]
+fn open_split_part(
+    data: &[u8],
+    path: &str,
+    prefix: &str,
+    depth: u32,
+    siblings: &split::Siblings<'_>,
+) -> Result<Box<dyn Container>> {
+    if !data.starts_with(split::MAGIC) {
+        if let Some(problem) = split::problem(path, data, siblings) {
+            return split::open_unjoined(data, prefix, depth, Some(problem));
+        }
+    }
+    let opened = split::open(data, prefix.to_string(), depth, path, siblings)?;
+    Ok(Box::new(opened))
 }
 
 // The file at a full path, if it has at most as many bytes as given and its
@@ -3233,6 +3372,20 @@ pub fn detect_format(path: &str, data: Option<&[u8]>) -> Option<ContainerFormat>
         return Some(ContainerFormat::Nrg);
     }
 
+    // A marker and a checked header at the start. Stored data can imitate every
+    // signature elsewhere in the file, such as those of HFS and TAR.
+    #[cfg(feature = "macintosh")]
+    if is_packit_archive(data) {
+        return Some(ContainerFormat::PackIt);
+    }
+
+    // A compressed file may keep the name of its content, and a stored ZIP
+    // archive its directory at the end.
+    #[cfg(feature = "macintosh")]
+    if is_diskdoubler_file(data) {
+        return Some(ContainerFormat::DiskDoubler);
+    }
+
     // If we have an extension hint, try that format first (optimistic probe)
     if let Some(hint) = ext_hint {
         match hint {
@@ -3298,6 +3451,18 @@ pub fn detect_format(path: &str, data: Option<&[u8]>) -> Option<ContainerFormat>
             #[cfg(feature = "macintosh")]
             ContainerFormat::StuffIt => try_format!(is_stuffit_archive, ContainerFormat::StuffIt),
             #[cfg(feature = "macintosh")]
+            ContainerFormat::StuffItX => {
+                try_format!(is_stuffitx_archive, ContainerFormat::StuffItX);
+            }
+            #[cfg(feature = "macintosh")]
+            ContainerFormat::PackIt => {
+                try_format!(is_encrypted_packit_archive, ContainerFormat::PackIt);
+            }
+            #[cfg(feature = "macintosh")]
+            ContainerFormat::DiskDoubler => {
+                try_format!(is_diskdoubler_file, ContainerFormat::DiskDoubler);
+            }
+            #[cfg(feature = "macintosh")]
             ContainerFormat::CompactPro => {
                 try_format!(is_compactpro_archive, ContainerFormat::CompactPro);
             }
@@ -3360,8 +3525,19 @@ pub fn detect_format(path: &str, data: Option<&[u8]>) -> Option<ContainerFormat>
             }
             #[cfg(feature = "dos")]
             ContainerFormat::FreeArc => {
-                try_format!(is_freearc_archive, ContainerFormat::FreeArc)
+                try_format!(is_freearc_archive, ContainerFormat::FreeArc);
+                if is_arc_archive(path, data) {
+                    return Some(ContainerFormat::Arc);
+                }
             }
+            #[cfg(feature = "dos")]
+            ContainerFormat::Arc => {
+                if is_arc_archive(path, data) {
+                    return Some(ContainerFormat::Arc);
+                }
+            }
+            #[cfg(feature = "dos")]
+            ContainerFormat::Zoo => try_format!(is_zoo_archive, ContainerFormat::Zoo),
             // A cue sheet is plain text without a magic number, so it is
             // only probed under its own extension.
             #[cfg(feature = "dos")]
@@ -3505,6 +3681,12 @@ pub fn detect_format(path: &str, data: Option<&[u8]>) -> Option<ContainerFormat>
         if is_stuffit_archive(data) {
             return Some(ContainerFormat::StuffIt);
         }
+        if is_stuffitx_archive(data) {
+            return Some(ContainerFormat::StuffItX);
+        }
+        if is_diskdoubler_file(data) {
+            return Some(ContainerFormat::DiskDoubler);
+        }
         if is_compactpro_archive(data) {
             return Some(ContainerFormat::CompactPro);
         }
@@ -3618,11 +3800,28 @@ pub fn detect_format(path: &str, data: Option<&[u8]>) -> Option<ContainerFormat>
         if is_installshield_cabinet(data) {
             return Some(ContainerFormat::InstallShieldCab);
         }
+        if is_zoo_archive(data) {
+            return Some(ContainerFormat::Zoo);
+        }
+        // No magic number, only a chain of plausible headers.
+        if is_arc_archive(path, data) {
+            return Some(ContainerFormat::Arc);
+        }
     }
 
     #[cfg(all(feature = "amiga", not(feature = "dos")))]
     if is_lha_self_extractor(data) {
         return Some(ContainerFormat::Lha);
+    }
+
+    #[cfg(feature = "dos")]
+    {
+        if is_zoo_self_extractor(data) {
+            return Some(ContainerFormat::Zoo);
+        }
+        if is_arc_self_extractor(path, data) {
+            return Some(ContainerFormat::Arc);
+        }
     }
 
     // Likewise, and before ZIP: this archive may end with a stored one.
@@ -3663,6 +3862,12 @@ pub fn detect_format(path: &str, data: Option<&[u8]>) -> Option<ContainerFormat>
     #[cfg(feature = "dos")]
     if is_embedded_sevenzip_archive(data) {
         return Some(ContainerFormat::SevenZip);
+    }
+    // Searched for in the whole program, so it may be a stored member of any
+    // archive above.
+    #[cfg(feature = "macintosh")]
+    if is_stuffitx_self_extractor(data) {
+        return Some(ContainerFormat::StuffItX);
     }
 
     // Only when nothing claims the bytes as they are.

@@ -193,6 +193,54 @@ impl Budget {
     }
 }
 
+// How a stream that carries its own end mark came to an end.
+#[cfg(feature = "dos")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StreamEnd {
+    Marked,
+    // It goes on behind the `limit` bytes in `data`.
+    OverLimit,
+    // Cut off or corrupt behind `data`.
+    Broken,
+}
+
+#[cfg(feature = "dos")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MarkedStream {
+    pub data: Vec<u8>,
+    pub end: StreamEnd,
+}
+
+#[cfg(feature = "dos")]
+impl MarkedStream {
+    fn new(window: Window, end: StreamEnd) -> Self {
+        let mut data = window.into_output();
+        // `limit`, for which there is room, may be far above the length.
+        if data.capacity() / 2 > data.len() {
+            data.shrink_to_fit();
+        }
+        Self { data, end }
+    }
+}
+
+// ZOO method 2 (docs/zoo/README.md 3.3): "-lh5-" up to a block count of 0.
+// An error only if `limit` is above the crate's output limit.
+#[cfg(feature = "dos")]
+pub(crate) fn decode_lh5_marked(packed: &[u8], limit: usize) -> Result<MarkedStream> {
+    let mut window = lhstatic::window(lhstatic::Variant::Lh5, 0x20, limit)?;
+    let end = lhstatic::decode_marked(packed, &mut window);
+    Ok(MarkedStream::new(window, end))
+}
+
+// The LZ stage of ARC method 10, "trimmed" (docs/arc/README.md 3.8). The
+// result is still run-length coded.
+#[cfg(feature = "dos")]
+pub(crate) fn decode_trimmed(packed: &[u8], limit: usize) -> Result<MarkedStream> {
+    let mut window = Window::with_fill(4096, 0, limit)?;
+    let end = lhdyn::decode_trimmed(packed, &mut window);
+    Ok(MarkedStream::new(window, end))
+}
+
 // Unpacked bytes of one entry of the archive `data` (the slice `parse` was
 // given), or the entry error. Empty for directories and symbolic links.
 // An entry whose declared length is above what `budget` has left is not
@@ -341,6 +389,18 @@ fn limit_exceeded() -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // An archive can have thousands of such members.
+    #[cfg(feature = "dos")]
+    #[test]
+    fn unused_room_is_given_back() {
+        let empty = decode_lh5_marked(&[0, 0], 1 << 20).unwrap();
+        assert_eq!((empty.data.len(), empty.end), (0, StreamEnd::Marked));
+        let cut = decode_trimmed(&[0], 1 << 20).unwrap();
+        for data in [empty.data, cut.data] {
+            assert!(data.capacity() <= 2 * data.len().max(64));
+        }
+    }
 
     fn entry(method_id: &[u8; 5], packed: &[u8], unpacked_len: u64) -> LzhEntry {
         LzhEntry {
@@ -551,5 +611,60 @@ mod tests {
     #[test]
     fn budget_never_exceeds_the_output_limit() {
         assert_eq!(Budget::new(u64::MAX).left, MAX_DECOMPRESSED_SIZE);
+    }
+}
+
+#[cfg(all(test, feature = "dos"))]
+mod marked_tests {
+    use super::*;
+
+    const CAT: &[u8] = b"the cat sat on the mat; the cat sat on the hat.";
+
+    fn hex(text: &str) -> Vec<u8> {
+        text.split_whitespace()
+            .map(|byte| u8::from_str_radix(byte, 16).unwrap())
+            .collect()
+    }
+
+    fn check(decode: fn(&[u8], usize) -> Result<MarkedStream>, packed: &[u8], expected: &[u8]) {
+        let marked = |data: &[u8], end| MarkedStream {
+            data: data.to_vec(),
+            end,
+        };
+        let ok = marked(expected, StreamEnd::Marked);
+        assert_eq!(decode(packed, expected.len()).unwrap(), ok);
+        assert_eq!(decode(packed, expected.len() + 9).unwrap(), ok);
+        for limit in 0..expected.len() {
+            let clipped = marked(&expected[..limit], StreamEnd::OverLimit);
+            assert_eq!(decode(packed, limit).unwrap(), clipped);
+        }
+        for cut in 0..packed.len() - 2 {
+            let short = decode(&packed[..cut], expected.len()).unwrap();
+            assert_eq!(short.end, StreamEnd::Broken);
+            assert!(expected.starts_with(&short.data));
+        }
+    }
+
+    #[test]
+    fn zoo_streams_end_at_an_empty_block() {
+        let eight = hex("00 02 20 04 30 50 B6 57 40 10 00 00");
+        check(decode_lh5_marked, &eight, b"AAAAAAAA");
+        let cat = hex(
+            "00 18 43 6e 69 43 70 33 da 6c b8 23 e3 19 0a 2a 50 3e 3b 81 58 60 10 29
+             37 47 0a 11 35 fe 29 bc 56 ec 33 76 2b 40 00 00",
+        );
+        check(decode_lh5_marked, &cat, CAT);
+        check(decode_lh5_marked, &[0, 0], b"");
+    }
+
+    #[test]
+    fn trimmed_streams_end_at_symbol_256() {
+        let runs = hex("E6 F3 A4 40 3B 91 CC C6 0E 32 38 13 18");
+        check(decode_trimmed, &runs, b"ABABABABA-\x90\x0C\x90\0ABAB");
+        let cat = hex(
+            "00 FA 7C 75 9E FF 6E 2E 17 FE 34 07 FB FD 5C 8E 07 7E 70 2D F1 E3 C1 13 21
+             7C 4B 36 F7 51 80",
+        );
+        check(decode_trimmed, &cat, CAT);
     }
 }

@@ -4,35 +4,7 @@
 
 use crate::error::Result;
 
-const fn table() -> [u16; 256] {
-    let mut table = [0u16; 256];
-    let mut i = 0;
-    while i < 256 {
-        let mut reg = i as u16;
-        let mut bit = 0;
-        while bit < 8 {
-            reg = if reg & 1 != 0 {
-                (reg >> 1) ^ 0xA001
-            } else {
-                reg >> 1
-            };
-            bit += 1;
-        }
-        table[i] = reg;
-        i += 1;
-    }
-    table
-}
-
-static TABLE: [u16; 256] = table();
-
-// Continues from `crc` (0 to start), so a header can be summed in pieces
-// with its own CRC field taken as zeros.
-pub(crate) fn update(crc: u16, data: &[u8]) -> u16 {
-    data.iter().fold(crc, |reg, &byte| {
-        (reg >> 8) ^ TABLE[usize::from((reg as u8) ^ byte)]
-    })
-}
+pub(crate) use crate::formats::common::crc16::arc_update as update;
 
 // Infallible; the `Result` is the signature the callers were written against.
 pub(super) fn crc16(data: &[u8]) -> Result<u16> {

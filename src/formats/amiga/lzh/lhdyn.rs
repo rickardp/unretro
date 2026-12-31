@@ -4,6 +4,8 @@
 use crate::compat::Vec;
 use crate::error::Result;
 
+#[cfg(feature = "dos")]
+use super::StreamEnd;
 use super::bits::BitReader;
 use super::truncated;
 use super::window::Window;
@@ -181,6 +183,37 @@ pub(super) fn decode_into(packed: &[u8], window: &mut Window) -> Result<()> {
         }
     }
     Ok(())
+}
+
+// The LZ stage of ARC's "trimmed": symbol 256 ends the data and the others
+// from there on are one shorter.
+#[cfg(feature = "dos")]
+pub(super) fn decode_trimmed(packed: &[u8], window: &mut Window) -> StreamEnd {
+    fn run(bits: &mut BitReader<'_>, window: &mut Window) -> Option<StreamEnd> {
+        let mut tree = Tree::new();
+        loop {
+            let symbol = tree.read_symbol(bits)?;
+            if symbol == FIRST_MATCH {
+                return Some(StreamEnd::Marked);
+            }
+            if window.is_full() {
+                return Some(StreamEnd::OverLimit);
+            }
+            tree.update(symbol);
+            if symbol < FIRST_MATCH {
+                window.push(symbol as u8).ok()?;
+                continue;
+            }
+            let distance = (read_upper(bits)? * 64 + bits.read_bits(6)?) as usize + 1;
+            let length = symbol - LENGTH_BIAS - 1;
+            let over = length > window.remaining();
+            window.copy_distance(distance, length).ok()?;
+            if over {
+                return Some(StreamEnd::OverLimit);
+            }
+        }
+    }
+    run(&mut BitReader::new(packed), window).unwrap_or(StreamEnd::Broken)
 }
 
 #[cfg(test)]

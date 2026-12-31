@@ -89,6 +89,8 @@ impl EditTransaction {
             }
             let mut file = std::fs::File::open(&path)?;
             let bytes = read_snapshot(&mut file, limits.max_input_bytes, &name)?;
+            #[cfg(all(feature = "macintosh", target_os = "macos"))]
+            check_native_fork(&path, &bytes, limits.max_input_bytes)?;
             Self::from_bytes(bytes, &name, depth, limits)
         }
     }
@@ -115,15 +117,15 @@ impl EditTransaction {
     }
 
     /// Add an empty folder to the root archive. ZIP, TAR, cpio, xar, LHA, ARJ,
-    /// RAR, 7z, StuffIt, CompactPro, FAT, ADF, HFS and HFS Plus support this; ZIP,
-    /// TAR, cpio, xar and 7z give it mode 755, except 7z archives that store no
-    /// attributes.
+    /// RAR, 7z, StuffIt, StuffIt X, CompactPro, FAT, ADF, HFS, HFS Plus and
+    /// `DiskDoubler` archives support this; ZIP, TAR, cpio, xar and 7z give it
+    /// mode 755, except 7z archives that store no attributes.
     ///
     /// `path` follows the rules of [`add`](Self::add) and has no final slash.
-    /// Missing parents stay implied, except in StuffIt, CompactPro, xar, FAT,
-    /// ADF, HFS and HFS Plus, which store them. Files can be added below the
-    /// folder in the same transaction. Fails with [`EditErrorKind::AlreadyExists`] if
-    /// there is a file or a folder of this name, also one that only its
+    /// Missing parents stay implied, except in StuffIt, StuffIt X, CompactPro,
+    /// `DiskDoubler`, xar, FAT, ADF, HFS and HFS Plus, which store them. Files can
+    /// be added below the folder in the same transaction. Fails with
+    /// [`EditErrorKind::AlreadyExists`] if there is a file or a folder of this name, also one that only its
     /// members imply. Once those members are deleted, the folder can be added
     /// to keep it.
     pub fn add_directory(&mut self, path: &str) -> Result<()> {
@@ -271,15 +273,15 @@ impl EditContainer<'_> {
     }
 
     /// Add an empty folder to this archive. ZIP, TAR, cpio, xar, LHA, ARJ,
-    /// RAR, 7z, StuffIt, CompactPro, FAT, ADF, HFS and HFS Plus support this; ZIP,
-    /// TAR, cpio, xar and 7z give it mode 755, except 7z archives that store no
-    /// attributes.
+    /// RAR, 7z, StuffIt, StuffIt X, CompactPro, FAT, ADF, HFS, HFS Plus and
+    /// `DiskDoubler` archives support this; ZIP, TAR, cpio, xar and 7z give it
+    /// mode 755, except 7z archives that store no attributes.
     ///
     /// `path` follows the rules of [`add`](Self::add) and has no final slash.
-    /// Missing parents stay implied, except in StuffIt, CompactPro, xar, FAT,
-    /// ADF, HFS and HFS Plus, which store them. Files can be added below the
-    /// folder in the same transaction. Fails with [`EditErrorKind::AlreadyExists`] if
-    /// there is a file or a folder of this name, also one that only its
+    /// Missing parents stay implied, except in StuffIt, StuffIt X, CompactPro,
+    /// `DiskDoubler`, xar, FAT, ADF, HFS and HFS Plus, which store them. Files can
+    /// be added below the folder in the same transaction. Fails with
+    /// [`EditErrorKind::AlreadyExists`] if there is a file or a folder of this name, also one that only its
     /// members imply. Once those members are deleted, the folder can be added
     /// to keep it.
     pub fn add_directory(&mut self, path: &str) -> Result<()> {
@@ -376,6 +378,25 @@ impl From<CommitError> for Error {
     fn from(error: CommitError) -> Self {
         error.error
     }
+}
+
+// A self-expanding file is an application, whose data fork holds an archive.
+#[cfg(all(feature = "macintosh", target_os = "macos"))]
+fn check_native_fork(path: &std::path::Path, data: &[u8], limit: u64) -> Result<()> {
+    use crate::formats::macintosh::diskdoubler;
+    if !diskdoubler::is_diskdoubler_file(data) {
+        return Ok(());
+    }
+    let path = path.join("..namedfork/rsrc");
+    // File systems without forks have no such path.
+    let Ok(mut file) = std::fs::File::open(&path) else {
+        return Ok(());
+    };
+    let fork = read_snapshot(&mut file, limit, &path.to_string_lossy())?;
+    if diskdoubler::edit::has_program(&fork) {
+        return Err(diskdoubler::edit::self_expanding());
+    }
+    Ok(())
 }
 
 fn read_snapshot(file: &mut std::fs::File, limit: u64, name: &str) -> Result<Vec<u8>> {
