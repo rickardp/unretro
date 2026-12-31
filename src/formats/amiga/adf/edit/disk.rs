@@ -206,7 +206,7 @@ impl<'a> Disk<'a> {
             return Err(invalid("deleted directory is not empty"));
         }
         let next = be32(header, OFF_HASH_CHAIN);
-        let name = raw_name(header, self.layout.long_names).unwrap();
+        let name = entry_name(header, self.layout.long_names).unwrap();
         let (block, at, _) = self.find_link(r.parent, name, |entry| entry == r.block);
         put32(self.header(block), at, next);
         self.touch(r.parent)?;
@@ -443,7 +443,7 @@ pub(super) fn cache_records(cache: &[u8]) -> Option<Vec<&[u8]>> {
 // Volumes with caches have the old entry layout.
 pub(super) fn cache_record(entry: &[u8]) -> Option<Vec<u8>> {
     let kind = sec_type(entry);
-    let name = raw_name(entry, false)?;
+    let name = entry_name(entry, false)?;
     let comment = usize::from(entry[OFF_COMMENT]);
     if comment > MAX_COMMENT_LEN {
         return None;

@@ -2,7 +2,7 @@
 // bits: a read that the packed bytes cannot satisfy returns `None` and
 // consumes nothing, which the caller reports as truncated input.
 
-pub(super) struct BitReader<'a> {
+pub(in crate::formats::amiga) struct BitReader<'a> {
     data: &'a [u8],
     byte: usize,
     // Bits of `data[byte]` already consumed, 0..=7.
@@ -13,7 +13,7 @@ impl<'a> BitReader<'a> {
     // Widest field `read_bits`/`peek_bits` accept; the format needs 16.
     pub(super) const MAX_FIELD: u32 = 24;
 
-    pub(super) const fn new(data: &'a [u8]) -> Self {
+    pub(in crate::formats::amiga) const fn new(data: &'a [u8]) -> Self {
         Self {
             data,
             byte: 0,
@@ -30,7 +30,7 @@ impl<'a> BitReader<'a> {
         (self.byte as u64) * 8 + u64::from(self.bit)
     }
 
-    pub(super) fn read_bit(&mut self) -> Option<u32> {
+    pub(in crate::formats::amiga) fn read_bit(&mut self) -> Option<u32> {
         let current = *self.data.get(self.byte)?;
         let value = u32::from(current >> (7 - self.bit)) & 1;
         self.bit += 1;
@@ -43,7 +43,7 @@ impl<'a> BitReader<'a> {
 
     // A field of `count` (at most `MAX_FIELD`) bits, first bit most
     // significant. A field of 0 bits is 0.
-    pub(super) fn read_bits(&mut self, count: u32) -> Option<u32> {
+    pub(in crate::formats::amiga) fn read_bits(&mut self, count: u32) -> Option<u32> {
         let value = self.peek_bits(count);
         self.skip_bits(count)?;
         Some(value)

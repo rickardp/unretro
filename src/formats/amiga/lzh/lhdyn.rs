@@ -24,7 +24,8 @@ const UPPER_COUNTS: [u32; 8] = [0, 0, 1, 3, 8, 12, 24, 16];
 // The node list of methods.md 5.3. Every index stored here is below NODES
 // (or, in `link`, below NODES + SYMBOLS): the stream only selects which
 // symbol is updated, never a position.
-struct Tree {
+#[derive(Clone)]
+pub(in crate::formats::amiga) struct Tree {
     // At most 32,768: the root is tested before it is incremented.
     weight: [u16; NODES],
     // Internal node: position of its first child. Leaf: NODES + symbol.
@@ -34,7 +35,7 @@ struct Tree {
 }
 
 impl Tree {
-    fn new() -> Self {
+    pub(in crate::formats::amiga) fn new() -> Self {
         let mut tree = Self {
             weight: [1; NODES],
             link: [0; NODES],
@@ -94,7 +95,7 @@ impl Tree {
         self.add_internal_nodes();
     }
 
-    fn update(&mut self, symbol: usize) {
+    pub(in crate::formats::amiga) fn update(&mut self, symbol: usize) {
         if self.weight[ROOT] >= REBUILD_AT {
             self.rebuild();
         }
@@ -121,7 +122,7 @@ impl Tree {
     }
 
     // `None`: the stream ended inside the code.
-    fn read_symbol(&self, bits: &mut BitReader<'_>) -> Option<usize> {
+    pub(in crate::formats::amiga) fn read_symbol(&self, bits: &mut BitReader<'_>) -> Option<usize> {
         let mut pos = ROOT;
         for _ in 0..NODES {
             let link = usize::from(self.link[pos]);
@@ -135,7 +136,7 @@ impl Tree {
 }
 
 // The code is complete, so only the end of the stream can fail.
-fn read_upper(bits: &mut BitReader<'_>) -> Option<u32> {
+pub(in crate::formats::amiga) fn read_upper(bits: &mut BitReader<'_>) -> Option<u32> {
     let mut code = 0;
     let mut first = 0;
     let mut value = 0;

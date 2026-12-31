@@ -1,7 +1,7 @@
 #[cfg(feature = "edit")]
 pub(crate) mod edit;
 
-use crate::compat::{String, Vec, format, vec};
+use crate::compat::{Arc, String, Vec, format, vec};
 use crate::error::{Error, Result};
 use crate::format::ContainerFormat;
 use crate::limits::OutputBudget;
@@ -17,7 +17,12 @@ const BLOCK_SIZE: usize = 512;
 /// Hash table / block pointer table entries in a 512-byte block.
 const TABLE_ENTRIES: usize = 72;
 
+// Volumes on hard disks. The table fills the block up to the last 200 bytes.
+const BLOCK_SIZES: [usize; 7] = [512, 1024, 2048, 4096, 8192, 16_384, 32_768];
+const TABLE_OVERHEAD: usize = 56;
+
 const T_HEADER: u32 = 2;
+const T_DATA: u32 = 8;
 const T_LIST: u32 = 16;
 
 const ST_ROOT: i32 = 1;
@@ -27,29 +32,24 @@ const ST_LINKDIR: i32 = 4;
 const ST_FILE: i32 = -3;
 const ST_LINKFILE: i32 = -4;
 
-// Block field offsets (big-endian longs).
+// Block field offsets (big-endian longs), in 512-byte blocks. In larger ones
+// the fields behind the table keep their distance from the end of the block.
 const OFF_TYPE: usize = 0;
 const OFF_HT_SIZE: usize = 12;
 const OFF_TABLE: usize = 24;
 // Data block pointers are stored backwards from the end of the table.
 const OFF_TABLE_LAST: usize = OFF_TABLE + (TABLE_ENTRIES - 1) * 4;
+#[cfg(any(test, feature = "edit"))]
 const OFF_BYTE_SIZE: usize = 324;
 const OFF_NAME_LEN: usize = 432;
+#[cfg(any(test, feature = "edit"))]
 const OFF_HASH_CHAIN: usize = 496;
+#[cfg(any(test, feature = "edit"))]
 const OFF_EXTENSION: usize = 504;
+#[cfg(any(test, feature = "edit"))]
 const OFF_SEC_TYPE: usize = 508;
 
 const MAX_NAME_LEN: usize = 30;
-
-// Long name volumes (DOS\6, DOS\7) keep an entry's name and comment as two
-// counted strings back to back in one 112-byte field.
-const T_COMMENT: u32 = 64;
-const OFF_LONG_NAME_LEN: usize = 328;
-const LONG_NAME_FIELD: usize = 112;
-const MAX_LONG_NAME_LEN: usize = LONG_NAME_FIELD - 2;
-const MAX_COMMENT_LEN: usize = 79;
-const OFF_COMMENT_BLOCK: usize = 440;
-const OFF_LONG_DAYS: usize = 452;
 
 /// OFS data blocks carry a 24-byte header before the payload.
 const OFS_DATA_HEADER: usize = 24;
@@ -58,10 +58,28 @@ const DD_ROOT_BLOCK: u32 = 880;
 const HD_ROOT_BLOCK: u32 = 1760;
 
 const MAX_DIR_DEPTH: u32 = 32;
+const MAX_HARD_DISK_DIR_DEPTH: u32 = 64;
 
-// Path bytes held per image byte. Names of at most 30 characters cannot reach
-// this; long names in nested directories could.
-const PATH_RATIO: u64 = 4;
+// Distances from the end of a block.
+const END_BITMAP: usize = 196;
+const END_SIZE: usize = 188;
+const END_LONG_NAME: usize = 184;
+const END_DATE: usize = 92;
+const END_NAME: usize = 80;
+const END_LONG_DATE: usize = 60;
+const END_REAL_ENTRY: usize = 44;
+const END_CHAIN: usize = 16;
+const END_PARENT: usize = 12;
+const END_EXTENSION: usize = 8;
+
+// Name and comment share 112 bytes, with a length byte each.
+const MAX_LONG_NAME_LEN: usize = 110;
+
+// Roots whose contents are compared with the volume.
+const MAX_ROOT_CANDIDATES: usize = 64;
+
+// Hard links repeat the contents of their target.
+const HARD_DISK_BUDGET_RATIO: u64 = 2;
 
 // =============================================================================
 // Block helpers
@@ -81,9 +99,14 @@ fn be32(block: &[u8], offset: usize) -> u32 {
     ])
 }
 
+/// The long that starts `distance` bytes before the end of the block.
+fn from_end(block: &[u8], distance: usize) -> u32 {
+    be32(block, block.len() - distance)
+}
+
 #[allow(clippy::cast_possible_wrap)]
 fn sec_type(block: &[u8]) -> i32 {
-    be32(block, OFF_SEC_TYPE) as i32
+    from_end(block, 4) as i32
 }
 
 /// All longs of a header block sum to zero.
@@ -91,38 +114,6 @@ fn checksum_ok(block: &[u8]) -> bool {
     block.chunks_exact(4).fold(0u32, |sum, c| {
         sum.wrapping_add(u32::from_be_bytes([c[0], c[1], c[2], c[3]]))
     }) == 0
-}
-
-/// `DOS\6` and `DOS\7`. The bits of these two types are not separate flags.
-const fn has_long_names(dos_type: u8) -> bool {
-    matches!(dos_type, 6 | 7)
-}
-
-/// The counted name of an entry block; `None` when empty or over-long.
-fn raw_name(header: &[u8], long_names: bool) -> Option<&[u8]> {
-    let (at, max) = if long_names {
-        (OFF_LONG_NAME_LEN, MAX_LONG_NAME_LEN)
-    } else {
-        (OFF_NAME_LEN, MAX_NAME_LEN)
-    };
-    let len = usize::from(header[at]);
-    (1..=max)
-        .contains(&len)
-        .then(|| &header[at + 1..at + 1 + len])
-}
-
-/// Length of the comment stored after a long name; `None` when it is invalid.
-fn inline_comment_len(header: &[u8], name_len: usize) -> Option<usize> {
-    let len = usize::from(header[OFF_LONG_NAME_LEN + 1 + name_len]);
-    (len <= MAX_COMMENT_LEN && name_len + 2 + len <= LONG_NAME_FIELD).then_some(len)
-}
-
-fn comment_block_ok(b: &[u8], number: u32, entry: u32) -> bool {
-    be32(b, OFF_TYPE) == T_COMMENT
-        && checksum_ok(b)
-        && be32(b, 4) == number
-        && be32(b, 8) == entry
-        && usize::from(b[OFF_TABLE]) <= MAX_COMMENT_LEN
 }
 
 fn block_count(data: &[u8]) -> u32 {
@@ -142,6 +133,7 @@ fn is_root_block(data: &[u8], number: u32) -> bool {
     })
 }
 
+// The root of a floppy image, also of an over- or under-dumped one.
 fn find_root_block(data: &[u8]) -> Option<u32> {
     if data.len() < 3 * BLOCK_SIZE || &data[..3] != b"DOS" || data[3] > 7 {
         return None;
@@ -160,13 +152,210 @@ fn find_root_block(data: &[u8]) -> Option<u32> {
     .find(|&candidate| is_root_block(data, candidate))
 }
 
+struct Volume<'a> {
+    data: &'a [u8],
+    block_size: usize,
+    root: u32,
+    // Read and edited as before hard disks were supported.
+    floppy: bool,
+}
+
+fn block_of(data: &[u8], size: usize, number: u32) -> Option<&[u8]> {
+    let start = usize::try_from(number).ok()?.checked_mul(size)?;
+    data.get(start..start.checked_add(size)?)
+}
+
+fn is_dos_type(data: &[u8]) -> bool {
+    match data.get(..4) {
+        Some([b'D', b'O', b'S', kind]) => *kind <= 7,
+        // Multi-user file system.
+        Some([b'm', b'u', b'F', kind]) => *kind <= 5 || *kind == b'S',
+        _ => false,
+    }
+}
+
+const fn has_long_names(data: &[u8]) -> bool {
+    data[0] == b'D' && data[3] >= 6
+}
+
+fn is_possible_root(block: &[u8]) -> bool {
+    be32(block, OFF_TYPE) == T_HEADER
+        && be32(block, OFF_HT_SIZE) as usize == block.len() / 4 - TABLE_OVERHEAD
+        && sec_type(block) == ST_ROOT
+        && (1..=MAX_NAME_LEN).contains(&usize::from(block[block.len() - END_NAME]))
+        && checksum_ok(block)
+}
+
+impl<'a> Volume<'a> {
+    fn find(data: &'a [u8]) -> Option<Self> {
+        if !is_dos_type(data) {
+            return None;
+        }
+        let floppy = |root| Self {
+            data,
+            block_size: BLOCK_SIZE,
+            root,
+            floppy: !has_long_names(data) && data[0] == b'D',
+        };
+        // 80 to 84 cylinders. Such an image counts as a floppy even if none of
+        // its files is intact.
+        let blocks = data.len() / BLOCK_SIZE;
+        if matches!(blocks, 1760..=1848 | 3520..=3696) {
+            if let Some(root) = find_root_block(data) {
+                return Some(floppy(root));
+            }
+        }
+
+        if let Some((block_size, root)) = near_middle(data).or_else(|| search(data)) {
+            let is_floppy =
+                block_size == BLOCK_SIZE && [DD_ROOT_BLOCK, HD_ROOT_BLOCK].contains(&root);
+            return Some(if is_floppy {
+                floppy(root)
+            } else {
+                Self {
+                    data,
+                    block_size,
+                    root,
+                    floppy: false,
+                }
+            });
+        }
+
+        // A floppy image that lost most of its files.
+        if blocks < HD_ROOT_BLOCK as usize * 2 {
+            return [DD_ROOT_BLOCK, HD_ROOT_BLOCK]
+                .into_iter()
+                .find(|&root| {
+                    is_root_block(data, root) && root_entries(data, BLOCK_SIZE, root).0 > 0
+                })
+                .map(floppy);
+        }
+        None
+    }
+
+    fn block(&self, number: u32) -> Option<&'a [u8]> {
+        block_of(self.data, self.block_size, number)
+    }
+
+    fn blocks(&self) -> u32 {
+        u32::try_from(self.data.len() / self.block_size).unwrap_or(u32::MAX)
+    }
+}
+
+// The root is in the middle of the volume, give or take the reserved blocks
+// and sectors behind the volume.
+fn near_middle(data: &[u8]) -> Option<(usize, u32)> {
+    for size in BLOCK_SIZES {
+        let count = data.len() / size;
+        for number in [
+            count.div_ceil(2),
+            count / 2,
+            (count / 2).saturating_sub(1),
+            count.div_ceil(2) + 1,
+        ] {
+            let Ok(number) = u32::try_from(number) else {
+                continue;
+            };
+            if number > 0
+                && block_of(data, size, number).is_some_and(is_possible_root)
+                && is_root_in_use(data, size, number)
+            {
+                return Some((size, number));
+            }
+        }
+    }
+    None
+}
+
+// Any root in the volume, the one closest to the middle first.
+fn search(data: &[u8]) -> Option<(usize, u32)> {
+    let middle = data.len() / 2;
+    let mut below = middle / BLOCK_SIZE;
+    let mut above = below + 1;
+    let last = data.len() / BLOCK_SIZE;
+    let mut tested = 0;
+    while (below > 0 || above < last) && tested < MAX_ROOT_CANDIDATES {
+        let take_below = below > 0
+            && (above >= last || middle - below * BLOCK_SIZE <= above * BLOCK_SIZE - middle);
+        let sector = if take_below {
+            below -= 1;
+            below + 1
+        } else {
+            above += 1;
+            above - 1
+        };
+        let start = sector * BLOCK_SIZE;
+        let Some(head) = data.get(start..start + BLOCK_SIZE) else {
+            continue;
+        };
+        if be32(head, OFF_TYPE) != T_HEADER {
+            continue;
+        }
+        let entries = be32(head, OFF_HT_SIZE) as usize;
+        let Some(size) = BLOCK_SIZES
+            .into_iter()
+            .find(|size| size / 4 - TABLE_OVERHEAD == entries && start % size == 0)
+        else {
+            continue;
+        };
+        let Ok(number) = u32::try_from(start / size) else {
+            continue;
+        };
+        if block_of(data, size, number).is_some_and(is_possible_root) {
+            tested += 1;
+            if is_root_in_use(data, size, number) {
+                return Some((size, number));
+            }
+        }
+    }
+    None
+}
+
+// How many entries of the root are headers of its files, and how many are not.
+fn root_entries(data: &[u8], size: usize, root: u32) -> (usize, usize) {
+    let Some(table) = block_of(data, size, root).and_then(|b| b.get(OFF_TABLE..size - 200)) else {
+        return (0, 0);
+    };
+    let mut entries: Vec<u32> = table
+        .chunks_exact(4)
+        .map(|entry| be32(entry, 0))
+        .filter(|&entry| entry != 0)
+        .collect();
+    // A repeated entry would make the check slow.
+    entries.sort_unstable();
+    entries.dedup();
+    let good = entries
+        .iter()
+        .filter(|&&number| {
+            block_of(data, size, number).is_some_and(|header| {
+                be32(header, OFF_TYPE) == T_HEADER
+                    && be32(header, 4) == number
+                    && from_end(header, END_PARENT) == root
+                    && checksum_ok(header)
+            })
+        })
+        .count();
+    (good, entries.len() - good)
+}
+
+// An earlier format of the disk can leave a root block behind.
+fn is_root_in_use(data: &[u8], size: usize, root: u32) -> bool {
+    match root_entries(data, size, root) {
+        (0, 0) => {
+            let bitmap = block_of(data, size, root).map_or(0, |b| from_end(b, END_BITMAP));
+            bitmap != 0 && block_of(data, size, bitmap).is_some_and(checksum_ok)
+        }
+        (good, bad) => good > 0 && good >= bad,
+    }
+}
+
 // =============================================================================
 // Format Detection
 // =============================================================================
 
 #[must_use]
 pub fn is_adf_image(data: &[u8]) -> bool {
-    find_root_block(data).is_some()
+    Volume::find(data).is_some()
 }
 
 // =============================================================================
@@ -175,19 +364,36 @@ pub fn is_adf_image(data: &[u8]) -> bool {
 
 struct AdfFileEntry {
     path: String,
-    data: Vec<u8>,
+    // Shared by the hard links to a file.
+    data: Arc<Vec<u8>>,
+    modified: Option<Timestamp>,
+}
+
+struct HardLink {
+    header: u32,
+    target: u32,
+    path: String,
     modified: Option<Timestamp>,
 }
 
 // Last change of a file header: days since 1978-01-01, minutes past
 // midnight and ticks of 1/50 second, in zone-less local time.
-const OFF_DAYS: usize = 420;
 pub(crate) const AMIGA_EPOCH_OFFSET: i64 = 252_460_800;
+// 10000-01-01.
+const END_OF_DAYS: u32 = 2_929_975;
 
 fn header_time(header: &[u8], long_names: bool) -> Option<Timestamp> {
-    let at = if long_names { OFF_LONG_DAYS } else { OFF_DAYS };
-    let (days, minutes, ticks) = (be32(header, at), be32(header, at + 4), be32(header, at + 8));
-    (minutes < 24 * 60 && ticks < 60 * 50).then(|| {
+    let distance = if long_names { END_LONG_DATE } else { END_DATE };
+    let (days, minutes, ticks) = (
+        from_end(header, distance),
+        from_end(header, distance - 4),
+        from_end(header, distance - 8),
+    );
+    file_time(days, minutes, ticks)
+}
+
+pub(super) fn file_time(days: u32, minutes: u32, ticks: u32) -> Option<Timestamp> {
+    (days < END_OF_DAYS && minutes < 24 * 60 && ticks < 60 * 50).then(|| {
         Timestamp::local(
             AMIGA_EPOCH_OFFSET
                 + i64::from(days) * 86_400
@@ -198,36 +404,49 @@ fn header_time(header: &[u8], long_names: bool) -> Option<Timestamp> {
 }
 
 struct Walk<'a> {
-    data: &'a [u8],
+    volume: Volume<'a>,
     blocks: u32,
+    table: usize,
     ffs: bool,
     long_names: bool,
     // One bit per block. Every metadata block is claimed at most once, which
     // bounds the walk and breaks hash-chain, extension and directory cycles.
     claimed: Vec<u8>,
     budget: OutputBudget,
-    path_budget: OutputBudget,
     exhausted: bool,
     entries: Vec<AdfFileEntry>,
+    // Header block and position in `entries` of every file.
+    files: Vec<(u32, usize)>,
+    hard_links: Vec<HardLink>,
+    unlisted_links: usize,
     damage_count: usize,
     first_damage: Option<String>,
 }
 
 impl<'a> Walk<'a> {
-    fn new(data: &'a [u8], dos_type: u8) -> Self {
-        let blocks = block_count(data);
+    fn new(volume: Volume<'a>) -> Self {
+        let data = volume.data;
+        let blocks = volume.blocks();
+        let ratio = if volume.floppy {
+            1
+        } else {
+            HARD_DISK_BUDGET_RATIO
+        };
         Self {
-            data,
             blocks,
-            ffs: dos_type & 1 != 0,
-            long_names: has_long_names(dos_type),
+            table: volume.block_size / 4 - TABLE_OVERHEAD,
+            ffs: data[3] & 1 != 0,
+            long_names: has_long_names(data) && !has_short_headers(&volume),
             claimed: vec![0u8; blocks as usize / 8 + 1],
             // File data is copied verbatim, so a sane volume never yields
             // more than it holds; aliased data blocks would.
-            budget: OutputBudget::for_input(data.len(), 1),
-            path_budget: OutputBudget::for_input(data.len(), PATH_RATIO),
+            budget: OutputBudget::for_input(data.len(), ratio),
+            volume,
             exhausted: false,
             entries: Vec::new(),
+            files: Vec::new(),
+            hard_links: Vec::new(),
+            unlisted_links: 0,
             damage_count: 0,
             first_damage: None,
         }
@@ -240,119 +459,295 @@ impl<'a> Walk<'a> {
         }
     }
 
-    fn claim(&mut self, number: u32) -> bool {
-        let (byte, bit) = (number as usize / 8, 1u8 << (number % 8));
-        let fresh = self.claimed[byte] & bit == 0;
-        self.claimed[byte] |= bit;
-        fresh
+    fn is_claimed(&self, number: u32) -> bool {
+        self.claimed[number as usize / 8] & (1 << (number % 8)) != 0
+    }
+
+    fn claim(&mut self, number: u32) {
+        self.claimed[number as usize / 8] |= 1 << (number % 8);
     }
 
     // Validated, not previously claimed metadata block of the given type.
     fn metadata_block(&mut self, number: u32, block_type: u32) -> Option<&'a [u8]> {
-        if number < 2 || number >= self.blocks {
+        let reserved = if self.volume.floppy { 2 } else { 1 };
+        if number < reserved || number >= self.blocks {
             self.damage(number, "pointer outside the image");
             return None;
         }
-        if !self.claim(number) {
+        if self.is_claimed(number) {
             self.damage(number, "block referenced more than once");
             return None;
         }
-        let b = block(self.data, number)?;
+        // On hard disks a wrong pointer does not take a sound block away.
+        if self.volume.floppy {
+            self.claim(number);
+        }
+        let b = self.volume.block(number)?;
         if be32(b, OFF_TYPE) != block_type {
             self.damage(number, "unexpected block type");
+            return None;
+        }
+        if !self.volume.floppy && be32(b, 4) != number {
+            self.damage(number, "block with the number of another one");
             return None;
         }
         if !checksum_ok(b) {
             self.damage(number, "bad checksum");
             return None;
         }
+        self.claim(number);
         Some(b)
     }
 
-    fn walk(&mut self, root: u32) {
+    // Paths can be far longer than the names they are made of.
+    fn charge_path(&mut self, number: u32, path: &str) -> bool {
+        if self.volume.floppy || self.budget.charge(path.len(), "ADF").is_ok() {
+            return true;
+        }
+        self.exhausted = true;
+        self.damage(number, "paths exceed the size budget");
+        false
+    }
+
+    fn name(&mut self, header: &[u8], number: u32) -> Option<String> {
+        if self.volume.floppy {
+            return entry_name(header);
+        }
+        let raw = raw_name(header, self.long_names);
+        if raw.len() < stored_name_len(header, self.long_names) {
+            self.damage(number, "entry name too long");
+        }
+        if raw.is_empty() {
+            self.damage(number, "entry without a name");
+            return Some(format!("{number}"));
+        }
+        Some(match raw {
+            b"." => String::from("_"),
+            _ => latin1_name(raw),
+        })
+    }
+
+    fn walk(&mut self) {
+        let root = self.volume.root;
         self.claim(root);
-        let mut pending: Vec<(u32, String, u32)> = vec![(root, String::new(), MAX_DIR_DEPTH)];
+        let depth = if self.volume.floppy {
+            MAX_DIR_DEPTH
+        } else {
+            MAX_HARD_DISK_DIR_DEPTH
+        };
+        let mut pending: Vec<(u32, String, u32)> = vec![(root, String::new(), depth)];
 
         while let Some((dir, dir_path, depth)) = pending.pop() {
-            let Some(dir_block) = block(self.data, dir) else {
+            let Some(dir_block) = self.volume.block(dir) else {
                 continue;
             };
-            for slot in 0..TABLE_ENTRIES {
+            for slot in 0..self.table {
                 let mut key = be32(dir_block, OFF_TABLE + slot * 4);
                 while key != 0 && !self.exhausted {
                     let Some(header) = self.metadata_block(key, T_HEADER) else {
                         // The chain pointer of a rejected block is not trusted.
                         break;
                     };
-                    let next = be32(header, OFF_HASH_CHAIN);
                     let kind = sec_type(header);
-
-                    match (kind, raw_name(header, self.long_names)) {
-                        // Links alias other headers; following them could loop.
-                        (ST_SOFTLINK | ST_LINKDIR | ST_LINKFILE, _) => {}
-                        (ST_USERDIR | ST_FILE, None) => self.damage(key, "invalid entry name"),
-                        (ST_USERDIR, Some(name)) => {
-                            self.check_comment(header, key, name.len());
-                            if depth <= 1 {
-                                self.damage(key, "directory nesting too deep");
-                            } else if let Some(path) = self.entry_path(&dir_path, name, key) {
-                                pending.push((key, path, depth - 1));
-                            }
-                        }
-                        (ST_FILE, Some(name)) => {
-                            self.check_comment(header, key, name.len());
-                            if let Some(path) = self.entry_path(&dir_path, name, key) {
-                                let data = self.read_file(header, key);
-                                self.entries.push(AdfFileEntry {
-                                    path,
-                                    data,
-                                    modified: header_time(header, self.long_names),
-                                });
-                            }
-                        }
-                        _ => self.damage(key, "unknown entry type"),
+                    if !self.volume.floppy
+                        && !matches!(
+                            kind,
+                            ST_USERDIR | ST_FILE | ST_SOFTLINK | ST_LINKDIR | ST_LINKFILE
+                        )
+                    {
+                        self.damage(key, "unknown entry type");
+                        break;
                     }
-                    key = next;
+                    self.entry(header, key, kind, dir, &dir_path, depth, &mut pending);
+                    key = from_end(header, END_CHAIN);
                 }
             }
         }
+        self.resolve_hard_links();
     }
 
-    fn entry_path(&mut self, parent: &str, name: &[u8], key: u32) -> Option<String> {
-        let name = latin1_name(name);
-        let len = parent.len() + 1 + name.len();
-        if self.path_budget.charge(len, "ADF").is_err() {
-            self.exhausted = true;
-            self.damage(key, "paths exceed the size budget");
-            return None;
+    #[allow(clippy::too_many_arguments)]
+    fn entry(
+        &mut self,
+        header: &'a [u8],
+        key: u32,
+        kind: i32,
+        dir: u32,
+        dir_path: &str,
+        depth: u32,
+        pending: &mut Vec<(u32, String, u32)>,
+    ) {
+        if !self.volume.floppy && from_end(header, END_PARENT) != dir {
+            self.damage(key, "wrong parent directory");
         }
-        Some(join_path(parent, &name))
-    }
-
-    // Comments are not surfaced, so a bad one is only reported. The block is
-    // not claimed: a wrong pointer must not hide the entry it points at, and
-    // the back pointer already ties a comment block to one entry.
-    fn check_comment(&mut self, header: &[u8], key: u32, name_len: usize) {
-        if !self.long_names {
+        // Following a link to a directory could loop.
+        let unlisted = matches!(kind, ST_SOFTLINK | ST_LINKDIR);
+        if unlisted || (kind == ST_LINKFILE && self.volume.floppy) {
+            if !self.volume.floppy {
+                self.unlisted_links += 1;
+            }
             return;
         }
-        let number = be32(header, OFF_COMMENT_BLOCK);
-        match inline_comment_len(header, name_len) {
-            None => self.damage(key, "invalid comment length"),
-            Some(0) if number != 0 => {
-                let valid = number >= 2
-                    && number < self.blocks
-                    && block(self.data, number).is_some_and(|b| comment_block_ok(b, number, key));
-                if !valid {
-                    self.damage(number, "invalid comment block");
-                }
+        if !matches!(kind, ST_USERDIR | ST_FILE | ST_LINKFILE) {
+            self.damage(key, "unknown entry type");
+            return;
+        }
+        let Some(name) = self.name(header, key) else {
+            self.damage(key, "invalid entry name");
+            return;
+        };
+        let path = join_path(dir_path, &name);
+        if !self.charge_path(key, &path) {
+            return;
+        }
+        let modified = header_time(header, self.long_names);
+        match kind {
+            ST_USERDIR if depth > 1 => pending.push((key, path, depth - 1)),
+            ST_USERDIR => self.damage(key, "directory nesting too deep"),
+            ST_LINKFILE => self.hard_links.push(HardLink {
+                header: key,
+                target: from_end(header, END_REAL_ENTRY),
+                path,
+                modified,
+            }),
+            _ => {
+                let data = if self.volume.floppy {
+                    self.read_file(header, key)
+                } else {
+                    let Some(data) = self.read_whole_file(header, key) else {
+                        return;
+                    };
+                    data
+                };
+                self.files.push((key, self.entries.len()));
+                self.entries.push(AdfFileEntry {
+                    path,
+                    data: Arc::new(data),
+                    modified,
+                });
             }
-            Some(_) => {}
         }
     }
 
+    fn resolve_hard_links(&mut self) {
+        self.files.sort_unstable();
+        for link in core::mem::take(&mut self.hard_links) {
+            if self.exhausted {
+                break;
+            }
+            let known = self
+                .files
+                .binary_search_by_key(&link.target, |&(header, _)| header)
+                .ok();
+            let data = if let Some(index) = known {
+                let data = self.entries[self.files[index].1].data.clone();
+                // Every link is written out again.
+                if self.budget.charge(data.len(), "ADF").is_err() {
+                    self.exhausted = true;
+                    self.damage(link.header, "file data exceeds the size budget");
+                    break;
+                }
+                data
+            } else {
+                let Some(data) = self.unlisted_target(link.target) else {
+                    self.damage(link.header, "hard link without a readable file");
+                    continue;
+                };
+                let data = Arc::new(data);
+                let position = self
+                    .files
+                    .partition_point(|&(header, _)| header < link.target);
+                self.files
+                    .insert(position, (link.target, self.entries.len()));
+                data
+            };
+            self.entries.push(AdfFileEntry {
+                path: link.path,
+                data,
+                modified: link.modified,
+            });
+        }
+    }
+
+    // The file of a hard link whose own name was lost.
+    fn unlisted_target(&mut self, number: u32) -> Option<Vec<u8>> {
+        if number == 0 || number >= self.blocks || self.is_claimed(number) {
+            return None;
+        }
+        let header = self.metadata_block(number, T_HEADER)?;
+        if sec_type(header) != ST_FILE {
+            return None;
+        }
+        self.read_whole_file(header, number)
+    }
+
+    // The contents of a file on a hard disk, or nothing if a part is missing.
+    fn read_whole_file(&mut self, header: &'a [u8], number: u32) -> Option<Vec<u8>> {
+        let size = from_end(header, END_SIZE) as usize;
+        if size > self.blocks as usize * self.volume.block_size {
+            self.damage(number, "file larger than the volume");
+            return None;
+        }
+        let skip = if self.ffs { 0 } else { OFS_DATA_HEADER };
+        let mut out = Vec::new();
+        let mut sequence = 0u32;
+        let mut sound = true;
+        let mut list = header;
+        while out.len() < size {
+            if sequence > 0 && sequence as usize % self.table == 0 {
+                let extension = from_end(list, END_EXTENSION);
+                let owned = self
+                    .volume
+                    .block(extension)
+                    .is_some_and(|b| from_end(b, END_PARENT) == number);
+                let Some(next) = owned
+                    .then(|| self.metadata_block(extension, T_LIST))
+                    .flatten()
+                else {
+                    self.damage(number, "file with a damaged block list");
+                    return None;
+                };
+                list = next;
+            }
+            // The table is filled from its end.
+            let slot = self.table - 1 - sequence as usize % self.table;
+            sequence += 1;
+            let pointer = be32(list, OFF_TABLE + slot * 4);
+            let data_block = (pointer > 0 && pointer < self.blocks)
+                .then(|| self.volume.block(pointer))
+                .flatten();
+            let Some(data_block) = data_block else {
+                self.damage(number, "file with a data block outside the image");
+                return None;
+            };
+            let payload = &data_block[skip..];
+            let take = payload.len().min(size - out.len());
+            if self.budget.charge(take, "ADF").is_err() {
+                self.exhausted = true;
+                self.damage(number, "file data exceeds the size budget");
+                return None;
+            }
+            if out.try_reserve(take).is_err() {
+                self.exhausted = true;
+                self.damage(number, "cannot allocate file data");
+                return None;
+            }
+            sound &= self.ffs
+                || (be32(data_block, 0) == T_DATA
+                    && be32(data_block, 4) == number
+                    && be32(data_block, 8) == sequence
+                    && checksum_ok(data_block));
+            out.extend_from_slice(&payload[..take]);
+        }
+        if !sound {
+            self.damage(number, "file with a damaged data block, read as stored");
+        }
+        Some(out)
+    }
+
+    // On floppies a damaged file is cut where the damage starts.
     fn read_file(&mut self, header: &'a [u8], header_block: u32) -> Vec<u8> {
-        let size = be32(header, OFF_BYTE_SIZE) as usize;
+        let size = from_end(header, END_SIZE) as usize;
         let mut out = Vec::new();
         let mut remaining = size;
         let mut list = header;
@@ -370,7 +765,7 @@ impl<'a> Walk<'a> {
                     self.damage(pointer, "data block outside the image");
                     return out;
                 }
-                let Some(data_block) = block(self.data, pointer) else {
+                let Some(data_block) = self.volume.block(pointer) else {
                     return out;
                 };
                 let payload = if self.ffs {
@@ -393,7 +788,7 @@ impl<'a> Walk<'a> {
                 remaining -= take;
             }
 
-            let extension = be32(list, OFF_EXTENSION);
+            let extension = from_end(list, END_EXTENSION);
             if extension == 0 {
                 break;
             }
@@ -410,10 +805,85 @@ impl<'a> Walk<'a> {
     }
 }
 
+/// Latin-1 entry name; `None` when empty or over-long.
+fn entry_name(header: &[u8]) -> Option<String> {
+    let len = stored_name_len(header, false);
+    (1..=MAX_NAME_LEN)
+        .contains(&len)
+        .then(|| latin1_name(raw_name(header, false)))
+}
+
+fn name_position(header: &[u8], long_names: bool) -> (usize, usize) {
+    if long_names {
+        (header.len() - END_LONG_NAME, MAX_LONG_NAME_LEN)
+    } else {
+        (header.len() - END_NAME, MAX_NAME_LEN)
+    }
+}
+
+fn stored_name_len(header: &[u8], long_names: bool) -> usize {
+    usize::from(header[name_position(header, long_names).0])
+}
+
+// The name, cut to the longest that the layout has room for.
+fn raw_name(header: &[u8], long_names: bool) -> &[u8] {
+    let (at, max) = name_position(header, long_names);
+    &header[at + 1..][..stored_name_len(header, long_names).min(max)]
+}
+
 fn latin1_name(raw: &[u8]) -> String {
     raw.iter()
         .map(|&b| if b == b'/' { '_' } else { char::from(b) })
         .collect()
+}
+
+// The slot of a name in the international variants.
+fn hash_slot(name: &[u8], table: usize) -> usize {
+    let hash = name.iter().fold(name.len(), |hash, &byte| {
+        let upper = match byte {
+            b'a'..=b'z' | 224..=246 | 248..=254 => byte - 32,
+            _ => byte,
+        };
+        (hash * 13 + usize::from(upper)) & 0x7ff
+    });
+    hash % table
+}
+
+// `DOS\6` was used for something else before long names existed. The root of a
+// volume with long names repeats the type; otherwise the names have to tell.
+fn has_short_headers(volume: &Volume<'_>) -> bool {
+    const SAMPLE: usize = 16;
+    let Some(root) = volume.block(volume.root) else {
+        return false;
+    };
+    if matches!(from_end(root, END_CHAIN), 0x444F_5306 | 0x444F_5307) {
+        return false;
+    }
+    let table = volume.block_size / 4 - TABLE_OVERHEAD;
+    let (mut seen, mut short, mut long) = (0, 0, 0);
+    'slots: for slot in 0..table {
+        let mut key = be32(root, OFF_TABLE + slot * 4);
+        while key != 0 {
+            if seen == SAMPLE {
+                break 'slots;
+            }
+            let Some(header) = volume
+                .block(key)
+                .filter(|b| be32(b, OFF_TYPE) == T_HEADER && be32(b, 4) == key && checksum_ok(b))
+            else {
+                break;
+            };
+            seen += 1;
+            let fits = |long_names| {
+                let name = raw_name(header, long_names);
+                usize::from(!name.is_empty() && hash_slot(name, table) == slot)
+            };
+            short += fits(false);
+            long += fits(true);
+            key = from_end(header, END_CHAIN);
+        }
+    }
+    short > long
 }
 
 fn join_path(parent: &str, name: &str) -> String {
@@ -432,7 +902,7 @@ pub struct AdfContainer {
     prefix: String,
     entries: Vec<AdfFileEntry>,
     name_index: crate::formats::PathIndex,
-    // Summary of blocks skipped while reading.
+    // Summary of blocks skipped and links left out while reading.
     damage: Option<String>,
 }
 
@@ -442,18 +912,31 @@ impl AdfContainer {
             return Err(Error::MaxDepthExceeded);
         }
 
-        let root = find_root_block(data)
+        let volume = Volume::find(data)
             .ok_or_else(|| Error::invalid_format("No AmigaDOS filesystem found"))?;
+        let floppy = volume.floppy;
 
-        let mut walk = Walk::new(data, data[3]);
-        walk.walk(root);
+        let mut walk = Walk::new(volume);
+        walk.walk();
 
         let damage = walk.first_damage.take().map(|first| {
+            let count = walk.damage_count;
+            if floppy {
+                format!("ADF: skipped {count} damaged item(s), first: {first}")
+            } else {
+                format!("ADF: {count} damaged item(s), first: {first}")
+            }
+        });
+        let links = (walk.unlisted_links > 0).then(|| {
             format!(
-                "ADF: skipped {} damaged item(s), first: {first}",
-                walk.damage_count
+                "ADF: {} soft link(s) and link(s) to directories not listed",
+                walk.unlisted_links
             )
         });
+        let damage = match (damage, links) {
+            (Some(damage), Some(links)) => Some(format!("{damage}; {links}")),
+            (damage, links) => damage.or(links),
+        };
         let mut entries = walk.entries;
 
         // Sort for consistent ordering
@@ -532,8 +1015,6 @@ mod tests {
     const FFS: u8 = 1;
     const FFS_INTL: u8 = 3;
     const FFS_DIRCACHE: u8 = 5;
-    const OFS_LONG: u8 = 6;
-    const FFS_LONG: u8 = 7;
 
     struct Builder {
         image: Vec<u8>,
@@ -576,12 +1057,7 @@ mod tests {
         }
 
         fn set_name(&mut self, block: u32, name: &[u8]) {
-            let offset = if has_long_names(self.flags) && block != self.root {
-                OFF_LONG_NAME_LEN
-            } else {
-                OFF_NAME_LEN
-            };
-            let at = block as usize * BLOCK_SIZE + offset;
+            let at = block as usize * BLOCK_SIZE + OFF_NAME_LEN;
             self.image[at] = name.len() as u8;
             self.image[at + 1..at + 1 + name.len()].copy_from_slice(name);
         }
@@ -646,7 +1122,7 @@ mod tests {
 
         fn dir(&mut self, parent: u32, name: &[u8]) -> u32 {
             let block = self.header(parent, name, ST_USERDIR);
-            if matches!(self.flags, 4 | 5) {
+            if self.flags & 4 != 0 {
                 // Directory cache block, which readers may ignore.
                 let cache = self.alloc();
                 self.put(cache, OFF_TYPE, 33);
@@ -657,29 +1133,6 @@ mod tests {
                 self.seal(block);
             }
             block
-        }
-
-        // Long name volumes only. Returns the comment block, if one is needed.
-        fn comment(&mut self, entry: u32, text: &[u8]) -> Option<u32> {
-            let at = entry as usize * BLOCK_SIZE + OFF_LONG_NAME_LEN;
-            let name_len = self.image[at] as usize;
-            let (at, own) = if name_len + text.len() <= MAX_LONG_NAME_LEN {
-                (at + 1 + name_len, None)
-            } else {
-                let own = self.alloc();
-                self.put(own, OFF_TYPE, T_COMMENT);
-                self.put(own, 4, own);
-                self.put(own, 8, entry);
-                self.put(entry, OFF_COMMENT_BLOCK, own);
-                (own as usize * BLOCK_SIZE + OFF_TABLE, Some(own))
-            };
-            self.image[at] = text.len() as u8;
-            self.image[at + 1..at + 1 + text.len()].copy_from_slice(text);
-            if let Some(own) = own {
-                self.seal(own);
-            }
-            self.seal(entry);
-            own
         }
 
         fn file(&mut self, parent: u32, name: &[u8], content: &[u8]) -> u32 {
@@ -815,7 +1268,7 @@ mod tests {
 
     #[test]
     fn reads_files_and_nested_directories() {
-        for flags in [OFS, FFS, FFS_INTL, FFS_DIRCACHE, OFS_LONG, FFS_LONG] {
+        for flags in [OFS, FFS, FFS_INTL, FFS_DIRCACHE] {
             let mut b = Builder::new(flags, DD_BLOCKS);
             let root = b.root;
             b.file(root, b"readme", b"hello amiga");
@@ -858,13 +1311,13 @@ mod tests {
         let c = open(&b.image);
         assert_eq!(c.entries.len(), 200);
         for entry in &c.entries {
-            assert_eq!(entry.data, entry.path.as_bytes());
+            assert_eq!(*entry.data, entry.path.as_bytes());
         }
     }
 
     #[test]
     fn reads_files_spanning_extension_blocks() {
-        for flags in [OFS, FFS, OFS_LONG, FFS_LONG] {
+        for flags in [OFS, FFS] {
             let mut b = Builder::new(flags, DD_BLOCKS);
             let root = b.root;
             // Needs two extension blocks in either filesystem.
@@ -895,24 +1348,22 @@ mod tests {
 
     #[test]
     fn skips_links() {
-        for flags in [FFS, FFS_LONG] {
-            let mut b = Builder::new(flags, DD_BLOCKS);
-            let root = b.root;
-            let target = b.file(root, b"real", b"content");
-            for (name, kind) in [
-                (&b"hard"[..], ST_LINKFILE),
-                (b"dirlink", ST_LINKDIR),
-                (b"soft", ST_SOFTLINK),
-            ] {
-                let link = b.header(root, name, kind);
-                b.put(link, 468, target);
-                b.seal(link);
-            }
-
-            let c = open(&b.image);
-            assert_eq!(paths(&c), ["real"]);
-            assert_eq!(visit_all(&c).1, None);
+        let mut b = Builder::new(FFS, DD_BLOCKS);
+        let root = b.root;
+        let target = b.file(root, b"real", b"content");
+        for (name, kind) in [
+            (&b"hard"[..], ST_LINKFILE),
+            (b"dirlink", ST_LINKDIR),
+            (b"soft", ST_SOFTLINK),
+        ] {
+            let link = b.header(root, name, kind);
+            b.put(link, 468, target);
+            b.seal(link);
         }
+
+        let c = open(&b.image);
+        assert_eq!(paths(&c), ["real"]);
+        assert_eq!(visit_all(&c).1, None);
     }
 
     #[test]
@@ -998,7 +1449,7 @@ mod tests {
 
     #[test]
     fn extension_chain_loop_terminates() {
-        for flags in [OFS, FFS, OFS_LONG, FFS_LONG] {
+        for flags in [OFS, FFS] {
             let mut b = Builder::new(flags, DD_BLOCKS);
             let root = b.root;
             let content = pattern(80_001);
@@ -1093,247 +1544,383 @@ mod tests {
         assert!(c.damage.as_deref().unwrap().contains("budget"));
     }
 
+    // Larger than a floppy, so that the rules for hard disks apply.
+    const DISK_BLOCKS: u32 = 4096;
+
     #[test]
-    fn hash_slots_of_long_names_match_the_specification() {
-        let b = Builder::new(FFS_LONG, DD_BLOCKS);
-        let digits = "0123456789".repeat(10);
-        for (name, slot) in [
-            ("A name that is longer than thirty characters.txt", 51),
-            ("docs", 25),
-            ("12345678901234567890123456789012345678901234567890.txt", 1),
-            (&format!("{}.txt", "1234567890".repeat(10)), 64),
-            (&format!("xxxx{digits}012"), 56),
+    fn hard_disks_list_hard_links_to_files() {
+        let mut b = Builder::new(FFS, DISK_BLOCKS);
+        let root = b.root;
+        let target = b.file(root, b"real", b"content");
+        let dir = b.dir(root, b"dir");
+        for (name, kind, to) in [
+            (&b"hard"[..], ST_LINKFILE, target),
+            (b"to-dir", ST_LINKFILE, dir),
+            (b"nowhere", ST_LINKFILE, u32::MAX),
+            (b"dirlink", ST_LINKDIR, root),
+            (b"soft", ST_SOFTLINK, 0),
         ] {
-            assert_eq!(b.hash(name.as_bytes()), slot, "{name}");
+            let link = b.header(dir, name, kind);
+            b.put(link, 468, to);
+            b.seal(link);
         }
-    }
-
-    #[test]
-    fn reads_long_names_dates_and_comments_of_every_length() {
-        for flags in [OFS_LONG, FFS_LONG] {
-            let mut b = Builder::new(flags, DD_BLOCKS);
-            let mut dir = b.root;
-            let mut parent = String::new();
-            let mut expected = Vec::new();
-            for len in [1, 30, 31, 60, 107, 110] {
-                let name = "n".repeat(len - 1) + "\u{e9}";
-                let raw: Vec<u8> = name.chars().map(|c| c as u8).collect();
-                for comment in [0, 1, 49, 50, 51, 79] {
-                    let mut file_raw = raw.clone();
-                    file_raw[0] = b'A' + (comment % 26) as u8;
-                    let file = b.file(dir, &file_raw, &file_raw);
-                    b.put(file, OFF_LONG_DAYS, 16_369);
-                    b.put(file, OFF_LONG_DAYS + 4, 825);
-                    b.put(file, OFF_LONG_DAYS + 8, 682);
-                    b.seal(file);
-                    let own = b.comment(file, &vec![b'c'; comment]);
-                    assert_eq!(own.is_some(), len + comment > 110);
-                    expected.push((format!("{parent}{}", latin1_name(&file_raw)), file_raw));
-                }
-                let next = b.dir(dir, &raw);
-                b.comment(next, &[b'c'; 79]);
-                parent = format!("{parent}{name}/");
-                dir = next;
-            }
-
-            let c = open(&b.image);
-            assert_eq!(visit_all(&c).1, None);
-            assert_eq!(c.entries.len(), expected.len());
-            for (path, data) in &expected {
-                assert_eq!(c.get_file(path), Some(data.as_slice()), "{path}");
-            }
-            // 2022-10-26 13:45:13
-            let time = Some(Timestamp::local(1_666_791_913));
-            assert!(c.entries.iter().all(|e| e.modified == time));
-        }
-    }
-
-    // The complete example of docs/adf/lnfs.md, section 9.1.
-    #[test]
-    fn reads_the_worked_example_of_the_specification() {
-        let name = b"A name that is longer than thirty characters.txt";
-        let comment =
-            b"This comment does not fit beside the name, so it is kept in a block of its own.";
-        let mut image = vec![0u8; DD_BLOCKS as usize * BLOCK_SIZE];
-        image[..4].copy_from_slice(b"DOS\x07");
-        let mut bytes = |block: usize, offset: usize, bytes: &[u8]| {
-            let at = block * BLOCK_SIZE + offset;
-            image[at..at + bytes.len()].copy_from_slice(bytes);
-        };
-        let date = [0, 0, 0x45, 0xE1, 0, 0, 4, 0x56, 0, 0, 3, 7];
-        for (offset, long) in [
-            (0, 2),
-            (4, 0x362),
-            (8, 1),
-            (16, 0x363),
-            (20, 0x0356_747D),
-            (308, 0x363),
-            (324, 12),
-            (440, 0x364),
-            (500, 0x370),
-            (508, 0xFFFF_FFFD),
-        ] {
-            bytes(866, offset, &u32::to_be_bytes(long));
-        }
-        bytes(866, 328, &[48]);
-        bytes(866, 329, name);
-        bytes(866, 452, &date);
-        bytes(867, 0, b"hello world\n");
-        for (offset, long) in [(0, 64), (4, 0x364), (8, 0x362), (20, 0x7E41_65CD)] {
-            bytes(868, offset, &u32::to_be_bytes(long));
-        }
-        bytes(868, 24, &[79]);
-        bytes(868, 25, comment);
-        for (offset, long) in [
-            (0, 2),
-            (4, 0x365),
-            (20, 0x1923_551E),
-            (500, 0x370),
-            (508, 2),
-        ] {
-            bytes(869, offset, &u32::to_be_bytes(long));
-        }
-        bytes(869, 328, b"\x04docs\x05short");
-        bytes(869, 452, &date);
-        for (offset, long) in [
-            (0, 2),
-            (12, 72),
-            (20, 0x46F9_D3D5),
-            (124, 0x365),
-            (228, 0x362),
-            (312, u32::MAX),
-            (316, 0x371),
-            (468, 6),
-            (496, 0x444F_5307),
-            (508, 1),
-        ] {
-            bytes(880, offset, &u32::to_be_bytes(long));
-        }
-        for offset in [420, 472, 484] {
-            bytes(
-                880,
-                offset,
-                &[0, 0, 0x45, 0xE8, 0, 0, 2, 0x92, 0, 0, 5, 0x78],
-            );
-        }
-        bytes(880, 432, b"\x07Example");
-
-        let c = open(&image);
-        assert_eq!(visit_all(&c).1, None);
-        assert_eq!(paths(&c), [core::str::from_utf8(name).unwrap()]);
-        assert_eq!(c.entries[0].data, b"hello world\n");
-        // 2026-12-24 18:30:15
-        assert_eq!(c.entries[0].modified, Some(Timestamp::local(1_798_137_015)));
-    }
-
-    // Damages a volume, given the header and the comment block of a file.
-    type Change<'a> = &'a dyn Fn(&mut Builder, u32, u32);
-
-    #[test]
-    fn damaged_comments_are_reported_and_keep_the_file() {
-        let name = [b'n'; 100];
-        let build = |change: Change<'_>| {
-            let mut b = Builder::new(FFS_LONG, DD_BLOCKS);
-            let root = b.root;
-            let file = b.file(root, &name, b"data");
-            let comment = b.comment(file, b"eleven char").unwrap();
-            b.file(root, b"other", b"other");
-            change(&mut b, file, comment);
-            let c = open(&b.image);
-            assert_eq!(c.entries.len(), 2);
-            assert_eq!(c.entries[0].data, b"data");
-            visit_all(&c).1
-        };
-        let point = |b: &mut Builder, file: u32, to: u32| {
-            b.put(file, OFF_COMMENT_BLOCK, to);
-            b.seal(file);
-        };
-        assert_eq!(build(&|_, _, _| {}), None);
-        let bad: [Change<'_>; 8] = [
-            &|b, _, c| b.put(c, 20, 1),
-            &|b, _, c| {
-                b.put(c, OFF_TYPE, T_HEADER);
-                b.seal(c);
-            },
-            &|b, _, c| {
-                b.put(c, 4, c + 1);
-                b.seal(c);
-            },
-            &|b, _, c| {
-                b.put(c, 8, c);
-                b.seal(c);
-            },
-            &|b, _, c| {
-                b.put(c, OFF_TABLE, 80 << 24);
-                b.seal(c);
-            },
-            // The header of the other file must stay readable.
-            &|b, f, c| point(b, f, c + 1),
-            &|b, f, _| point(b, f, u32::MAX),
-            &|b, f, _| point(b, f, 1),
-        ];
-        for change in bad {
-            assert!(build(change).unwrap().contains("invalid comment block"));
-        }
-        // 100 + 2 + 11 is one byte more than the field holds.
-        let error = build(&|b, f, _| {
-            b.image[f as usize * BLOCK_SIZE + OFF_LONG_NAME_LEN + 101] = 11;
-            b.seal(f);
-        });
-        assert!(error.unwrap().contains("invalid comment length"));
-        // A comment beside the name wins over the block number.
-        assert_eq!(
-            build(&|b, f, c| {
-                b.image[f as usize * BLOCK_SIZE + OFF_LONG_NAME_LEN + 101] = 10;
-                b.put(c, 20, 1);
-                b.seal(f);
-            }),
-            None
-        );
-    }
-
-    #[test]
-    fn invalid_long_name_lengths_skip_the_entry() {
-        for len in [0, 111, 255] {
-            let mut b = Builder::new(FFS_LONG, DD_BLOCKS);
-            let root = b.root;
-            b.file(root, b"good", b"good");
-            let bad = b.file(root, b"bad", b"bad");
-            b.image[bad as usize * BLOCK_SIZE + OFF_LONG_NAME_LEN] = len;
-            b.seal(bad);
-            let c = open(&b.image);
-            assert_eq!(paths(&c), ["good"]);
-            assert!(visit_all(&c).1.unwrap().contains("invalid entry name"));
-        }
-    }
-
-    #[test]
-    fn nested_long_names_are_bounded_by_the_path_budget() {
-        // 30 nested directories of 110 two-byte characters give paths of 6,850
-        // bytes, 13 times the size of the block that names each file.
-        let mut b = Builder::new(FFS_LONG, 8192);
-        let mut dir = b.root;
-        for _ in 0..30 {
-            dir = b.dir(dir, &[0xE9; 110]);
-        }
-        let mut previous = 0;
-        for index in 0..4000 {
-            let file = b.alloc();
-            b.put(file, OFF_TYPE, T_HEADER);
-            b.set_name(file, format!("{index:0110}").as_bytes());
-            b.put(file, OFF_SEC_TYPE, ST_FILE as u32);
-            b.put(file, OFF_HASH_CHAIN, previous);
-            b.seal(file);
-            previous = file;
-        }
-        b.put(dir, OFF_TABLE, previous);
-        b.seal(dir);
 
         let c = open(&b.image);
-        let held: usize = c.entries.iter().map(|e| e.path.len()).sum();
-        assert!(held as u64 <= crate::limits::BUDGET_FLOOR);
-        assert!(!c.entries.is_empty() && c.entries.len() < 4000);
-        assert!(c.damage.as_deref().unwrap().contains("paths exceed"));
+        assert_eq!(paths(&c), ["dir/hard", "real"]);
+        assert_eq!(c.get_file("dir/hard"), Some(&b"content"[..]));
+        let report = c.skipped_entries().unwrap();
+        assert!(report.contains("ADF: 2 damaged item(s)"), "{report}");
+        assert!(report.contains("ADF: 2 soft link(s)"), "{report}");
+    }
+
+    #[test]
+    fn hard_link_to_a_file_without_a_name_is_read() {
+        let mut b = Builder::new(FFS, DISK_BLOCKS);
+        let root = b.root;
+        b.file(root, b"kept", b"k");
+        let target = b.file(root, b"gone", b"content");
+        for name in [&b"a"[..], b"b"] {
+            let link = b.header(root, name, ST_LINKFILE);
+            b.put(link, 468, target);
+            b.seal(link);
+        }
+        b.put(root, OFF_TABLE + b.hash(b"gone") * 4, 0);
+        b.seal(root);
+
+        let c = open(&b.image);
+        assert_eq!(paths(&c), ["a", "b", "kept"]);
+        assert_eq!(c.get_file("a"), Some(&b"content"[..]));
+        assert_eq!(c.get_file("b"), Some(&b"content"[..]));
+        assert_eq!(c.skipped_entries(), None);
+    }
+
+    #[test]
+    fn hard_link_floods_are_bounded_by_the_budget() {
+        let mut b = Builder::new(FFS, DISK_BLOCKS);
+        let root = b.root;
+        let content = pattern(400_000);
+        let target = b.file(root, b"big", &content);
+        for index in 0..200 {
+            let link = b.header(root, format!("link{index}").as_bytes(), ST_LINKFILE);
+            b.put(link, 468, target);
+            b.seal(link);
+        }
+        let c = open(&b.image);
+        let total: usize = c.entries.iter().map(|e| e.data.len()).sum();
+        assert!(c.entries.len() > 1 && total as u64 <= crate::limits::BUDGET_FLOOR);
+        assert!(c.skipped_entries().unwrap().contains("budget"));
+    }
+
+    #[test]
+    fn hard_disks_do_not_yield_cut_files() {
+        let mut b = Builder::new(OFS, DISK_BLOCKS);
+        let root = b.root;
+        b.file(root, b"ok", b"fine");
+        let broken = b.file(root, b"broken", &pattern(2000));
+        b.put(broken, OFF_TABLE_LAST - 4, 0);
+        b.seal(broken);
+        let huge = b.file(root, b"huge", b"tiny");
+        b.put(huge, OFF_BYTE_SIZE, u32::MAX);
+        b.seal(huge);
+        let long = b.file(root, b"long", &pattern(80_001));
+        let extension = b.get(long, OFF_EXTENSION);
+        b.put(extension, OFF_EXTENSION, extension);
+        b.seal(extension);
+        let changed = b.file(root, b"changed", b"data");
+        let data = b.get(changed, 16);
+        b.put(data, OFS_DATA_HEADER, u32::from_be_bytes(*b"DATA"));
+
+        let c = open(&b.image);
+        assert_eq!(paths(&c), ["changed", "ok"]);
+        assert_eq!(c.get_file("changed"), Some(&b"DATA"[..]));
+        let report = c.skipped_entries().unwrap();
+        // The loop is reported at the block and at the file.
+        assert!(report.contains("ADF: 5 damaged item(s)"), "{report}");
+    }
+
+    // A header of one file as extension block of another keeps its own file.
+    #[test]
+    fn wrong_pointers_do_not_take_blocks_away() {
+        let mut b = Builder::new(FFS, DISK_BLOCKS);
+        let root = b.root;
+        let long = b.file(root, b"long", &pattern(80_001));
+        let other = b.file(root, b"other", &pattern(80_001));
+        b.put(long, OFF_EXTENSION, b.get(other, OFF_EXTENSION));
+        b.seal(long);
+        let c = open(&b.image);
+        assert_eq!(paths(&c), ["other"]);
+        assert_eq!(c.get_file("other"), Some(&pattern(80_001)[..]));
+    }
+
+    #[test]
+    fn hard_disk_directories_may_be_deeper() {
+        let mut b = Builder::new(FFS, DISK_BLOCKS);
+        let mut dir = b.root;
+        for _ in 0..MAX_HARD_DISK_DIR_DEPTH + 8 {
+            dir = b.dir(dir, b"d");
+            b.file(dir, b"f", b"x");
+        }
+        let c = open(&b.image);
+        assert_eq!(c.entries.len(), MAX_HARD_DISK_DIR_DEPTH as usize - 1);
+        assert!(c.skipped_entries().unwrap().contains("too deep"));
+    }
+
+    #[test]
+    fn long_name_types_with_short_headers() {
+        for blocks in [DD_BLOCKS, DISK_BLOCKS] {
+            let mut b = Builder::new(6, blocks);
+            let root = b.root;
+            b.file(root, b"fran\xe7ais", b"oui");
+            let dir = b.dir(root, b"dir");
+            b.file(dir, b"MOON.GIF", &pattern(1000));
+            let c = open(&b.image);
+            assert_eq!(paths(&c), ["dir/MOON.GIF", "français"]);
+            assert_eq!(visit_all(&c).1, None);
+        }
+    }
+
+    #[test]
+    fn overlong_and_empty_names_are_reported() {
+        let mut b = Builder::new(FFS, DISK_BLOCKS);
+        let root = b.root;
+        let long = b.file(root, b"x", b"1");
+        b.put(long, OFF_NAME_LEN, 0xFF41_4141);
+        b.seal(long);
+        let empty = b.file(root, b"y", b"2");
+        b.put(empty, OFF_NAME_LEN, 0);
+        b.seal(empty);
+        let dot = b.file(root, b".", b"3");
+        assert_ne!(dot, 0);
+        let c = open(&b.image);
+        let mut expected = vec![
+            format!("AAA{}", "\0".repeat(27)),
+            format!("{empty}"),
+            "_".to_string(),
+        ];
+        expected.sort();
+        assert_eq!(paths(&c), expected);
+        assert!(c.skipped_entries().unwrap().contains("2 damaged"));
+        // No room for the length of the comment, and no end of the name.
+        for len in [110, 111, 255] {
+            let mut header = vec![b'n'; 512];
+            header[512 - END_LONG_NAME] = len;
+            assert_eq!(raw_name(&header, true).len(), 110);
+        }
+    }
+
+    // Every block that can be a root is one, and none is in use.
+    #[test]
+    fn root_search_is_bounded() {
+        let mut b = Builder::new(FFS, 8000);
+        let stale = b.root as usize * BLOCK_SIZE;
+        b.put(b.root, OFF_TABLE, 7);
+        b.seal(b.root);
+        let root = b.image[stale..stale + BLOCK_SIZE].to_vec();
+        for block in b.image.chunks_exact_mut(BLOCK_SIZE).skip(1) {
+            block.copy_from_slice(&root);
+        }
+        assert!(!is_adf_image(&b.image));
+        assert!(AdfContainer::from_bytes(&b.image, "t".into(), 32).is_err());
+
+        // Copies of the root at both sides of the middle, then a good root.
+        let found = |stale: u32| {
+            let mut b = Builder::new(FFS, 8000);
+            let middle = b.root;
+            let good = middle - 1000;
+            b.put(middle, OFF_TABLE, 7);
+            b.seal(middle);
+            let from = middle as usize * BLOCK_SIZE;
+            for block in 1..stale {
+                let to = (middle + block) as usize * BLOCK_SIZE;
+                b.image.copy_within(from..from + BLOCK_SIZE, to);
+            }
+            b.image
+                .copy_within(from..from + BLOCK_SIZE, good as usize * BLOCK_SIZE);
+            b.put(good, OFF_TABLE, 0);
+            b.seal(good);
+            b.file(good, b"f", b"x");
+            Volume::find(&b.image).map(|volume| volume.root)
+        };
+        let most = MAX_ROOT_CANDIDATES as u32;
+        assert_eq!(found(most - 1), Some(3000));
+        assert_eq!(found(most), None);
+    }
+
+    #[test]
+    fn roots_need_good_entries() {
+        // A good entry, and bad ones by their number, parent and position.
+        let accepts = |good: u32, number: u32, parent: u32, outside: u32| {
+            let mut b = Builder::new(FFS, DISK_BLOCKS);
+            let root = b.root;
+            let mut slot = 0;
+            for (count, wrong) in [(good, 0), (number, 4), (parent, 500)] {
+                for _ in 0..count {
+                    let header = b.alloc();
+                    b.put(header, OFF_TYPE, T_HEADER);
+                    b.put(header, 4, header);
+                    b.put(header, 500, root);
+                    if wrong != 0 {
+                        b.put(header, wrong, 1);
+                    }
+                    b.seal(header);
+                    b.put(root, OFF_TABLE + slot * 4, header);
+                    slot += 1;
+                }
+            }
+            for index in 0..outside {
+                b.put(root, OFF_TABLE + slot * 4, DISK_BLOCKS + index);
+                slot += 1;
+            }
+            b.seal(root);
+            is_adf_image(&b.image)
+        };
+        assert!(accepts(1, 0, 0, 0));
+        assert!(accepts(1, 0, 0, 1) && !accepts(1, 0, 0, 2));
+        assert!(accepts(1, 1, 0, 0) && !accepts(1, 2, 0, 0));
+        assert!(accepts(1, 0, 1, 0) && !accepts(1, 0, 2, 0));
+        assert!(!accepts(0, 1, 0, 0) && !accepts(0, 0, 1, 0));
+    }
+
+    #[test]
+    fn known_types() {
+        for (kind, known) in [
+            (*b"DOS\x07", true),
+            (*b"DOS\x08", false),
+            (*b"muF\x05", true),
+            (*b"muF\x06", false),
+            (*b"muFS", true),
+            (*b"muFT", false),
+        ] {
+            let mut b = Builder::new(FFS, DISK_BLOCKS);
+            let root = b.root;
+            b.file(root, b"f", b"x");
+            b.image[..4].copy_from_slice(&kind);
+            assert_eq!(is_adf_image(&b.image), known, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn headers_under_another_number_are_refused() {
+        let mut b = Builder::new(FFS, DISK_BLOCKS);
+        let root = b.root;
+        b.file(root, b"good", b"x");
+        let moved = b.file(root, b"moved", b"y");
+        b.put(moved, 4, moved + 1);
+        b.seal(moved);
+        let c = open(&b.image);
+        assert_eq!(paths(&c), ["good"]);
+        assert!(c.skipped_entries().unwrap().contains("another one"));
+    }
+
+    // Only one block can be reserved.
+    #[test]
+    fn hard_disk_headers_may_be_in_block_1() {
+        let mut b = Builder::new(FFS, DISK_BLOCKS);
+        b.next = 1;
+        let root = b.root;
+        assert_eq!(b.file(root, b"first", b"x"), 1);
+        let c = open(&b.image);
+        assert_eq!(paths(&c), ["first"]);
+        assert_eq!(c.skipped_entries(), None);
+    }
+
+    #[test]
+    fn ofs_block_headers_are_compared() {
+        // Header of the file, position in the file.
+        for field in [4, 8] {
+            let mut b = Builder::new(OFS, DISK_BLOCKS);
+            let root = b.root;
+            let file = b.file(root, b"f", b"data");
+            assert_eq!(open(&b.image).skipped_entries(), None);
+            let data = b.get(file, 16);
+            b.put(data, field, b.get(data, field) + 1);
+            b.seal(data);
+            let c = open(&b.image);
+            assert_eq!(c.get_file("f"), Some(&b"data"[..]));
+            let report = c.skipped_entries().unwrap();
+            assert!(report.contains("damaged data block"), "{field}: {report}");
+        }
+    }
+
+    #[test]
+    fn dates_end_with_year_9999() {
+        let mut header = [0u8; BLOCK_SIZE];
+        let at = BLOCK_SIZE - END_DATE;
+        header[at..at + 4].copy_from_slice(&(END_OF_DAYS - 1).to_be_bytes());
+        let last = Timestamp::civil_seconds(9999, 12, 31, 0, 0, 0).unwrap();
+        assert_eq!(header_time(&header, false), Some(Timestamp::local(last)));
+        header[at..at + 4].copy_from_slice(&END_OF_DAYS.to_be_bytes());
+        assert_eq!(header_time(&header, false), None);
+    }
+
+    #[test]
+    fn paths_are_bounded_by_the_budget() {
+        let mut b = Builder::new(FFS, 9400);
+        let mut dir = b.root;
+        for _ in 1..MAX_HARD_DISK_DIR_DEPTH {
+            dir = b.dir(dir, &[b'd'; MAX_NAME_LEN]);
+        }
+        for index in 0..9200 {
+            b.file(dir, format!("{index:030}").as_bytes(), b"");
+        }
+        let c = open(&b.image);
+        let total: usize = c.entries.iter().map(|entry| entry.path.len()).sum();
+        assert!(total as u64 <= crate::limits::BUDGET_FLOOR);
+        assert!(c.skipped_entries().unwrap().contains("paths exceed"));
+    }
+
+    #[test]
+    fn root_search_prefers_the_middle() {
+        let mut b = Builder::new(FFS, 6000);
+        let root = b.root;
+        let file = b.file(root, b"f", b"x");
+        // Copies of the root whose files point back to them.
+        let copy = |b: &mut Builder, to: u32| {
+            let header = b.alloc();
+            for (from, to) in [(file, header), (root, to)] {
+                let from = from as usize * BLOCK_SIZE;
+                let to = to as usize * BLOCK_SIZE;
+                b.image.copy_within(from..from + BLOCK_SIZE, to);
+            }
+            b.put(header, 4, header);
+            b.put(header, 500, to);
+            b.seal(header);
+            for slot in 0..TABLE_ENTRIES {
+                if b.get(to, OFF_TABLE + slot * 4) != 0 {
+                    b.put(to, OFF_TABLE + slot * 4, header);
+                }
+            }
+            b.seal(to);
+        };
+        copy(&mut b, 2900);
+        copy(&mut b, 3200);
+        let found =
+            |b: &Builder| Volume::find(&b.image).map(|volume| (volume.block_size, volume.root));
+        assert_eq!(found(&b), Some((BLOCK_SIZE, root)));
+        b.put(root, 20, 1);
+        assert_eq!(found(&b), Some((BLOCK_SIZE, 2900)));
+        b.put(2900, 20, 1);
+        assert_eq!(found(&b), Some((BLOCK_SIZE, 3200)));
+        b.put(3200, 20, 1);
+        assert_eq!(found(&b), None);
+    }
+
+    // The files that are left on a cut floppy are read as before.
+    #[test]
+    fn cut_floppies_stay_floppies() {
+        let mut b = Builder::new(FFS, DD_BLOCKS);
+        let root = b.root;
+        b.file(root, b"file", b"content");
+        b.header(root, b"link", ST_LINKFILE);
+        for (slot, lost) in (0..8).map(|index| (index * 9, 1700 + index as u32)) {
+            if b.get(root, OFF_TABLE + slot * 4) == 0 {
+                b.put(root, OFF_TABLE + slot * 4, lost);
+            }
+        }
+        b.seal(root);
+        let c = open(&b.image[..1000 * BLOCK_SIZE]);
+        assert_eq!(paths(&c), ["file"]);
+        assert!(c.skipped_entries().unwrap().starts_with("ADF: skipped"));
     }
 
     #[test]

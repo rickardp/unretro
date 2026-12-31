@@ -1,0 +1,710 @@
+image	kind	path	size	fnv64	mtime	detail
+dostypes.hdf	partition	T0	196608	ad4e34d946814730		dostype=DOS\0 start=32768 flags=1 priority=5 block=512 reserved=2
+dostypes.hdf	partition	T1	196608	750b60739fa82822		dostype=DOS\1 start=229376 flags=0 priority=0 block=512 reserved=2
+dostypes.hdf	partition	T2	196608	37591421226cc9b2		dostype=DOS\2 start=425984 flags=0 priority=0 block=512 reserved=2
+dostypes.hdf	partition	T3	196608	1ad1c89876a5aa40		dostype=DOS\3 start=622592 flags=0 priority=0 block=512 reserved=2
+dostypes.hdf	partition	T4	196608	7f280a129309a695		dostype=DOS\4 start=819200 flags=0 priority=0 block=512 reserved=2
+dostypes.hdf	partition	T5	196608	ef6cc2d8906cc329		dostype=DOS\5 start=1015808 flags=2 priority=0 block=512 reserved=2
+dostypes.hdf	partition	T6	196608	7fda5f605c31fd9d		dostype=DOS\6 start=1212416 flags=0 priority=0 block=512 reserved=2
+dostypes.hdf	partition	T7	196608	598ca934e8ac4285		dostype=DOS\7 start=1409024 flags=0 priority=0 block=512 reserved=2
+dostypes.hdf	file	T0/Read Me.txt	600	7546df88eb812f61	1992-02-28 12:00:00	comment=A comment, for people protect=0x40
+dostypes.hdf	empty	T0/empty	0	cbf29ce484222325	1992-02-28 12:17:01	
+dostypes.hdf	dir	T0/Docs			1992-02-28 12:34:02	
+dostypes.hdf	dir	T0/Docs/Notes			1992-02-28 12:51:03	
+dostypes.hdf	dir	T0/Nothing			1992-02-28 13:08:04	
+dostypes.hdf	file	T0/Docs/Notes/deep.txt	60	bf662e69619b73d2	1992-02-28 13:25:05	
+dostypes.hdf	file	T0/Docs/big.bin	40000	2cfb08ef21a7ef3a	1992-02-28 13:42:06	
+dostypes.hdf	file	T0/one	1	af63ac4c86019afc	1992-02-28 13:59:07	protect=0x2
+dostypes.hdf	file	T0/block.bin	512	57945b97ad3beaa1	1992-02-28 14:16:08	
+dostypes.hdf	file	T0/block+1.bin	513	0d0287bb5cd0231f	1992-02-28 14:33:09	
+dostypes.hdf	file	T0/Été à Noël.txt	36	34ab8d6fe3975a98	1992-02-28 14:50:10	
+dostypes.hdf	hard	T0/Docs/hard.txt	600	7546df88eb812f61	1992-02-28 15:07:11	target=Read Me.txt
+dostypes.hdf	hard	T0/again.txt	600	7546df88eb812f61	1992-02-28 15:24:12	target=Read Me.txt
+dostypes.hdf	softlink	T0/soft			1992-02-28 15:41:13	target=Docs/big.bin
+dostypes.hdf	softlink	T0/Docs/up			1992-02-28 15:58:14	target=/one
+dostypes.hdf	file	T1/Read Me.txt	600	613c402e38e08159	1992-02-28 12:00:00	comment=A comment, for people protect=0x40
+dostypes.hdf	empty	T1/empty	0	cbf29ce484222325	1992-02-28 12:17:01	
+dostypes.hdf	dir	T1/Docs			1992-02-28 12:34:02	
+dostypes.hdf	dir	T1/Docs/Notes			1992-02-28 12:51:03	
+dostypes.hdf	dir	T1/Nothing			1992-02-28 13:08:04	
+dostypes.hdf	file	T1/Docs/Notes/deep.txt	60	620c4bf52266cf21	1992-02-28 13:25:05	
+dostypes.hdf	file	T1/Docs/big.bin	40000	59411bb2d3d7e4e5	1992-02-28 13:42:06	
+dostypes.hdf	file	T1/one	1	af63ac4c86019afc	1992-02-28 13:59:07	protect=0x2
+dostypes.hdf	file	T1/block.bin	512	97323e6c333b3bf6	1992-02-28 14:16:08	
+dostypes.hdf	file	T1/block+1.bin	513	259bc3db0da66f76	1992-02-28 14:33:09	
+dostypes.hdf	file	T1/Été à Noël.txt	36	34ab8d6fe3975a98	1992-02-28 14:50:10	
+dostypes.hdf	dirlink	T1/Docs/hard.txt			1992-02-28 15:07:11	target=Docs
+dostypes.hdf	hard	T1/again.txt	600	613c402e38e08159	1992-02-28 15:24:12	target=Read Me.txt
+dostypes.hdf	softlink	T1/soft			1992-02-28 15:41:13	target=Docs/big.bin
+dostypes.hdf	softlink	T1/Docs/up			1992-02-28 15:58:14	target=/one
+dostypes.hdf	file	T2/Read Me.txt	600	6516d2416a24ab31	1992-02-28 12:00:00	comment=A comment, for people protect=0x40
+dostypes.hdf	empty	T2/empty	0	cbf29ce484222325	1992-02-28 12:17:01	
+dostypes.hdf	dir	T2/Docs			1992-02-28 12:34:02	
+dostypes.hdf	dir	T2/Docs/Notes			1992-02-28 12:51:03	
+dostypes.hdf	dir	T2/Nothing			1992-02-28 13:08:04	
+dostypes.hdf	file	T2/Docs/Notes/deep.txt	60	5df4ca4046622f90	1992-02-28 13:25:05	
+dostypes.hdf	file	T2/Docs/big.bin	40000	724d4b8491b7f0e8	1992-02-28 13:42:06	
+dostypes.hdf	file	T2/one	1	af63ac4c86019afc	1992-02-28 13:59:07	protect=0x2
+dostypes.hdf	file	T2/block.bin	512	833a3b5ae7bfe9e7	1992-02-28 14:16:08	
+dostypes.hdf	file	T2/block+1.bin	513	bbdc7e77cb19fff9	1992-02-28 14:33:09	
+dostypes.hdf	file	T2/Été à Noël.txt	36	34ab8d6fe3975a98	1992-02-28 14:50:10	
+dostypes.hdf	hard	T2/Docs/hard.txt	600	6516d2416a24ab31	1992-02-28 15:07:11	target=Read Me.txt
+dostypes.hdf	hard	T2/again.txt	600	6516d2416a24ab31	1992-02-28 15:24:12	target=Read Me.txt
+dostypes.hdf	softlink	T2/soft			1992-02-28 15:41:13	target=Docs/big.bin
+dostypes.hdf	softlink	T2/Docs/up			1992-02-28 15:58:14	target=/one
+dostypes.hdf	file	T3/Read Me.txt	600	1a4daf3b43f7f769	1992-02-28 12:00:00	comment=A comment, for people protect=0x40
+dostypes.hdf	empty	T3/empty	0	cbf29ce484222325	1992-02-28 12:17:01	
+dostypes.hdf	dir	T3/Docs			1992-02-28 12:34:02	
+dostypes.hdf	dir	T3/Docs/Notes			1992-02-28 12:51:03	
+dostypes.hdf	dir	T3/Nothing			1992-02-28 13:08:04	
+dostypes.hdf	file	T3/Docs/Notes/deep.txt	60	58f6960d049d62f7	1992-02-28 13:25:05	
+dostypes.hdf	file	T3/Docs/big.bin	40000	bad2066a3df5c443	1992-02-28 13:42:06	
+dostypes.hdf	file	T3/one	1	af63ac4c86019afc	1992-02-28 13:59:07	protect=0x2
+dostypes.hdf	file	T3/block.bin	512	839e5bba6480a864	1992-02-28 14:16:08	
+dostypes.hdf	file	T3/block+1.bin	513	26bdfdb8c69dae60	1992-02-28 14:33:09	
+dostypes.hdf	file	T3/Été à Noël.txt	36	34ab8d6fe3975a98	1992-02-28 14:50:10	
+dostypes.hdf	dirlink	T3/Docs/hard.txt			1992-02-28 15:07:11	target=Docs
+dostypes.hdf	hard	T3/again.txt	600	1a4daf3b43f7f769	1992-02-28 15:24:12	target=Read Me.txt
+dostypes.hdf	softlink	T3/soft			1992-02-28 15:41:13	target=Docs/big.bin
+dostypes.hdf	softlink	T3/Docs/up			1992-02-28 15:58:14	target=/one
+dostypes.hdf	file	T4/Read Me.txt	600	7f23ad8ffe4b3719	1992-02-28 12:00:00	comment=A comment, for people protect=0x40
+dostypes.hdf	empty	T4/empty	0	cbf29ce484222325	1992-02-28 12:17:01	
+dostypes.hdf	dir	T4/Docs			1992-02-28 12:34:02	
+dostypes.hdf	dir	T4/Docs/Notes			1992-02-28 12:51:03	
+dostypes.hdf	dir	T4/Nothing			1992-02-28 13:08:04	
+dostypes.hdf	file	T4/Docs/Notes/deep.txt	60	5500a3bc54e81abe	1992-02-28 13:25:05	
+dostypes.hdf	file	T4/Docs/big.bin	40000	37f44e26620801ce	1992-02-28 13:42:06	
+dostypes.hdf	file	T4/one	1	af63ac4c86019afc	1992-02-28 13:59:07	protect=0x2
+dostypes.hdf	file	T4/block.bin	512	b56b04c1037e2ad5	1992-02-28 14:16:08	
+dostypes.hdf	file	T4/block+1.bin	513	c303a4f8ef625463	1992-02-28 14:33:09	
+dostypes.hdf	file	T4/Été à Noël.txt	36	34ab8d6fe3975a98	1992-02-28 14:50:10	
+dostypes.hdf	hard	T4/Docs/hard.txt	600	7f23ad8ffe4b3719	1992-02-28 15:07:11	target=Read Me.txt
+dostypes.hdf	hard	T4/again.txt	600	7f23ad8ffe4b3719	1992-02-28 15:24:12	target=Read Me.txt
+dostypes.hdf	softlink	T4/soft			1992-02-28 15:41:13	target=Docs/big.bin
+dostypes.hdf	softlink	T4/Docs/up			1992-02-28 15:58:14	target=/one
+dostypes.hdf	file	T5/Read Me.txt	600	63280f19d51974e1	1992-02-28 12:00:00	comment=A comment, for people protect=0x40
+dostypes.hdf	empty	T5/empty	0	cbf29ce484222325	1992-02-28 12:17:01	
+dostypes.hdf	dir	T5/Docs			1992-02-28 12:34:02	
+dostypes.hdf	dir	T5/Docs/Notes			1992-02-28 12:51:03	
+dostypes.hdf	dir	T5/Nothing			1992-02-28 13:08:04	
+dostypes.hdf	file	T5/Docs/Notes/deep.txt	60	15c86469d4a3ccdd	1992-02-28 13:25:05	
+dostypes.hdf	file	T5/Docs/big.bin	40000	04094d8b78cd11a9	1992-02-28 13:42:06	
+dostypes.hdf	file	T5/one	1	af63ac4c86019afc	1992-02-28 13:59:07	protect=0x2
+dostypes.hdf	file	T5/block.bin	512	af058a3281a8298a	1992-02-28 14:16:08	
+dostypes.hdf	file	T5/block+1.bin	513	0e93a1d250bf090a	1992-02-28 14:33:09	
+dostypes.hdf	file	T5/Été à Noël.txt	36	34ab8d6fe3975a98	1992-02-28 14:50:10	
+dostypes.hdf	hard	T5/Docs/hard.txt	600	63280f19d51974e1	1992-02-28 15:07:11	target=Read Me.txt
+dostypes.hdf	hard	T5/again.txt	600	63280f19d51974e1	1992-02-28 15:24:12	target=Read Me.txt
+dostypes.hdf	softlink	T5/soft			1992-02-28 15:41:13	target=Docs/big.bin
+dostypes.hdf	softlink	T5/Docs/up			1992-02-28 15:58:14	target=/one
+dostypes.hdf	file	T6/Read Me.txt	600	5b5d01b3744228d9	1992-02-28 12:00:00	comment=A comment, for people protect=0x40
+dostypes.hdf	empty	T6/empty	0	cbf29ce484222325	1992-02-28 12:17:01	
+dostypes.hdf	dir	T6/Docs			1992-02-28 12:34:02	
+dostypes.hdf	dir	T6/Docs/Notes			1992-02-28 12:51:03	
+dostypes.hdf	dir	T6/Nothing			1992-02-28 13:08:04	
+dostypes.hdf	file	T6/Docs/Notes/deep.txt	60	2fc567d07a62ca9c	1992-02-28 13:25:05	
+dostypes.hdf	file	T6/Docs/big.bin	40000	480c748a45c10cdc	1992-02-28 13:42:06	
+dostypes.hdf	file	T6/one	1	af63ac4c86019afc	1992-02-28 13:59:07	protect=0x2
+dostypes.hdf	file	T6/block.bin	512	a6ff322e53ecb18b	1992-02-28 14:16:08	
+dostypes.hdf	file	T6/block+1.bin	513	b05413b89b3222bd	1992-02-28 14:33:09	
+dostypes.hdf	file	T6/Été à Noël.txt	36	34ab8d6fe3975a98	1992-02-28 14:50:10	
+dostypes.hdf	hard	T6/Docs/hard.txt	600	5b5d01b3744228d9	1992-02-28 15:07:11	target=Read Me.txt
+dostypes.hdf	hard	T6/again.txt	600	5b5d01b3744228d9	1992-02-28 15:24:12	target=Read Me.txt
+dostypes.hdf	softlink	T6/soft			1992-02-28 15:41:13	target=Docs/big.bin
+dostypes.hdf	softlink	T6/Docs/up			1992-02-28 15:58:14	target=/one
+dostypes.hdf	file	T6/A name of one hundred and seven characters, the most that the Amiga allows for a file in a long-name volume	75	d110985885f0bd19	1992-02-28 16:15:15	comment=Kept in a comment block of its own because the name leaves too little room
+dostypes.hdf	file	T6/Longer than the old limit of thirty.txt	68	78447213fc4eed4d	1992-02-28 16:32:16	comment=inline
+dostypes.hdf	dir	T6/A directory with a name that is also too long			1992-02-28 16:49:17	
+dostypes.hdf	file	T6/A directory with a name that is also too long/inside	7	714e1262e269ede5	1992-02-28 17:06:18	
+dostypes.hdf	file	T7/Read Me.txt	600	e368b047d5331ec1	1992-02-28 12:00:00	comment=A comment, for people protect=0x40
+dostypes.hdf	empty	T7/empty	0	cbf29ce484222325	1992-02-28 12:17:01	
+dostypes.hdf	dir	T7/Docs			1992-02-28 12:34:02	
+dostypes.hdf	dir	T7/Docs/Notes			1992-02-28 12:51:03	
+dostypes.hdf	dir	T7/Nothing			1992-02-28 13:08:04	
+dostypes.hdf	file	T7/Docs/Notes/deep.txt	60	a54385f8cfc20ca3	1992-02-28 13:25:05	
+dostypes.hdf	file	T7/Docs/big.bin	40000	10e9b9b6ababf057	1992-02-28 13:42:06	
+dostypes.hdf	file	T7/one	1	af63ac4c86019afc	1992-02-28 13:59:07	protect=0x2
+dostypes.hdf	file	T7/block.bin	512	e7c0f9f310978588	1992-02-28 14:16:08	
+dostypes.hdf	file	T7/block+1.bin	513	646e8405317859a4	1992-02-28 14:33:09	
+dostypes.hdf	file	T7/Été à Noël.txt	36	34ab8d6fe3975a98	1992-02-28 14:50:10	
+dostypes.hdf	hard	T7/Docs/hard.txt	600	e368b047d5331ec1	1992-02-28 15:07:11	target=Read Me.txt
+dostypes.hdf	hard	T7/again.txt	600	e368b047d5331ec1	1992-02-28 15:24:12	target=Read Me.txt
+dostypes.hdf	softlink	T7/soft			1992-02-28 15:41:13	target=Docs/big.bin
+dostypes.hdf	softlink	T7/Docs/up			1992-02-28 15:58:14	target=/one
+dostypes.hdf	file	T7/A name of one hundred and seven characters, the most that the Amiga allows for a file in a long-name volume	75	d110985885f0bd19	1992-02-28 16:15:15	comment=Kept in a comment block of its own because the name leaves too little room
+dostypes.hdf	file	T7/Longer than the old limit of thirty.txt	68	78447213fc4eed4d	1992-02-28 16:32:16	comment=inline
+dostypes.hdf	dir	T7/A directory with a name that is also too long			1992-02-28 16:49:17	
+dostypes.hdf	file	T7/A directory with a name that is also too long/inside	7	714e1262e269ede5	1992-02-28 17:06:18	
+blocksizes.hdf	partition	F1024	393216	3f1c680fd35b7bfc		dostype=DOS\3 start=32768 flags=0 priority=0 block=1024 reserved=2
+blocksizes.hdf	partition	F2048	1114112	eb794128fc96e67b		dostype=DOS\1 start=425984 flags=0 priority=0 block=2048 reserved=2
+blocksizes.hdf	partition	F4096	393216	41e45fb9fc9b16a3		dostype=DOS\3 start=1540096 flags=0 priority=0 block=4096 reserved=2
+blocksizes.hdf	partition	F8192	458752	6561c0de60790ec4		dostype=DOS\5 start=1933312 flags=0 priority=0 block=8192 reserved=2
+blocksizes.hdf	partition	O1024	393216	fef392c41ab875a3		dostype=DOS\0 start=2392064 flags=0 priority=0 block=1024 reserved=2
+blocksizes.hdf	partition	O8192	458752	08baf632bbc27b11		dostype=DOS\2 start=2785280 flags=0 priority=0 block=8192 reserved=2
+blocksizes.hdf	partition	L2048	262144	acc54a02f5fe044b		dostype=DOS\7 start=3244032 flags=0 priority=0 block=2048 reserved=2
+blocksizes.hdf	partition	L8192	655360	a6e0c38589ded21e		dostype=DOS\6 start=3506176 flags=0 priority=0 block=8192 reserved=2
+blocksizes.hdf	file	F1024/hello.txt	64	cb9f748218fda161	1992-02-28 12:00:00	
+blocksizes.hdf	empty	F1024/empty	0	cbf29ce484222325	1992-02-28 12:17:01	
+blocksizes.hdf	dir	F1024/Sub			1992-02-28 12:34:02	
+blocksizes.hdf	file	F1024/Sub/big.bin	210000	194d94b1471e41d1	1992-02-28 12:51:03	
+blocksizes.hdf	file	F1024/Sub/exact.bin	1024	57d1aa7ab77aeb64	1992-02-28 13:08:04	
+blocksizes.hdf	hard	F1024/Sub/link	64	cb9f748218fda161	1992-02-28 13:25:05	target=hello.txt
+blocksizes.hdf	file	F2048/hello.txt	64	b7f34ab27f7bbf95	1992-02-28 12:00:00	
+blocksizes.hdf	empty	F2048/empty	0	cbf29ce484222325	1992-02-28 12:17:01	
+blocksizes.hdf	dir	F2048/Sub			1992-02-28 12:34:02	
+blocksizes.hdf	file	F2048/Sub/big.bin	940000	2d6f767e6c9b246a	1992-02-28 12:51:03	
+blocksizes.hdf	file	F2048/Sub/exact.bin	2048	dd8f5583d41490dd	1992-02-28 13:08:04	
+blocksizes.hdf	hard	F2048/Sub/link	64	b7f34ab27f7bbf95	1992-02-28 13:25:05	target=hello.txt
+blocksizes.hdf	file	F4096/hello.txt	64	14892fa2b9da2419	1992-02-28 12:00:00	
+blocksizes.hdf	empty	F4096/empty	0	cbf29ce484222325	1992-02-28 12:17:01	
+blocksizes.hdf	dir	F4096/Sub			1992-02-28 12:34:02	
+blocksizes.hdf	file	F4096/Sub/big.bin	20557	f1656595a9877d77	1992-02-28 12:51:03	
+blocksizes.hdf	file	F4096/Sub/exact.bin	4096	0f320d3f6d7b4f4d	1992-02-28 13:08:04	
+blocksizes.hdf	hard	F4096/Sub/link	64	14892fa2b9da2419	1992-02-28 13:25:05	target=hello.txt
+blocksizes.hdf	file	F8192/hello.txt	64	b01d8e48b3c10a31	1992-02-28 12:00:00	
+blocksizes.hdf	empty	F8192/empty	0	cbf29ce484222325	1992-02-28 12:17:01	
+blocksizes.hdf	dir	F8192/Sub			1992-02-28 12:34:02	
+blocksizes.hdf	file	F8192/Sub/big.bin	41037	eb5cc2ed9372a694	1992-02-28 12:51:03	
+blocksizes.hdf	file	F8192/Sub/exact.bin	8192	be0fa3a01f79535d	1992-02-28 13:08:04	
+blocksizes.hdf	hard	F8192/Sub/link	64	b01d8e48b3c10a31	1992-02-28 13:25:05	target=hello.txt
+blocksizes.hdf	file	O1024/hello.txt	64	6f88c88eb147d279	1992-02-28 12:00:00	
+blocksizes.hdf	empty	O1024/empty	0	cbf29ce484222325	1992-02-28 12:17:01	
+blocksizes.hdf	dir	O1024/Sub			1992-02-28 12:34:02	
+blocksizes.hdf	file	O1024/Sub/big.bin	205000	a5d5232831388c37	1992-02-28 12:51:03	
+blocksizes.hdf	file	O1024/Sub/exact.bin	1024	de7e44fd5785335c	1992-02-28 13:08:04	
+blocksizes.hdf	hard	O1024/Sub/link	64	6f88c88eb147d279	1992-02-28 13:25:05	target=hello.txt
+blocksizes.hdf	file	O8192/hello.txt	64	84b671182b4d21b9	1992-02-28 12:00:00	
+blocksizes.hdf	empty	O8192/empty	0	cbf29ce484222325	1992-02-28 12:17:01	
+blocksizes.hdf	dir	O8192/Sub			1992-02-28 12:34:02	
+blocksizes.hdf	file	O8192/Sub/big.bin	41037	8f723c0eb660ca53	1992-02-28 12:51:03	
+blocksizes.hdf	file	O8192/Sub/exact.bin	8192	933c8f0473d83839	1992-02-28 13:08:04	
+blocksizes.hdf	hard	O8192/Sub/link	64	84b671182b4d21b9	1992-02-28 13:25:05	target=hello.txt
+blocksizes.hdf	file	L2048/hello.txt	64	a68fd95518b695ad	1992-02-28 12:00:00	
+blocksizes.hdf	empty	L2048/empty	0	cbf29ce484222325	1992-02-28 12:17:01	
+blocksizes.hdf	dir	L2048/Sub			1992-02-28 12:34:02	
+blocksizes.hdf	file	L2048/Sub/big.bin	10317	ab4142c018e33f9c	1992-02-28 12:51:03	
+blocksizes.hdf	file	L2048/Sub/exact.bin	2048	2f42c1e548dd84e5	1992-02-28 13:08:04	
+blocksizes.hdf	hard	L2048/Sub/link	64	a68fd95518b695ad	1992-02-28 13:25:05	target=hello.txt
+blocksizes.hdf	file	L2048/A name of more than thirty characters.txt	32	6a8f4e2e8f44ccd8	1992-02-28 13:42:06	comment=inline
+blocksizes.hdf	file	L2048/nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn	48	ee7ae69ae02e9ae0	1992-02-28 13:59:07	comment=ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+blocksizes.hdf	file	L8192/hello.txt	64	a24d93fca7a1bf31	1992-02-28 12:00:00	
+blocksizes.hdf	empty	L8192/empty	0	cbf29ce484222325	1992-02-28 12:17:01	
+blocksizes.hdf	dir	L8192/Sub			1992-02-28 12:34:02	
+blocksizes.hdf	file	L8192/Sub/big.bin	41037	bc6b42210bc131fa	1992-02-28 12:51:03	
+blocksizes.hdf	file	L8192/Sub/exact.bin	8192	37e7e767528eb679	1992-02-28 13:08:04	
+blocksizes.hdf	hard	L8192/Sub/link	64	a24d93fca7a1bf31	1992-02-28 13:25:05	target=hello.txt
+blocksizes.hdf	file	L8192/A name of more than thirty characters.txt	32	d27c7bf9ab80c540	1992-02-28 13:42:06	comment=inline
+blocksizes.hdf	file	L8192/nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn	48	081bf173cb097d56	1992-02-28 13:59:07	comment=ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+bare-ffs4096.hdf	file	hello.txt	64	14892fa2b9da2419	1992-02-28 12:00:00	
+bare-ffs4096.hdf	empty	empty	0	cbf29ce484222325	1992-02-28 12:17:01	
+bare-ffs4096.hdf	dir	Sub			1992-02-28 12:34:02	
+bare-ffs4096.hdf	file	Sub/big.bin	20557	f1656595a9877d77	1992-02-28 12:51:03	
+bare-ffs4096.hdf	file	Sub/exact.bin	4096	0f320d3f6d7b4f4d	1992-02-28 13:08:04	
+bare-ffs4096.hdf	hard	Sub/link	64	14892fa2b9da2419	1992-02-28 13:25:05	target=hello.txt
+bare-long2048.hdf	file	hello.txt	64	a68fd95518b695ad	1992-02-28 12:00:00	
+bare-long2048.hdf	empty	empty	0	cbf29ce484222325	1992-02-28 12:17:01	
+bare-long2048.hdf	dir	Sub			1992-02-28 12:34:02	
+bare-long2048.hdf	file	Sub/big.bin	10317	ab4142c018e33f9c	1992-02-28 12:51:03	
+bare-long2048.hdf	file	Sub/exact.bin	2048	2f42c1e548dd84e5	1992-02-28 13:08:04	
+bare-long2048.hdf	hard	Sub/link	64	a68fd95518b695ad	1992-02-28 13:25:05	target=hello.txt
+bare-long2048.hdf	file	A name of more than thirty characters.txt	32	6a8f4e2e8f44ccd8	1992-02-28 13:42:06	comment=inline
+bare-long2048.hdf	file	nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn	48	ee7ae69ae02e9ae0	1992-02-28 13:59:07	comment=ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+reserved.hdf	partition	R1	95744	2b6fe2c8e478ef58		dostype=DOS\1 start=8704 flags=0 priority=0 block=512 reserved=1
+reserved.hdf	partition	R3	104448	a34a05846470804d		dostype=DOS\1 start=104448 flags=0 priority=0 block=512 reserved=3
+reserved.hdf	partition	R8	95744	37ea23793dc7df4e		dostype=DOS\1 start=208896 flags=0 priority=0 block=512 reserved=8
+reserved.hdf	partition	R40	104448	8172d399d62ab808		dostype=DOS\1 start=304640 flags=0 priority=0 block=512 reserved=40
+reserved.hdf	file	R1/hello.txt	52	ca27ffa9a8bcb289	1992-02-28 12:00:00	
+reserved.hdf	dir	R1/Sub			1992-02-28 12:17:01	
+reserved.hdf	file	R1/Sub/data.bin	3000	a0771c77dbd58646	1992-02-28 12:34:02	
+reserved.hdf	file	R3/hello.txt	52	6424cf2ba3132865	1992-02-28 12:00:00	
+reserved.hdf	dir	R3/Sub			1992-02-28 12:17:01	
+reserved.hdf	file	R3/Sub/data.bin	3000	fb7113a332ad0286	1992-02-28 12:34:02	
+reserved.hdf	file	R8/hello.txt	52	6c744e01ce440025	1992-02-28 12:00:00	
+reserved.hdf	dir	R8/Sub			1992-02-28 12:17:01	
+reserved.hdf	file	R8/Sub/data.bin	3000	414879772de62842	1992-02-28 12:34:02	
+reserved.hdf	file	R40/hello.txt	56	d4778c800dfc64f5	1992-02-28 12:00:00	
+reserved.hdf	dir	R40/Sub			1992-02-28 12:17:01	
+reserved.hdf	file	R40/Sub/data.bin	3000	93e3de0f3aefe750	1992-02-28 12:34:02	
+handlers.hdf	partition	PFS	16384	684757ace03ca87f		dostype=PFS\3 start=32768 flags=0 priority=0 block=512 reserved=2
+handlers.hdf	partition	SFS	16384	a5531cea117bb5c3		dostype=SFS\0 start=49152 flags=0 priority=0 block=512 reserved=2
+handlers.hdf	partition	Work	98304	164f0c24f2578dc3		dostype=DOS\3 start=65536 flags=0 priority=0 block=512 reserved=2
+handlers.hdf	partition	root	16384	1b86d5ddfd7ab651		dostype=UNI\1 start=163840 flags=0 priority=0 block=512 reserved=2
+handlers.hdf	file	Work/hello.txt	60	e8b82f4f1599af41	1992-02-28 12:00:00	
+handlers.hdf	dir	Work/Sub			1992-02-28 12:17:01	
+handlers.hdf	file	Work/Sub/data.bin	3000	21c0116cbc77044e	1992-02-28 12:34:02	
+handlers.hdf	handler	FileSystem-PFS3	1500	b5afee7d4327362b		version=19.2
+handlers.hdf	handler	FileSystem-DOS3	492	5143901bfb39e6a0		version=45.16
+handlers.hdf	handler	FileSystem-DOS3-2	32	d16e81c0358ab28f		version=40.1
+rdsk-block5.hdf	partition	A	49152	f6c641d5d3a05479		dostype=DOS\1 start=8192 flags=0 priority=0 block=512 reserved=2
+rdsk-block5.hdf	file	A/hello.txt	72	f2a9ea30dc136031	1992-02-28 12:00:00	
+rdsk-block5.hdf	dir	A/Sub			1992-02-28 12:17:01	
+rdsk-block5.hdf	file	A/Sub/data.bin	3000	3e3761e4bcc97c3c	1992-02-28 12:34:02	
+rdsk-block5.hdf	partition	B	49152	a231d26ddb5aef05		dostype=DOS\1 start=57344 flags=0 priority=0 block=512 reserved=2
+rdsk-block5.hdf	file	B/hello.txt	72	0bdd44b04d3f0821	1992-02-28 12:00:00	
+rdsk-block5.hdf	dir	B/Sub			1992-02-28 12:17:01	
+rdsk-block5.hdf	file	B/Sub/data.bin	3000	f47492514d2c404c	1992-02-28 12:34:02	
+rdsk-block5.hdf	partition	C	49152	d4014b8759f11871		dostype=DOS\1 start=106496 flags=0 priority=0 block=512 reserved=2
+rdsk-block5.hdf	file	C/hello.txt	72	e90441ef9c266201	1992-02-28 12:00:00	
+rdsk-block5.hdf	dir	C/Sub			1992-02-28 12:17:01	
+rdsk-block5.hdf	file	C/Sub/data.bin	3000	6a49dddf6931df50	1992-02-28 12:34:02	
+rdsk-block15.hdf	partition	A	49152	f6c641d5d3a05479		dostype=DOS\1 start=8192 flags=0 priority=0 block=512 reserved=2
+rdsk-block15.hdf	file	A/hello.txt	72	f2a9ea30dc136031	1992-02-28 12:00:00	
+rdsk-block15.hdf	dir	A/Sub			1992-02-28 12:17:01	
+rdsk-block15.hdf	file	A/Sub/data.bin	3000	3e3761e4bcc97c3c	1992-02-28 12:34:02	
+rdsk-block15.hdf	partition	B	49152	a231d26ddb5aef05		dostype=DOS\1 start=57344 flags=0 priority=0 block=512 reserved=2
+rdsk-block15.hdf	file	B/hello.txt	72	0bdd44b04d3f0821	1992-02-28 12:00:00	
+rdsk-block15.hdf	dir	B/Sub			1992-02-28 12:17:01	
+rdsk-block15.hdf	file	B/Sub/data.bin	3000	f47492514d2c404c	1992-02-28 12:34:02	
+rdsk-block15.hdf	partition	C	49152	d4014b8759f11871		dostype=DOS\1 start=106496 flags=0 priority=0 block=512 reserved=2
+rdsk-block15.hdf	file	C/hello.txt	72	e90441ef9c266201	1992-02-28 12:00:00	
+rdsk-block15.hdf	dir	C/Sub			1992-02-28 12:17:01	
+rdsk-block15.hdf	file	C/Sub/data.bin	3000	6a49dddf6931df50	1992-02-28 12:34:02	
+rdsk-second.hdf	partition	A	49152	f6c641d5d3a05479		dostype=DOS\1 start=8192 flags=0 priority=0 block=512 reserved=2
+rdsk-second.hdf	file	A/hello.txt	72	f2a9ea30dc136031	1992-02-28 12:00:00	
+rdsk-second.hdf	dir	A/Sub			1992-02-28 12:17:01	
+rdsk-second.hdf	file	A/Sub/data.bin	3000	3e3761e4bcc97c3c	1992-02-28 12:34:02	
+rdsk-second.hdf	partition	B	49152	a231d26ddb5aef05		dostype=DOS\1 start=57344 flags=0 priority=0 block=512 reserved=2
+rdsk-second.hdf	file	B/hello.txt	72	0bdd44b04d3f0821	1992-02-28 12:00:00	
+rdsk-second.hdf	dir	B/Sub			1992-02-28 12:17:01	
+rdsk-second.hdf	file	B/Sub/data.bin	3000	f47492514d2c404c	1992-02-28 12:34:02	
+rdsk-second.hdf	partition	C	49152	d4014b8759f11871		dostype=DOS\1 start=106496 flags=0 priority=0 block=512 reserved=2
+rdsk-second.hdf	file	C/hello.txt	72	e90441ef9c266201	1992-02-28 12:00:00	
+rdsk-second.hdf	dir	C/Sub			1992-02-28 12:17:01	
+rdsk-second.hdf	file	C/Sub/data.bin	3000	6a49dddf6931df50	1992-02-28 12:34:02	
+rdsk-windows.hdf	partition	A	49152	f6c641d5d3a05479		dostype=DOS\1 start=8192 flags=0 priority=0 block=512 reserved=2
+rdsk-windows.hdf	file	A/hello.txt	72	f2a9ea30dc136031	1992-02-28 12:00:00	
+rdsk-windows.hdf	dir	A/Sub			1992-02-28 12:17:01	
+rdsk-windows.hdf	file	A/Sub/data.bin	3000	3e3761e4bcc97c3c	1992-02-28 12:34:02	
+rdsk-windows.hdf	partition	B	49152	a231d26ddb5aef05		dostype=DOS\1 start=57344 flags=0 priority=0 block=512 reserved=2
+rdsk-windows.hdf	file	B/hello.txt	72	0bdd44b04d3f0821	1992-02-28 12:00:00	
+rdsk-windows.hdf	dir	B/Sub			1992-02-28 12:17:01	
+rdsk-windows.hdf	file	B/Sub/data.bin	3000	f47492514d2c404c	1992-02-28 12:34:02	
+rdsk-windows.hdf	partition	C	49152	d4014b8759f11871		dostype=DOS\1 start=106496 flags=0 priority=0 block=512 reserved=2
+rdsk-windows.hdf	file	C/hello.txt	72	e90441ef9c266201	1992-02-28 12:00:00	
+rdsk-windows.hdf	dir	C/Sub			1992-02-28 12:17:01	
+rdsk-windows.hdf	file	C/Sub/data.bin	3000	6a49dddf6931df50	1992-02-28 12:34:02	
+rdsk-cdsk.hdf	partition	A	49152	f6c641d5d3a05479		dostype=DOS\1 start=8192 flags=0 priority=0 block=512 reserved=2
+rdsk-cdsk.hdf	file	A/hello.txt	72	f2a9ea30dc136031	1992-02-28 12:00:00	
+rdsk-cdsk.hdf	dir	A/Sub			1992-02-28 12:17:01	
+rdsk-cdsk.hdf	file	A/Sub/data.bin	3000	3e3761e4bcc97c3c	1992-02-28 12:34:02	
+rdsk-cdsk.hdf	partition	B	49152	a231d26ddb5aef05		dostype=DOS\1 start=57344 flags=0 priority=0 block=512 reserved=2
+rdsk-cdsk.hdf	file	B/hello.txt	72	0bdd44b04d3f0821	1992-02-28 12:00:00	
+rdsk-cdsk.hdf	dir	B/Sub			1992-02-28 12:17:01	
+rdsk-cdsk.hdf	file	B/Sub/data.bin	3000	f47492514d2c404c	1992-02-28 12:34:02	
+rdsk-cdsk.hdf	partition	C	49152	d4014b8759f11871		dostype=DOS\1 start=106496 flags=0 priority=0 block=512 reserved=2
+rdsk-cdsk.hdf	file	C/hello.txt	72	e90441ef9c266201	1992-02-28 12:00:00	
+rdsk-cdsk.hdf	dir	C/Sub			1992-02-28 12:17:01	
+rdsk-cdsk.hdf	file	C/Sub/data.bin	3000	6a49dddf6931df50	1992-02-28 12:34:02	
+rdsk-summed128.hdf	partition	A	49152	f6c641d5d3a05479		dostype=DOS\1 start=8192 flags=0 priority=0 block=512 reserved=2
+rdsk-summed128.hdf	file	A/hello.txt	72	f2a9ea30dc136031	1992-02-28 12:00:00	
+rdsk-summed128.hdf	dir	A/Sub			1992-02-28 12:17:01	
+rdsk-summed128.hdf	file	A/Sub/data.bin	3000	3e3761e4bcc97c3c	1992-02-28 12:34:02	
+rdsk-summed128.hdf	partition	B	49152	a231d26ddb5aef05		dostype=DOS\1 start=57344 flags=0 priority=0 block=512 reserved=2
+rdsk-summed128.hdf	file	B/hello.txt	72	0bdd44b04d3f0821	1992-02-28 12:00:00	
+rdsk-summed128.hdf	dir	B/Sub			1992-02-28 12:17:01	
+rdsk-summed128.hdf	file	B/Sub/data.bin	3000	f47492514d2c404c	1992-02-28 12:34:02	
+rdsk-summed128.hdf	partition	C	49152	d4014b8759f11871		dostype=DOS\1 start=106496 flags=0 priority=0 block=512 reserved=2
+rdsk-summed128.hdf	file	C/hello.txt	72	e90441ef9c266201	1992-02-28 12:00:00	
+rdsk-summed128.hdf	dir	C/Sub			1992-02-28 12:17:01	
+rdsk-summed128.hdf	file	C/Sub/data.bin	3000	6a49dddf6931df50	1992-02-28 12:34:02	
+part-loop.hdf	partition	A	49152	f6c641d5d3a05479		dostype=DOS\1 start=8192 flags=0 priority=0 block=512 reserved=2
+part-loop.hdf	file	A/hello.txt	72	f2a9ea30dc136031	1992-02-28 12:00:00	
+part-loop.hdf	dir	A/Sub			1992-02-28 12:17:01	
+part-loop.hdf	file	A/Sub/data.bin	3000	3e3761e4bcc97c3c	1992-02-28 12:34:02	
+part-loop.hdf	partition	B	49152	a231d26ddb5aef05		dostype=DOS\1 start=57344 flags=0 priority=0 block=512 reserved=2
+part-loop.hdf	file	B/hello.txt	72	0bdd44b04d3f0821	1992-02-28 12:00:00	
+part-loop.hdf	dir	B/Sub			1992-02-28 12:17:01	
+part-loop.hdf	file	B/Sub/data.bin	3000	f47492514d2c404c	1992-02-28 12:34:02	
+part-loop.hdf	partition	C	49152	d4014b8759f11871		dostype=DOS\1 start=106496 flags=0 priority=0 block=512 reserved=2
+part-loop.hdf	file	C/hello.txt	72	e90441ef9c266201	1992-02-28 12:00:00	
+part-loop.hdf	dir	C/Sub			1992-02-28 12:17:01	
+part-loop.hdf	file	C/Sub/data.bin	3000	6a49dddf6931df50	1992-02-28 12:34:02	
+part-loop.hdf	warning					list returns to block 1
+part-self.hdf	partition	A	49152	f6c641d5d3a05479		dostype=DOS\1 start=8192 flags=0 priority=0 block=512 reserved=2
+part-self.hdf	file	A/hello.txt	72	f2a9ea30dc136031	1992-02-28 12:00:00	
+part-self.hdf	dir	A/Sub			1992-02-28 12:17:01	
+part-self.hdf	file	A/Sub/data.bin	3000	3e3761e4bcc97c3c	1992-02-28 12:34:02	
+part-self.hdf	warning					block 1 points to itself
+part-badsum.hdf	partition	A	49152	f6c641d5d3a05479		dostype=DOS\1 start=8192 flags=0 priority=0 block=512 reserved=2
+part-badsum.hdf	file	A/hello.txt	72	f2a9ea30dc136031	1992-02-28 12:00:00	
+part-badsum.hdf	dir	A/Sub			1992-02-28 12:17:01	
+part-badsum.hdf	file	A/Sub/data.bin	3000	3e3761e4bcc97c3c	1992-02-28 12:34:02	
+part-badsum.hdf	warning					checksum of block 2 wrong
+part-badnext.hdf	partition	A	49152	f6c641d5d3a05479		dostype=DOS\1 start=8192 flags=0 priority=0 block=512 reserved=2
+part-badnext.hdf	file	A/hello.txt	72	f2a9ea30dc136031	1992-02-28 12:00:00	
+part-badnext.hdf	dir	A/Sub			1992-02-28 12:17:01	
+part-badnext.hdf	file	A/Sub/data.bin	3000	3e3761e4bcc97c3c	1992-02-28 12:34:02	
+part-badnext.hdf	partition	B	49152	a231d26ddb5aef05		dostype=DOS\1 start=57344 flags=0 priority=0 block=512 reserved=2
+part-badnext.hdf	file	B/hello.txt	72	0bdd44b04d3f0821	1992-02-28 12:00:00	
+part-badnext.hdf	dir	B/Sub			1992-02-28 12:17:01	
+part-badnext.hdf	file	B/Sub/data.bin	3000	f47492514d2c404c	1992-02-28 12:34:02	
+part-badnext.hdf	warning					next pointer beyond the image
+rdsk-block16.hdf	reject					RDSK beyond the first 16 blocks
+rdsk-badsum.hdf	reject					RDSK checksum wrong
+rdsk-bb256.hdf	reject					BlockBytes 256
+short.hdf	partition	A	49152	f6c641d5d3a05479		dostype=DOS\1 start=8192 flags=0 priority=0 block=512 reserved=2
+short.hdf	file	A/hello.txt	72	f2a9ea30dc136031	1992-02-28 12:00:00	
+short.hdf	dir	A/Sub			1992-02-28 12:17:01	
+short.hdf	file	A/Sub/data.bin	3000	3e3761e4bcc97c3c	1992-02-28 12:34:02	
+short.hdf	partition	B	24676	6d22a4e55e1d183c		dostype=DOS\1 start=57344 flags=0 priority=0 block=512 reserved=2
+short.hdf	warning					partition B cut, partition C beyond the image
+table-only.hdf	warning					no partition inside the image; empty container
+part-around.hdf	partition	ALL	65536	6a952ba7fc98c13e		dostype=DOS\1 start=0 flags=0 priority=0 block=512 reserved=2
+part-around.hdf	partition	SOME	49152	c64fa70d4c5b61f1		dostype=DOS\1 start=0 flags=0 priority=0 block=512 reserved=2
+part-around.hdf	partition	TAIL	16384	e441c96eeec4fa62		dostype=DOS\1 start=49152 flags=0 priority=0 block=512 reserved=2
+empty-table.hdf	container					valid table without partitions; empty container
+mbr-type76.hdf	partition	p0.img	155648	716a143147bc7895		PC partition type 0x76 start=32256
+mbr-type76.hdf	partition	p0.img/A	49152	f6c641d5d3a05479		dostype=DOS\1 start=8192 flags=0 priority=0 block=512 reserved=2
+mbr-type76.hdf	file	p0.img/A/hello.txt	72	f2a9ea30dc136031	1992-02-28 12:00:00	
+mbr-type76.hdf	dir	p0.img/A/Sub			1992-02-28 12:17:01	
+mbr-type76.hdf	file	p0.img/A/Sub/data.bin	3000	3e3761e4bcc97c3c	1992-02-28 12:34:02	
+mbr-type76.hdf	partition	p0.img/B	49152	a231d26ddb5aef05		dostype=DOS\1 start=57344 flags=0 priority=0 block=512 reserved=2
+mbr-type76.hdf	file	p0.img/B/hello.txt	72	0bdd44b04d3f0821	1992-02-28 12:00:00	
+mbr-type76.hdf	dir	p0.img/B/Sub			1992-02-28 12:17:01	
+mbr-type76.hdf	file	p0.img/B/Sub/data.bin	3000	f47492514d2c404c	1992-02-28 12:34:02	
+mbr-type76.hdf	partition	p0.img/C	49152	d4014b8759f11871		dostype=DOS\1 start=106496 flags=0 priority=0 block=512 reserved=2
+mbr-type76.hdf	file	p0.img/C/hello.txt	72	e90441ef9c266201	1992-02-28 12:00:00	
+mbr-type76.hdf	dir	p0.img/C/Sub			1992-02-28 12:17:01	
+mbr-type76.hdf	file	p0.img/C/Sub/data.bin	3000	6a49dddf6931df50	1992-02-28 12:34:02	
+bb4096.hdf	partition	K4	196608	7415556d13e13053		dostype=DOS\3 start=65536 flags=0 priority=0 block=4096 reserved=2
+bb4096.hdf	file	K4/hello.txt	52	f56dbdc6a483ea9d	1992-02-28 12:00:00	
+bb4096.hdf	dir	K4/Sub			1992-02-28 12:17:01	
+bb4096.hdf	file	K4/Sub/data.bin	3000	9e1c9119ff4c5ac2	1992-02-28 12:34:02	
+damaged.hdf	partition	LINKS	98304	a5cc05c75fa5f440		dostype=DOS\1 start=8192 flags=0 priority=0 block=512 reserved=2
+damaged.hdf	partition	CHAIN	98304	cf0e0f842c950701		dostype=DOS\1 start=106496 flags=0 priority=0 block=512 reserved=2
+damaged.hdf	partition	EXT	98304	3cc63b0af91fb226		dostype=DOS\1 start=204800 flags=0 priority=0 block=512 reserved=2
+damaged.hdf	partition	SIZE	98304	028a8a2331cd1cb7		dostype=DOS\1 start=303104 flags=0 priority=0 block=512 reserved=2
+damaged.hdf	partition	DATA	98304	ea7fe17a16684026		dostype=DOS\0 start=401408 flags=0 priority=0 block=512 reserved=2
+damaged.hdf	partition	HEADER	98304	ad8a19a9aa2862dd		dostype=DOS\1 start=499712 flags=0 priority=0 block=512 reserved=2
+damaged.hdf	partition	CUTPTR	98304	3a188293c4c9191c		dostype=DOS\1 start=598016 flags=0 priority=0 block=512 reserved=2
+damaged.hdf	partition	PARENT	98304	fe4e72a5b10c7a62		dostype=DOS\1 start=696320 flags=0 priority=0 block=512 reserved=2
+damaged.hdf	file	LINKS/hello.txt	64	38bb0e983a570a3d	1992-02-28 12:00:00	
+damaged.hdf	dir	LINKS/Sub			1992-02-28 12:17:01	
+damaged.hdf	file	LINKS/Sub/data.bin	3000	9329e23b4948a030	1992-02-28 12:34:02	
+damaged.hdf	file	LINKS/Sub/big.bin	38000	732981a39e0c2377	1992-02-28 12:51:03	
+damaged.hdf	damaged	LINKS/Sub/link			1992-02-28 13:08:04	hard link that names itself
+damaged.hdf	file	LINKS/last	5	b7cfcfec46020b89	1992-02-28 13:25:05	
+damaged.hdf	file	CHAIN/hello.txt	64	76033cbdf17afcf1	1992-02-28 12:00:00	
+damaged.hdf	dir	CHAIN/Sub			1992-02-28 12:17:01	
+damaged.hdf	file	CHAIN/Sub/data.bin	3000	72939cd7fc80c470	1992-02-28 12:34:02	
+damaged.hdf	file	CHAIN/Sub/big.bin	38000	b2bbf0941de9924f	1992-02-28 12:51:03	
+damaged.hdf	file	CHAIN/last	5	b7cfcfec46020b89	1992-02-28 13:08:04	
+damaged.hdf	file	EXT/hello.txt	56	5d2f9313f7732115	1992-02-28 12:00:00	
+damaged.hdf	dir	EXT/Sub			1992-02-28 12:17:01	
+damaged.hdf	file	EXT/Sub/data.bin	3000	a1085652c2142148	1992-02-28 12:34:02	
+damaged.hdf	damaged	EXT/Sub/big.bin			1992-02-28 12:51:03	extension block that names itself
+damaged.hdf	hard	EXT/Sub/link	56	5d2f9313f7732115	1992-02-28 13:08:04	target=hello.txt
+damaged.hdf	file	EXT/last	5	b7cfcfec46020b89	1992-02-28 13:25:05	
+damaged.hdf	damaged	SIZE/hello.txt			1992-02-28 12:00:00	size 0xFFFFFFFF
+damaged.hdf	dir	SIZE/Sub			1992-02-28 12:17:01	
+damaged.hdf	file	SIZE/Sub/data.bin	3000	25cd31c477292f06	1992-02-28 12:34:02	
+damaged.hdf	file	SIZE/Sub/big.bin	38000	c84720470d27568f	1992-02-28 12:51:03	
+damaged.hdf	damaged	SIZE/Sub/link			1992-02-28 13:08:04	hard link to the damaged hello.txt
+damaged.hdf	file	SIZE/last	5	b7cfcfec46020b89	1992-02-28 13:25:05	
+damaged.hdf	file	DATA/hello.txt	60	711d7e06af73e179	1992-02-28 12:00:00	
+damaged.hdf	dir	DATA/Sub			1992-02-28 12:17:01	
+damaged.hdf	file	DATA/Sub/data.bin	3000	4a3b35d34d897dc6	1992-02-28 12:34:02	
+damaged.hdf	file	DATA/Sub/big.bin	38000	b6e30b0c3801d6b2	1992-02-28 12:51:03	
+damaged.hdf	hard	DATA/Sub/link	60	711d7e06af73e179	1992-02-28 13:08:04	target=hello.txt
+damaged.hdf	file	DATA/last	5	b7cfcfec46020b89	1992-02-28 13:25:05	
+damaged.hdf	damaged	HEADER/hello.txt			1992-02-28 12:00:00	header checksum wrong
+damaged.hdf	dir	HEADER/Sub			1992-02-28 12:17:01	
+damaged.hdf	file	HEADER/Sub/data.bin	3000	b82b729d708453e6	1992-02-28 12:34:02	
+damaged.hdf	file	HEADER/Sub/big.bin	38000	015a3b6165457f13	1992-02-28 12:51:03	
+damaged.hdf	damaged	HEADER/Sub/link			1992-02-28 13:08:04	hard link to the damaged hello.txt
+damaged.hdf	file	HEADER/last	5	b7cfcfec46020b89	1992-02-28 13:25:05	
+damaged.hdf	file	CUTPTR/hello.txt	68	7231264e6bd12c2d	1992-02-28 12:00:00	
+damaged.hdf	dir	CUTPTR/Sub			1992-02-28 12:17:01	
+damaged.hdf	damaged	CUTPTR/Sub/data.bin			1992-02-28 12:34:02	second data pointer beyond the volume
+damaged.hdf	file	CUTPTR/Sub/big.bin	38000	ae15d438f5b52e24	1992-02-28 12:51:03	
+damaged.hdf	hard	CUTPTR/Sub/link	68	7231264e6bd12c2d	1992-02-28 13:08:04	target=hello.txt
+damaged.hdf	file	CUTPTR/last	5	b7cfcfec46020b89	1992-02-28 13:25:05	
+damaged.hdf	file	PARENT/hello.txt	68	64b118811ffb9439	1992-02-28 12:00:00	
+damaged.hdf	dir	PARENT/Sub			1992-02-28 12:17:01	
+damaged.hdf	file	PARENT/Sub/data.bin	3000	8600b165c332bfc6	1992-02-28 12:34:02	
+damaged.hdf	file	PARENT/Sub/big.bin	38000	e1cd4da46e5e5dfa	1992-02-28 12:51:03	
+damaged.hdf	hard	PARENT/Sub/link	68	64b118811ffb9439	1992-02-28 13:08:04	target=hello.txt
+damaged.hdf	file	PARENT/last	5	b7cfcfec46020b89	1992-02-28 13:25:05	
+damaged.hdf	warning	CHAIN				hash chain of hello.txt returns to itself; each file once
+damaged.hdf	warning	DATA				data block checksum wrong; hello.txt delivered as stored
+damaged.hdf	warning	PARENT				wrong parent in the header of Sub/data.bin
+bare-ofs.hdf	file	hello.txt	60	73a14cf5395eb531	1992-02-28 12:00:00	
+bare-ofs.hdf	dir	Sub			1992-02-28 12:17:01	
+bare-ofs.hdf	file	Sub/data.bin	3000	c35dae24f6eac60e	1992-02-28 12:34:02	
+bare-ofs.hdf	file	n000	2	07fc1e07b4bd2c5f	1992-02-28 12:51:03	
+bare-ofs.hdf	file	n001	2	07f8bc07b4ba5002	1992-02-28 13:08:04	
+bare-ofs.hdf	file	n002	2	0802fe07b4c314ad	1992-02-28 13:25:05	
+bare-ofs.hdf	file	n003	2	07ff9407b4c02ab8	1992-02-28 13:42:06	
+bare-ofs.hdf	file	n004	2	07ee9607b4b1baeb	1992-02-28 13:59:07	
+bare-ofs.hdf	file	n005	2	07eb3407b4aede8e	1992-02-28 14:16:08	
+bare-ofs.hdf	file	n006	2	07f55607b4b76cd9	1992-02-28 14:33:09	
+bare-ofs.hdf	file	n007	2	07f1fc07b4b49e14	1992-02-28 14:50:10	
+bare-ofs.hdf	file	n008	2	08175e07b4d460d7	1992-02-28 15:07:11	
+bare-ofs.hdf	file	n009	2	0813fc07b4d1847a	1992-02-28 15:24:12	
+bare-ofs.hdf	file	n010	3	4568d118181cbfaa	1992-02-28 15:41:13	
+bare-ofs.hdf	file	n011	3	456c3318181f9c07	1992-02-28 15:58:14	
+bare-ofs.hdf	file	n012	3	456f891818226400	1992-02-28 16:15:15	
+bare-ofs.hdf	file	n013	3	4572f31818254df5	1992-02-28 16:32:16	
+bare-ofs.hdf	file	n014	3	455b2918181117d6	1992-02-28 16:49:17	
+bare-ofs.hdf	file	n015	3	455e8b181813f433	1992-02-28 17:06:18	
+bare-ofs.hdf	file	n016	3	4561f1181816d75c	1992-02-28 17:23:19	
+bare-ofs.hdf	file	n017	3	45656b181819dc81	1992-02-28 17:40:20	
+bare-ofs.hdf	file	n018	3	454d911818058b32	1992-02-28 17:57:21	
+bare-ofs.hdf	file	n019	3	4550f3181808678f	1992-02-28 18:14:22	
+bare-ofs.hdf	file	n020	3	603eae18278d63ef	1992-02-28 18:31:23	
+bare-ofs.hdf	file	n021	3	603b4c18278a8792	1992-02-28 18:48:24	
+bare-ofs.hdf	file	n022	3	60458e1827934c3d	1992-02-28 19:05:25	
+bare-ofs.hdf	file	n023	3	6042241827906248	1992-02-28 19:22:26	
+bare-ofs.hdf	file	n024	3	603126182781f27b	1992-02-28 19:39:27	
+bare-ofs.hdf	file	n025	3	602dc418277f161e	1992-02-28 19:56:28	
+bare-ofs.hdf	file	n026	3	6037e6182787a469	1992-02-28 20:13:29	
+bare-ofs.hdf	file	n027	3	60348c182784d5a4	1992-02-28 20:30:30	
+bare-ofs.hdf	file	n028	3	6059ee1827a49867	1992-02-28 20:47:31	
+bare-ofs.hdf	file	n029	3	60568c1827a1bc0a	1992-02-28 21:04:32	
+bare-ofs.hdf	file	n030	3	5728831822491b54	1992-02-28 21:21:33	
+bare-ofs.hdf	file	n031	3	572bdd18224bea19	1992-02-28 21:38:34	
+bare-ofs.hdf	file	n032	3	5721bb1822435bce	1992-02-28 21:55:35	
+bare-ofs.hdf	file	n033	3	57251d182246382b	1992-02-28 22:12:36	
+bare-ofs.hdf	file	n034	3	57361b182254a7f8	1992-02-28 22:29:37	
+bare-ofs.hdf	file	n035	3	57398518225791ed	1992-02-28 22:46:38	
+bare-ofs.hdf	file	n036	3	572f4318224ecd42	1992-02-28 23:03:39	
+bare-ofs.hdf	file	n037	3	5732a5182251a99f	1992-02-28 23:20:40	
+bare-ofs.hdf	file	n038	3	5743a3182260196c	1992-02-28 23:37:41	
+bare-ofs.hdf	file	n039	3	57471d1822631e91	1992-02-28 23:54:42	
+bare-ofs.hdf	file	n040	3	2bd9101809c10d99	1992-02-29 00:11:43	
+bare-ofs.hdf	file	n041	3	2bd5b61809be3ed4	1992-02-29 00:28:44	
+bare-ofs.hdf	file	n042	3	2bd2501809bb5bab	1992-02-29 00:45:45	
+bare-ofs.hdf	file	n043	3	2bceee1809b87f4e	1992-02-29 01:02:46	
+bare-ofs.hdf	file	n044	3	2be6b81809ccb56d	1992-02-29 01:19:47	
+bare-ofs.hdf	file	n045	3	2be34e1809c9cb78	1992-02-29 01:36:48	
+bare-ofs.hdf	file	n046	3	2bdfd81809c6cd1f	1992-02-29 01:53:49	
+bare-ofs.hdf	file	n047	3	2bdc761809c3f0c2	1992-02-29 02:10:50	
+bare-ofs.hdf	file	n048	3	2bf4501809d84211	1992-02-29 02:27:51	
+bare-ofs.hdf	file	n049	3	2bf0d61809d53cec	1992-02-29 02:44:52	
+bare-ofs.hdf	file	n050	3	22c2e518047cc4fe	1992-02-29 03:01:53	
+bare-ofs.hdf	file	n051	3	22c64718047fa15b	1992-02-29 03:18:54	
+bare-ofs.hdf	file	n052	3	22c9ad1804828484	1992-02-29 03:35:55	
+bare-ofs.hdf	file	n053	3	22cd071804855349	1992-02-29 03:52:56	
+bare-ofs.hdf	file	n054	3	22d06d1804883672	1992-02-29 04:09:57	
+bare-ofs.hdf	file	n055	3	22d3cf18048b12cf	1992-02-29 04:26:58	
+bare-ofs.hdf	file	n056	3	22d74518048e1128	1992-02-29 04:43:59	
+bare-ofs.hdf	file	n057	3	22daaf180490fb1d	1992-02-29 05:01:00	
+bare-ofs.hdf	file	n058	3	22de05180493c316	1992-02-29 05:18:01	
+bare-ofs.hdf	file	n059	3	22e1671804969f73	1992-02-29 05:35:02	
+bare-ofs.hdf	file	n060	3	3e0582181449ce63	1992-02-29 05:52:03	
+bare-ofs.hdf	file	n061	3	3e0220181446f206	1992-02-29 06:09:04	
+bare-ofs.hdf	file	n062	3	3e0c6218144fb6b1	1992-02-29 06:26:05	
+bare-ofs.hdf	file	n063	3	3e08e818144cb18c	1992-02-29 06:43:06	
+bare-ofs.hdf	file	n064	3	3e132a1814557637	1992-02-29 07:00:07	
+bare-ofs.hdf	file	n065	3	3e0fc818145299da	1992-02-29 07:17:08	
+bare-ofs.hdf	file	n066	3	3e19ea18145b2825	1992-02-29 07:34:09	
+bare-ofs.hdf	file	n067	3	3e16801814583e30	1992-02-29 07:51:10	
+bare-ofs.hdf	file	n068	3	3dea62181432d04b	1992-02-29 08:08:11	
+bare-ofs.hdf	file	n069	3	3de70018142ff3ee	1992-02-29 08:25:12	
+bare-ofs.hdf	file	n070	3	34ef57180f0585c8	1992-02-29 08:42:13	
+bare-ofs.hdf	file	n071	3	34f2c1180f086fbd	1992-02-29 08:59:14	
+bare-ofs.hdf	file	n072	3	34e87f180effab12	1992-02-29 09:16:15	
+bare-ofs.hdf	file	n073	3	34ebe1180f02876f	1992-02-29 09:33:16	
+bare-ofs.hdf	file	n074	3	34e1bf180ef9f924	1992-02-29 09:50:17	
+bare-ofs.hdf	file	n075	3	34e519180efcc7e9	1992-02-29 10:07:18	
+bare-ofs.hdf	file	n076	3	34daf7180ef4399e	1992-02-29 10:24:19	
+bare-ofs.hdf	file	n077	3	34de59180ef715fb	1992-02-29 10:41:20	
+bare-ofs.hdf	file	n078	3	350a77180f1c83e0	1992-02-29 10:58:21	
+bare-ofs.hdf	file	n079	3	350de1180f1f6dd5	1992-02-29 11:15:22	
+bare-ofs.hdf	file	n080	3	94a464184559e30d	1992-02-29 11:32:23	
+bare-ofs.hdf	file	n081	3	94a0fa184556f918	1992-02-29 11:49:24	
+bare-ofs.hdf	file	n082	3	949d84184553fabf	1992-02-29 12:06:25	
+bare-ofs.hdf	file	n083	3	949a221845511e62	1992-02-29 12:23:26	
+bare-ofs.hdf	file	n084	3	9496bc18454e3b39	1992-02-29 12:40:27	
+bare-ofs.hdf	file	n085	3	94936218454b6c74	1992-02-29 12:57:28	
+bare-ofs.hdf	file	n086	3	948ffc184548894b	1992-02-29 13:14:29	
+bare-ofs.hdf	file	n087	3	948c9a184545acee	1992-02-29 13:31:30	
+bare-ofs.hdf	file	n088	3	94bf84184570e125	1992-02-29 13:48:31	
+bare-ofs.hdf	file	n089	3	94bc1a18456df730	1992-02-29 14:05:32	
+bare-ofs.hdf	file	n090	3	8b8e191840156412	1992-02-29 14:22:33	
+bare-ofs.hdf	file	n091	3	8b917b184018406f	1992-02-29 14:39:34	
+bare-ofs.hdf	file	n092	3	8b94f118401b3ec8	1992-02-29 14:56:35	
+bare-ofs.hdf	file	n093	3	8b985b18401e28bd	1992-02-29 15:13:36	
+bare-ofs.hdf	file	n094	3	8b8091184009f29e	1992-02-29 15:30:37	
+bare-ofs.hdf	file	n095	3	8b83f318400ccefb	1992-02-29 15:47:38	
+bare-ofs.hdf	file	n096	3	8b875918400fb224	1992-02-29 16:04:39	
+bare-ofs.hdf	file	n097	3	8b8ab318401280e9	1992-02-29 16:21:40	
+bare-ofs.hdf	file	n098	3	8ba95918402c988a	1992-02-29 16:38:41	
+bare-ofs.hdf	file	n099	3	8bacbb18402f74e7	1992-02-29 16:55:42	
+bare-trailing.hdf	file	hello.txt	76	bd38648dc4c8cfa9	1992-02-28 12:00:00	
+bare-trailing.hdf	dir	Sub			1992-02-28 12:17:01	
+bare-trailing.hdf	file	Sub/data.bin	3000	7aad4ebfe8382f0a	1992-02-28 12:34:02	
+bare-dos7-short.hdf	file	hello.txt	96	07153753bec895e1	1992-02-28 12:00:00	
+bare-dos7-short.hdf	dir	Sub			1992-02-28 12:17:01	
+bare-dos7-short.hdf	file	Sub/data.bin	3000	75721402f0a58864	1992-02-28 12:34:02	
+bare-dos7-short.hdf	file	Été.txt	8	2c35f4eca885741f	1992-02-28 12:51:03	
+bare-muf3.hdf	file	hello.txt	96	07153753bec895e1	1992-02-28 12:00:00	
+bare-muf3.hdf	dir	Sub			1992-02-28 12:17:01	
+bare-muf3.hdf	file	Sub/data.bin	3000	75721402f0a58864	1992-02-28 12:34:02	
+bare-muf3.hdf	file	Été.txt	8	2c35f4eca885741f	1992-02-28 12:51:03	
+bare-mufs.hdf	file	hello.txt	96	07153753bec895e1	1992-02-28 12:00:00	
+bare-mufs.hdf	dir	Sub			1992-02-28 12:17:01	
+bare-mufs.hdf	file	Sub/data.bin	3000	75721402f0a58864	1992-02-28 12:34:02	
+bare-mufs.hdf	file	Été.txt	8	2c35f4eca885741f	1992-02-28 12:51:03	
+bare-empty.hdf	container					valid volume without entries; empty container
+bare-no-bitmap.hdf	reject					possible root without evidence: no entries, bitmap block damaged
+bare-stale-root.hdf	file	hello.txt	56	f48f2eefc0a4b089	1992-02-28 12:00:00	
+bare-stale-root.hdf	dir	Sub			1992-02-28 12:17:01	
+bare-stale-root.hdf	file	Sub/data.bin	3000	aaa4e287a3c9c174	1992-02-28 12:34:02	
+bare-only-stale-root.hdf	reject					the only root block has no valid entry
+bare-unformatted.hdf	reject					type in the boot block, no root block
+names.hdf	partition	p0.img	8192	260ea70220f9d088		dostype=DOS\1 start=8192 flags=0 priority=0 block=512 reserved=2
+names.hdf	partition	p1.img	8192	9238d830c8f46945		dostype=DOS\1 start=16384 flags=0 priority=0 block=512 reserved=2
+names.hdf	partition	p2.img	8192	66cd80a6b953fa62		dostype=DOS\1 start=24576 flags=0 priority=0 block=512 reserved=2
+names.hdf	partition	p3.img	8192	051e29d931ed49c7		dostype=DOS\1 start=32768 flags=0 priority=0 block=512 reserved=2
+names.hdf	partition	p4.img	8192	1118f23fdfd20044		dostype=DOS\1 start=40960 flags=0 priority=0 block=512 reserved=2
+names.hdf	partition	Größe 2	8192	e1901376290a0651		dostype=DOS\1 start=49152 flags=0 priority=0 block=512 reserved=2
+names.hdf	partition	NNNNNNNNNNNNNNNNNNNNNNNNNNNNNNN	8192	ed8adbdcd6eebcce		dostype=DOS\1 start=57344 flags=0 priority=0 block=512 reserved=2
+names.hdf	partition	MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM	8192	8bdb850f4f880c33		dostype=DOS\1 start=65536 flags=0 priority=0 block=512 reserved=2
+names.hdf	partition	DH1	8192	b447008e4486de60		dostype=DOS\1 start=73728 flags=0 priority=0 block=512 reserved=2
+names.hdf	partition	p9.img	8192	207131bcec81771d		dostype=DOS\1 start=81920 flags=0 priority=0 block=512 reserved=2
+names.hdf	partition	p10.img	8192	4d57e6072284730d		dostype=DOS\1 start=90112 flags=0 priority=0 block=512 reserved=2
+names.hdf	partition	p11.img	8192	8313feaa9f978486		dostype=DOS\1 start=98304 flags=0 priority=0 block=512 reserved=2
+names.hdf	partition	TWICE	8192	c4f03d92b46d86c8		dostype=DOS\1 start=106496 flags=0 priority=0 block=512 reserved=2
+names.hdf	partition	Same range	8192	c4f03d92b46d86c8		dostype=DOS\1 start=106496 flags=0 priority=0 block=512 reserved=2
+geometry.hdf	partition	GOOD	16384	e21cc7ceca3dd088		dostype=DOS\1 start=8192 flags=0 priority=0 block=512 reserved=2
+geometry.hdf	partition	BIGSECT	8192	9238d830c8f46945		dostype=DOS\1 start=24576 flags=0 priority=0 block=4096 reserved=2
+geometry.hdf	partition	NOTYPE	8192	3030de4984886115		dostype=none start=32768 flags=0 priority=0 block=512 reserved=2
+geometry.hdf	partition	LONGTAB	8192	6e22b8353d58ea97		dostype=DOS\1 start=40960 flags=0 priority=0 block=512 reserved=2
+geometry.hdf	warning	BACKWARD				HighCyl below LowCyl
+geometry.hdf	warning	NOHEADS				Surfaces 0
+geometry.hdf	warning	NOTRACK				BlocksPerTrack 0
+geometry.hdf	warning	NOSIZE				SizeBlock 0
+geometry.hdf	warning	SIZE100				SizeBlock 100
+geometry.hdf	warning	SHORTTAB				TableSize 9
+geometry.hdf	warning	WIDE				product above 64 bits
+geometry.hdf	warning	WRAP				start is 2^78 bytes, 0 modulo 2^64
+geometry.hdf	warning	FAR				beyond the image
+handler-errors.hdf	partition	DH0	8192	260ea70220f9d088		dostype=DOS\1 start=8192 flags=0 priority=0 block=512 reserved=2
+handler-errors.hdf	handler	FileSystem-DOS1	120	0c63e871186973d7		version=39.1
+handler-errors.hdf	warning	handler 1				LSEG list is a loop
+handler-errors.hdf	warning	handler 3				LSEG list ends at a block of zeros
+handler-errors.hdf	warning	handler 4				LSEG list already used by handler 0
+linux-affs.hdf	partition	LOFS	573440	bd123aa2acdf5849		dostype=DOS\0 start=8192 flags=0 priority=0 block=512 reserved=2
+linux-affs.hdf	partition	LFFS	491520	711a0cb8e64caf91		dostype=DOS\3 start=581632 flags=0 priority=0 block=512 reserved=2
+linux-affs.hdf	partition	LFFS1K	573440	d80c7d14deeec08d		dostype=DOS\1 start=1073152 flags=0 priority=0 block=1024 reserved=2
+linux-affs.hdf	dir	LOFS/a			1994-06-07 08:09:10	
+linux-affs.hdf	dir	LOFS/a/b			1994-06-07 08:09:10	
+linux-affs.hdf	dir	LOFS/a/b/c			1994-06-07 08:09:10	
+linux-affs.hdf	file	LOFS/a/b/c/grown.txt	10000	f4457d7bb579a13b	1994-06-07 08:09:10	
+linux-affs.hdf	file	LOFS/a/b/moved	7	a768390036784555	1994-06-07 08:09:10	
+linux-affs.hdf	file	LOFS/a/big.bin	90000	b41960eb9ea19a65	1994-06-07 08:09:10	
+linux-affs.hdf	file	LOFS/a/copy.bin	30000	b7c0ca46af747ae5	1994-06-07 08:09:10	
+linux-affs.hdf	hard	LOFS/a/hard.txt	17	888959493bbd0f07	1978-01-01 00:00:00	target=top.txt
+linux-affs.hdf	softlink	LOFS/a/soft			1994-06-07 08:09:10	target=/top.txt
+linux-affs.hdf	dir	LOFS/many			1994-06-07 08:09:10	
+linux-affs.hdf	file	LOFS/many/f0	7	a753d1003666eb93	1994-06-07 08:09:10	
+linux-affs.hdf	file	LOFS/many/f12	8	b133d95c6b92495c	1994-06-07 08:09:10	
+linux-affs.hdf	file	LOFS/many/f15	8	b13e1b5c6b9b0e07	1994-06-07 08:09:10	
+linux-affs.hdf	file	LOFS/many/f18	8	b111f15c6b758bbe	1994-06-07 08:09:10	
+linux-affs.hdf	file	LOFS/many/f21	8	cbffac5c7afa881e	1994-06-07 08:09:10	
+linux-affs.hdf	file	LOFS/many/f24	8	cc10965c7b08d5ef	1994-06-07 08:09:10	
+linux-affs.hdf	file	LOFS/many/f27	8	cc140c5c7b0bd448	1994-06-07 08:09:10	
+linux-affs.hdf	file	LOFS/many/f30	8	c359835c76154aa0	1994-06-07 08:09:10	
+linux-affs.hdf	file	LOFS/many/f33	8	c3562d5c761282a7	1994-06-07 08:09:10	
+linux-affs.hdf	file	LOFS/many/f36	8	c345235c7603fe76	1994-06-07 08:09:10	
+linux-affs.hdf	file	LOFS/many/f39	8	c341cd5c7601367d	1994-06-07 08:09:10	
+linux-affs.hdf	file	LOFS/many/f42	8	dc75a85c840eb60f	1994-06-07 08:09:10	
+linux-affs.hdf	file	LOFS/many/f45	8	dc6b865c840627c4	1994-06-07 08:09:10	
+linux-affs.hdf	file	LOFS/many/f48	8	dc97a85c842b9c75	1994-06-07 08:09:10	
+linux-affs.hdf	file	LOFS/many/f51	8	d51c9f5c8044903f	1994-06-07 08:09:10	
+linux-affs.hdf	file	LOFS/many/f54	8	d50bb55c8036426e	1994-06-07 08:09:10	
+linux-affs.hdf	file	LOFS/many/f57	8	d515d75c803ed0b9	1994-06-07 08:09:10	
+linux-affs.hdf	file	LOFS/many/f60	8	eea8fa5c8e9d5f27	1994-06-07 08:09:10	
+linux-affs.hdf	file	LOFS/many/f63	8	eeac505c8ea02720	1994-06-07 08:09:10	
+linux-affs.hdf	file	LOFS/many/f66	8	eea2325c8e979fa1	1994-06-07 08:09:10	
+linux-affs.hdf	file	LOFS/many/f69	8	ee8a585c8e834e52	1994-06-07 08:09:10	
+linux-affs.hdf	file	LOFS/many/f72	8	e58be75c895320a6	1994-06-07 08:09:10	
+linux-affs.hdf	file	LOFS/many/f75	8	e5a3b15c896756c5	1994-06-07 08:09:10	
+linux-affs.hdf	file	LOFS/many/f78	8	e5778f5c8941e214	1994-06-07 08:09:10	
+linux-affs.hdf	file	LOFS/many/f81	8	7560da5c49ea8ea4	1994-06-07 08:09:10	
+linux-affs.hdf	file	LOFS/many/f84	8	7571dc5c49f9053d	1994-06-07 08:09:10	
+linux-affs.hdf	file	LOFS/many/f87	8	75679a5c49f04092	1994-06-07 08:09:10	
+linux-affs.hdf	file	LOFS/many/f9	7	a7354f00364d111e	1994-06-07 08:09:10	
+linux-affs.hdf	file	LOFS/many/renamed	7	a75737003669cebc	1994-06-07 08:09:10	
+linux-affs.hdf	file	LOFS/top.txt	17	888959493bbd0f07	1994-06-07 08:09:10	
+linux-affs.hdf	dir	LFFS/a			1994-06-07 08:09:10	
+linux-affs.hdf	dir	LFFS/a/b			1994-06-07 08:09:10	
+linux-affs.hdf	dir	LFFS/a/b/c			1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS/a/b/c/grown.txt	10000	f4457d7bb579a13b	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS/a/b/moved	7	a768390036784555	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS/a/big.bin	90000	b41960eb9ea19a65	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS/a/copy.bin	30000	b7c0ca46af747ae5	1994-06-07 08:09:10	
+linux-affs.hdf	hard	LFFS/a/hard.txt	17	888959493bbd0f07	1978-01-01 00:00:00	target=top.txt
+linux-affs.hdf	softlink	LFFS/a/soft			1994-06-07 08:09:10	target=/top.txt
+linux-affs.hdf	dir	LFFS/many			1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS/many/f0	7	a753d1003666eb93	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS/many/f12	8	b133d95c6b92495c	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS/many/f15	8	b13e1b5c6b9b0e07	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS/many/f18	8	b111f15c6b758bbe	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS/many/f21	8	cbffac5c7afa881e	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS/many/f24	8	cc10965c7b08d5ef	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS/many/f27	8	cc140c5c7b0bd448	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS/many/f30	8	c359835c76154aa0	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS/many/f33	8	c3562d5c761282a7	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS/many/f36	8	c345235c7603fe76	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS/many/f39	8	c341cd5c7601367d	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS/many/f42	8	dc75a85c840eb60f	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS/many/f45	8	dc6b865c840627c4	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS/many/f48	8	dc97a85c842b9c75	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS/many/f51	8	d51c9f5c8044903f	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS/many/f54	8	d50bb55c8036426e	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS/many/f57	8	d515d75c803ed0b9	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS/many/f60	8	eea8fa5c8e9d5f27	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS/many/f63	8	eeac505c8ea02720	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS/many/f66	8	eea2325c8e979fa1	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS/many/f69	8	ee8a585c8e834e52	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS/many/f72	8	e58be75c895320a6	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS/many/f75	8	e5a3b15c896756c5	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS/many/f78	8	e5778f5c8941e214	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS/many/f81	8	7560da5c49ea8ea4	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS/many/f84	8	7571dc5c49f9053d	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS/many/f87	8	75679a5c49f04092	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS/many/f9	7	a7354f00364d111e	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS/many/renamed	7	a75737003669cebc	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS/top.txt	17	888959493bbd0f07	1994-06-07 08:09:10	
+linux-affs.hdf	dir	LFFS1K/a			1994-06-07 08:09:10	
+linux-affs.hdf	dir	LFFS1K/a/b			1994-06-07 08:09:10	
+linux-affs.hdf	dir	LFFS1K/a/b/c			1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS1K/a/b/c/grown.txt	10000	f4457d7bb579a13b	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS1K/a/b/moved	7	a768390036784555	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS1K/a/big.bin	90000	b41960eb9ea19a65	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS1K/a/copy.bin	30000	b7c0ca46af747ae5	1994-06-07 08:09:10	
+linux-affs.hdf	hard	LFFS1K/a/hard.txt	17	888959493bbd0f07	1978-01-01 00:00:00	target=top.txt
+linux-affs.hdf	softlink	LFFS1K/a/soft			1994-06-07 08:09:10	target=/top.txt
+linux-affs.hdf	dir	LFFS1K/many			1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS1K/many/f0	7	a753d1003666eb93	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS1K/many/f12	8	b133d95c6b92495c	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS1K/many/f15	8	b13e1b5c6b9b0e07	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS1K/many/f18	8	b111f15c6b758bbe	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS1K/many/f21	8	cbffac5c7afa881e	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS1K/many/f24	8	cc10965c7b08d5ef	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS1K/many/f27	8	cc140c5c7b0bd448	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS1K/many/f30	8	c359835c76154aa0	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS1K/many/f33	8	c3562d5c761282a7	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS1K/many/f36	8	c345235c7603fe76	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS1K/many/f39	8	c341cd5c7601367d	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS1K/many/f42	8	dc75a85c840eb60f	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS1K/many/f45	8	dc6b865c840627c4	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS1K/many/f48	8	dc97a85c842b9c75	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS1K/many/f51	8	d51c9f5c8044903f	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS1K/many/f54	8	d50bb55c8036426e	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS1K/many/f57	8	d515d75c803ed0b9	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS1K/many/f60	8	eea8fa5c8e9d5f27	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS1K/many/f63	8	eeac505c8ea02720	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS1K/many/f66	8	eea2325c8e979fa1	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS1K/many/f69	8	ee8a585c8e834e52	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS1K/many/f72	8	e58be75c895320a6	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS1K/many/f75	8	e5a3b15c896756c5	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS1K/many/f78	8	e5778f5c8941e214	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS1K/many/f81	8	7560da5c49ea8ea4	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS1K/many/f84	8	7571dc5c49f9053d	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS1K/many/f87	8	75679a5c49f04092	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS1K/many/f9	7	a7354f00364d111e	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS1K/many/renamed	7	a75737003669cebc	1994-06-07 08:09:10	
+linux-affs.hdf	file	LFFS1K/top.txt	17	888959493bbd0f07	1994-06-07 08:09:10	

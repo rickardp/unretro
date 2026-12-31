@@ -3,7 +3,8 @@ unretro: Python bindings for retro container formats.
 
 Open, iterate through and edit files in classic archive formats:
 - ZIP, TAR, GZIP, BZIP2, Zstandard, XZ
-- LHA/LZH (Amiga)
+- LHA/LZH, ADF and hard disk images (Amiga)
+- DMS (Amiga floppy disks)
 - HFS disk images, StuffIt, BinHex, MacBinary (Classic Mac)
 - SCUMM, WAD, WAD2/WAD3, PAK, GRP, HOG, Wolf3D (Game formats)
 

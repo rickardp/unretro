@@ -1679,6 +1679,32 @@ def test_pbzx_payload_is_read():
     assert files["Payload/Payload/./App"] == b"app data\n"
 
 
+def test_dms_archives_are_read():
+    folder = UNRETRO_TESTDATA / "dms"
+    dms = unretro.ContainerFormat.Dms
+    assert dms.is_multi_file
+    assert dms.name == "DMS Archive"
+    for name in ("heavy2.dms", "files-203.fms"):
+        assert unretro.detect_format(str(folder / name)) == dms
+
+    data = (folder / "heavy2.dms").read_bytes()
+    paths = [e.path for e in unretro.Loader(data=data, name="heavy2.dms")]
+    assert paths
+    assert all(path.startswith("heavy2.dms/heavy2.adf/") for path in paths)
+
+    data = (folder / "files-203.fms").read_bytes()
+    files = {e.path: e.size for e in unretro.Loader(data=data, name="files-203.fms")}
+    assert files == {
+        "files-203.fms/docs/long.txt": 25000,
+        "files-203.fms/docs/short.txt": 2300,
+        "files-203.fms/tools/simple": 3000,
+    }
+
+    data = (folder / "encrypted.dms").read_bytes()
+    with pytest.warns(UserWarning, match="encrypted"):
+        assert not list(unretro.Loader(data=data, name="encrypted.dms"))
+
+
 def test_split_next_package_is_joined():
     path = UNRETRO_TESTDATA / "pkg" / "bundles.tar.gz"
     files = {e.path: e.read() for e in unretro.Loader(data=path.read_bytes(), name="b.tar.gz")}
@@ -1841,6 +1867,17 @@ def test_game_archives_are_read_only(tmp_path, data, expected, number):
     assert files == [("A", b"data", time)]
     with pytest.raises(Exception, match="cannot edit archive"):
         unretro.Loader(path=str(path)).edit()
+
+
+def test_amiga_hard_disk():
+    path = str(UNRETRO_TESTDATA / "rdb" / "rdsk-block5.hdf.gz")
+    assert unretro.ContainerFormat.Rdb == 57
+    assert unretro.ContainerFormat.Rdb.is_multi_file
+    entries = {entry.path[len(path):]: entry.read() for entry in unretro.Loader(path=path)}
+    assert len(entries["/rdsk-block5.hdf/A/hello.txt"]) == 72
+    assert unretro.listdir(path + "/rdsk-block5.hdf") == ["A", "B", "C"]
+    with pytest.raises(Exception, match="cannot edit archive"):
+        unretro.Loader(path=path).edit().container("rdsk-block5.hdf")
 
 
 @pytest.mark.parametrize("fixture, expected", [

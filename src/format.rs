@@ -42,9 +42,15 @@ pub enum ContainerFormat {
     /// `LHA/LZH` archive format.
     #[cfg(feature = "amiga")]
     Lha,
-    /// Amiga Disk File (`ADF`) with an `OFS/FFS` filesystem.
+    /// Amiga Disk File (`ADF`) or hard disk volume with an `OFS/FFS` filesystem.
     #[cfg(feature = "amiga")]
     Adf,
+    /// Amiga hard disk image with a Rigid Disk Block (partitions listed as entries).
+    #[cfg(feature = "amiga")]
+    Rdb,
+    /// Disk Masher System (`DMS`) archive of a floppy disk, or of files (`FMS`).
+    #[cfg(feature = "amiga")]
+    Dms,
 
     // RAR archive format
     /// `RAR` archive format.
@@ -225,6 +231,10 @@ impl ContainerFormat {
             Self::Lha => "LHA Archive",
             #[cfg(feature = "amiga")]
             Self::Adf => "Amiga Disk Image",
+            #[cfg(feature = "amiga")]
+            Self::Rdb => "Amiga Hard Disk Image",
+            #[cfg(feature = "amiga")]
+            Self::Dms => "DMS Archive",
             #[cfg(feature = "dos")]
             Self::Rar => "RAR Archive",
             #[cfg(feature = "macintosh")]
@@ -345,7 +355,7 @@ impl ContainerFormat {
             #[cfg(feature = "common")]
             "zip" => Some(Self::Zip),
             #[cfg(feature = "common")]
-            "gz" | "gzip" => Some(Self::Gzip),
+            "gz" | "gzip" | "hdz" => Some(Self::Gzip),
             #[cfg(feature = "common")]
             "bz2" | "bzip2" => Some(Self::Bzip2),
             #[cfg(feature = "common")]
@@ -362,6 +372,11 @@ impl ContainerFormat {
             "lha" | "lzh" | "lzs" => Some(Self::Lha),
             #[cfg(feature = "amiga")]
             "adf" => Some(Self::Adf),
+            // With or without a partition table.
+            #[cfg(feature = "amiga")]
+            "hdf" => Some(Self::Rdb),
+            #[cfg(feature = "amiga")]
+            "dms" | "fms" => Some(Self::Dms),
             #[cfg(feature = "dos")]
             "rar" => Some(Self::Rar),
             #[cfg(feature = "macintosh")]
@@ -442,7 +457,7 @@ impl ContainerFormat {
             #[cfg(feature = "macintosh")]
             Self::Pbzx => false,
             #[cfg(feature = "amiga")]
-            Self::Lha | Self::Adf => true,
+            Self::Lha | Self::Adf | Self::Rdb | Self::Dms => true,
             #[cfg(feature = "dos")]
             Self::Rar => true,
             #[cfg(feature = "dos")]

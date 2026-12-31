@@ -1,0 +1,130 @@
+fixture	kind	name	size	fnv64	fnv64_zeroed	note
+nocomp.dms.gz	image		901120	dfcee2bb6b048aaf		
+simple.dms	image		901120	dfcee2bb6b048aaf		
+quick.dms	image		901120	dfcee2bb6b048aaf		
+quick-resets.dms	image		901120	dfcee2bb6b048aaf		
+quick-independent.dms	image		901120	dfcee2bb6b048aaf		
+medium.dms	image		901120	b68fae9f0f86d992		
+medium-resets.dms	image		901120	b68fae9f0f86d992		
+medium-independent.dms	image		901120	b68fae9f0f86d992		
+deep.dms	image		901120	dfcee2bb6b048aaf		
+deep-resets.dms	image		901120	dfcee2bb6b048aaf		
+deep-independent.dms	image		901120	dfcee2bb6b048aaf		
+heavy1.dms	image		901120	b68fae9f0f86d992		
+heavy1-resets.dms	image		901120	b68fae9f0f86d992		
+heavy1-independent.dms	image		901120	b68fae9f0f86d992		
+heavy2.dms	image		901120	dfcee2bb6b048aaf		
+heavy2-resets.dms	image		901120	dfcee2bb6b048aaf		
+heavy2-independent.dms	image		901120	dfcee2bb6b048aaf		
+heavy2-mixed.dms.gz	image		901120	b68fae9f0f86d992		
+shared-buffer.dms	image		901120	1cbe910672b0542b		missing 5-79
+deep-rebuild.dms	image		901120	8d0c1c34ff518e1b		missing 5-79
+heavy1-tables.dms	image		901120	7f5ca5b861637774		missing 6-79
+heavy2-tables.dms	image		901120	67d2fea214677ae6		missing 6-79
+heavy1-long-codes.dms	image		901120	5ec93cf5fa078960		missing 6-79
+heavy2-long-codes.dms	image		901120	3533909036317b25		missing 6-79
+rle-forms.dms	image		901120	d5e5e47374b80839		missing 3-79
+rle-cut-run.dms	image		901120	4441da2ce2e1ad7d		missing 2-79
+rle-leftover.dms	image		901120	400f6f5451d52325		missing 2-79
+texts-deep.dms	image		901120	dfcee2bb6b048aaf		
+texts-deep.dms	banner		1026	2fc536bcbe101c5d		
+texts-deep.dms	advert		1024	58b8ec1c928306c2		
+texts-deep.dms	banner		1026	2fc536bcbe101c5d		
+texts-deep.dms	banner		1026	2fc536bcbe101c5d		
+texts-deep.dms	advert		1024	58b8ec1c928306c2		
+texts-deep.dms	banner		1026	2fc536bcbe101c5d		
+texts-deep.dms	banner		125	646a88a174d47414		
+texts-deep.dms	diz		25	e49f180bf7ec9bf2		
+texts-heavy2.dms	image		901120	dfcee2bb6b048aaf		
+texts-heavy2.dms	banner		1026	2fc536bcbe101c5d		
+texts-heavy2.dms	banner		1026	2fc536bcbe101c5d		
+texts-heavy2.dms	advert		1024	58b8ec1c928306c2		
+texts-heavy2.dms	banner		1026	2fc536bcbe101c5d		
+texts-heavy2.dms	banner		1026	2fc536bcbe101c5d		
+texts-heavy2.dms	advert		1024	58b8ec1c928306c2		
+texts-heavy2.dms	banner		1026	2fc536bcbe101c5d		
+texts-heavy2.dms	banner		125	646a88a174d47414		
+texts-heavy2.dms	diz		25	e49f180bf7ec9bf2		
+texts-between.dms	image		901120	dfcee2bb6b048aaf		
+texts-between.dms	diz		18	fb2cb5c7ae201777		
+texts-between.dms	banner		1026	2fc536bcbe101c5d		
+texts-between.dms	advert		1024	58b8ec1c928306c2		
+texts-between.dms	banner		1026	2fc536bcbe101c5d		
+texts-between.dms	diz		19	819b6c8e41cbaad3		
+texts-between.dms	banner		1026	2fc536bcbe101c5d		
+texts-between.dms	diz		301	be18a47265fb1ced		
+banner-only.dms	banner		125	646a88a174d47414		
+partial.dms	image		901120	de05a581114100a2		missing 3-39,41-78
+order-repeats.dms	image		901120	a0bad47ff40abc9e		missing 3-39,41-79
+cylinders-80-83.dms	image		946176	d877cd47599fd26a		missing 0-77
+cylinders-80-83.dms	diz		17	5045bddf28226b86		
+amiga-hd.dms	image		1802240	77a46ecaa2a8e014		
+pc-hd.dms	image		1474560	34820b33b7fc28b7		
+pc-dd.dms	image		737280	b298d7c15771f3da		
+encrypted.dms	image		901120	dfcee2bb6b048aaf		
+encrypted.dms	encrypted					password Secret
+encrypted-texts.dms.gz	image		901120	b68fae9f0f86d992		
+encrypted-texts.dms.gz	banner		125	646a88a174d47414		
+encrypted-texts.dms.gz	diz		11	93b7ebcae23b127c		
+encrypted-texts.dms.gz	encrypted					password kickstart
+two-disks.dms	image		901120	8e374db5d4f6a8d3		missing 2-79
+two-disks.dms	image		901120	e38d26614f8989a4		missing 2-79
+empty-first-header.dms	image		901120	3e52601f143e90d5		missing 1-79
+files-203.fms	file	docs/long.txt	25000	f93e49e490ca7af3		
+files-203.fms	file	docs/short.txt	2300	dbe08eaa3297b7bc		
+files-203.fms	file	tools/simple	3000	773eeb0c95357d57		
+files-204.fms	file	plain	3000	b54bf2f4940f47b8		
+files-204.fms	file	with comment	3000	39ee04a01c4702af		
+files-204.fms	file	stored	3000	63c91db438f36495		
+files-names.fms	file	ram:../../escape	27	54282de64ddd294e		
+files-names.fms	file	/up	14	fe46c7e785a13723		
+files-names.fms	file	dir//x	17	07557667c50c1466		
+files-names.fms	file	same	15	74c25dd43258988b		
+files-names.fms	file	same	15	74c25dd43258988b		
+files-names.fms	file	café	15	c94fba5c09d302ec		
+files-names.fms	file	.	12	9fb1bb66b4a3b7e1		
+disk-and-file.dms	image		901120	8e374db5d4f6a8d3		missing 2-79
+disk-and-file.dms	diz		14	0ba26a39fb6f2a39		
+disk-and-file.dms	diz		15	bc7d0f68da9489ad		
+disk-and-file.dms	file	extra.txt	2500	fac8177f006b2fb1		
+inherited-distance.dms	image		901120	00bc196292ee0dc0	0bb7a89229db9ca3	missing 2-79
+inherited-distance.dms	damaged	cylinder 0				unless recovered with last distance 5 (v = 4)
+bad-file-header-crc.dms	image		901120	7d7bfcb992aa6489		missing 4-79
+bad-file-header-crc.dms	header-crc					offset 0
+bad-track-header-crc.dms	image		901120	8e374db5d4f6a8d3		missing 2-79
+bad-track-header-crc.dms	track-header-crc					offset 1512
+bad-data-crc-only.dms	image		901120	7d7bfcb992aa6489		missing 4-79
+bad-data-crc-only.dms	data-crc					track 1
+bad-data.dms.gz	image		901120	2033724a661f3bc3	3e52601f143e90d5	missing 2-79
+bad-data.dms.gz	damaged	cylinder 1				data CRC and checksum
+bad-checksum.dms	image		901120	7d7bfcb992aa6489	88f93ba853c093bf	missing 4-79
+bad-checksum.dms	damaged	cylinder 1				checksum
+bad-table-incomplete.dms	image		901120	8c5ecf14a344f7d6	8c5ecf14a344f7d6	missing 3-79
+bad-table-incomplete.dms	damaged	cylinder 1				malformed table: incomplete
+bad-table-oversubscribed.dms	image		901120	8c5ecf14a344f7d6	8c5ecf14a344f7d6	missing 3-79
+bad-table-oversubscribed.dms	damaged	cylinder 1				malformed table: oversubscribed
+bad-table-count.dms	image		901120	8c5ecf14a344f7d6	8c5ecf14a344f7d6	missing 3-79
+bad-table-count.dms	damaged	cylinder 1				malformed table: count
+bad-table-symbol.dms	image		901120	8c5ecf14a344f7d6	8c5ecf14a344f7d6	missing 3-79
+bad-table-symbol.dms	damaged	cylinder 1				malformed table: symbol
+bad-table-distance-count.dms	image		901120	8c5ecf14a344f7d6	8c5ecf14a344f7d6	missing 3-79
+bad-table-distance-count.dms	damaged	cylinder 1				malformed table: distance-count
+bad-mode.dms	image		901120	8c5ecf14a344f7d6	8c5ecf14a344f7d6	missing 3-79
+bad-mode.dms	damaged	cylinder 1				mode 7
+bad-no-tables.dms	image		901120	0bb7a89229db9ca3	0bb7a89229db9ca3	missing 2-79
+bad-no-tables.dms	damaged	cylinder 0				no tables yet
+bad-short-input.dms	image		901120	745662f336b7a3cc	0bb7a89229db9ca3	missing 2-79
+bad-short-input.dms	damaged	cylinder 0				input ends; 587 intermediate bytes
+bad-short-runs.dms	image		901120	8c459c5ebdd6b961	400f6f5451d52325	missing 2-79
+bad-short-runs.dms	damaged	cylinder 0				run-length input ends
+bad-short-runs.dms	damaged	cylinder 1				run-length input ends
+truncated-data.dms	image		901120	5e013545a030877e	3e52601f143e90d5	missing 2-79
+truncated-data.dms	damaged	cylinder 1				file ends inside it; 377 intermediate bytes
+truncated-header.dms	image		901120	8e374db5d4f6a8d3		missing 2-79
+truncated-header.dms	trailing					offset 1512 length 11
+trailing-data.dms	image		901120	684a1d1a686a89a8		missing 3-79
+trailing-data.dms	trailing					offset 2085 length 38
+unknown-tracks.dms	image		901120	8e374db5d4f6a8d3		missing 2-79
+unknown-tracks.dms	skipped					track 84, 8 bytes
+unknown-tracks.dms	skipped					track 2, 8 bytes
+unknown-tracks.dms	skipped					track 3, 22528 bytes

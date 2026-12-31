@@ -1410,10 +1410,10 @@ fn print_usage(program: &str) {
     eprintln!("  FreeArc, xar (.pkg), Microsoft CAB, InstallShield (.Z, .cab/.hdr, setup.exe),");
     eprintln!("  StuffIt (.sit), Compact Pro, BinHex (.hqx), MacBinary, AppleSingle,");
     eprintln!("  AppleDouble, Mac resource forks; disk and disc images: HFS/HFS+/MFS,");
-    eprintln!("  Apple Partition Map, Toast, DiskCopy, Lisa, Amiga ADF, FAT, MBR, GPT,");
-    eprintln!("  ISO 9660, UDF, CUE/BIN, Nero NRG, NeXT/UFS, BeOS BFS; game data: SCUMM,");
-    eprintln!("  DOOM WAD, Quake PAK and WAD2, Half-Life WAD3, Build GRP, Descent HOG, Wolf3D,");
-    eprintln!("  iMUSE bundles.");
+    eprintln!("  Apple Partition Map, Toast, DiskCopy, Lisa, Amiga ADF, RDB and DMS, FAT,");
+    eprintln!("  MBR, GPT, ISO 9660, UDF, CUE/BIN, Nero NRG, NeXT/UFS, BeOS BFS; game data:");
+    eprintln!("  SCUMM, DOOM WAD, Quake PAK and WAD2, Half-Life WAD3, Build GRP, Descent HOG,");
+    eprintln!("  Wolf3D, iMUSE bundles.");
     eprintln!("  What is built in depends on the enabled features; see docs/USAGE.md.");
 }
 

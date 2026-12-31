@@ -242,7 +242,15 @@ Design intent:
     skipped-entry diagnostics); `sit/` holds the classic and StuffIt 5 parsers and one
     decoder per compression method. `sit/` is written only from the prose specification
     in `docs/stuffit/` (clean-room; see its README).
-- `amiga/`: lha, adf
+- `amiga/`: lha, adf, rdb, dms
+  - `rdb.rs` lists the partitions of a disk with a Rigid Disk Block, like `dos/mbr.rs`,
+    but reads them in place. It is probed before the PC partition tables. A partition around
+    the partition table is not opened again (`Container::is_opaque`). `amiga_disk_format` in
+    `loader.rs` decides between it, a plain volume and another volume on a reused disk.
+  - `adf.rs` reads floppies and hard disk volumes. `Volume::find` tells block size, root
+    and which of the two it is; floppies keep their older rules for links and damage.
+    Volumes with blocks of 512 bytes can be edited. `rdb.rs` and the hard disk part of `adf.rs` are written only
+    from the prose specification in `docs/rdb/` (clean-room; see its README).
   - `lha.rs` is the container glue (paths, sorting, the per-archive decoding budget,
     skipped-entry diagnostics); `lzh/` holds the header parser for levels 0 to 3 and one decoder per
     method family. `lzh/` is written only from the prose specification in `docs/lha/`
@@ -250,9 +258,14 @@ Design intent:
   - `adf.rs` walks a volume once and keeps the file contents; `adf/edit.rs` changes
     volumes: `edit/scan.rs` checks one against its bitmap, caches and link lists, and
     `edit/disk.rs` keeps the changed blocks until they are written over a copy of the image.
-    Long-filename volumes differ only in where an entry block keeps its name,
-    comment and date. That part and the editor are written only from the prose specification in
-    `docs/adf/` (clean-room; see its README).
+    The editor is written only from the prose specification in `docs/adf/` (clean-room; see
+    its README).
+  - `dms.rs` walks the track records, assembles disk images, texts and files, and collects
+    the diagnostics; everything is decoded when the archive is opened. `dms/unpack.rs`
+    holds the compression modes and the state they carry from track to track,
+    `dms/code.rs` the code tables of the heavy modes. The bit reader, the CRC, the adaptive
+    tree and the position code are those of `lzh/`. The image is an ordinary entry that the
+    loader opens as ADF or FAT. Clean-room, from `docs/dms/`.
 - `game/`: scumm, imuse_bundle, wad, wad2, pak, grp, hog, wolf3d
   - `wad2.rs`, `grp.rs` and `hog.rs` parse a listing and share the container in `flat.rs`,
     which reads members in place. They have no editor.

@@ -412,6 +412,11 @@ pub(crate) trait Container: Send + Sync {
         None
     }
 
+    /// Whether `entry` is listed but not opened, whatever its data looks like.
+    fn is_opaque(&self, _entry: &Entry<'_>) -> bool {
+        false
+    }
+
     /// Folders in which nothing is stored, for formats that store folders by
     /// themselves. Paths are relative to [`prefix`](Self::prefix) and spelled
     /// as in entry paths.

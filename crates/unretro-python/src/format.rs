@@ -59,7 +59,7 @@ pub enum PyContainerFormat {
     ImuseBundle = 23,
     /// ISO 9660 CD-ROM image (with Joliet / Rock Ridge names).
     Iso9660 = 24,
-    /// Amiga Disk File (ADF) with an OFS/FFS filesystem.
+    /// Amiga Disk File (ADF) or hard disk volume with an OFS/FFS filesystem.
     Adf = 25,
     /// Bzip2-compressed single file.
     Bzip2 = 26,
@@ -121,6 +121,10 @@ pub enum PyContainerFormat {
     Hog = 54,
     /// Zstandard-compressed single file.
     Zstd = 55,
+    /// Amiga hard disk image with a Rigid Disk Block (partitions listed as entries).
+    Rdb = 57,
+    /// Disk Masher System (DMS) archive of a floppy disk, or of files (FMS).
+    Dms = 58,
     /// Unknown format.
     Unknown = 99,
 }
@@ -157,6 +161,8 @@ impl PyContainerFormat {
             Self::ImuseBundle => "iMUSE Bundle",
             Self::Iso9660 => "ISO 9660 Disc Image",
             Self::Adf => "Amiga Disk Image",
+            Self::Rdb => "Amiga Hard Disk Image",
+            Self::Dms => "DMS Archive",
             Self::Bzip2 => "Bzip2 Compressed",
             Self::Zstd => "Zstandard Compressed",
             Self::Arj => "ARJ Archive",
@@ -215,6 +221,8 @@ impl PyContainerFormat {
             | Self::ImuseBundle
             | Self::Iso9660
             | Self::Adf
+            | Self::Rdb
+            | Self::Dms
             | Self::Arj
             | Self::NextDisklabel
             | Self::Ufs
@@ -289,6 +297,8 @@ impl From<ContainerFormat> for PyContainerFormat {
             ContainerFormat::ImuseBundle => Self::ImuseBundle,
             ContainerFormat::Iso9660 => Self::Iso9660,
             ContainerFormat::Adf => Self::Adf,
+            ContainerFormat::Rdb => Self::Rdb,
+            ContainerFormat::Dms => Self::Dms,
             ContainerFormat::Bzip2 => Self::Bzip2,
             ContainerFormat::Zstd => Self::Zstd,
             ContainerFormat::Arj => Self::Arj,

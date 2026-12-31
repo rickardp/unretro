@@ -120,13 +120,25 @@ fn adf_image(name: &[u8], data: &[u8], declared_size: u32) -> Vec<u8> {
         });
         image[at + 20..at + 24].copy_from_slice(&0u32.wrapping_sub(sum).to_be_bytes());
     };
-    header(root, &[(0, 2), (12, 72), (24, file as u32), (508, 1)]);
+    header(
+        root,
+        &[
+            (0, 2),
+            (12, 72),
+            (24, file as u32),
+            // A name of one letter.
+            (432, 0x0154_0000),
+            (508, 1),
+        ],
+    );
     header(
         file,
         &[
             (0, 2),
+            (4, file as u32),
             (308, content as u32),
             (324, declared_size),
+            (500, root as u32),
             (508, -3i32 as u32),
         ],
     );

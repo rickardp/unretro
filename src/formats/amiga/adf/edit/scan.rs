@@ -55,14 +55,21 @@ fn bitmap_blocks(bytes: &[u8], root: &[u8], blocks: u32) -> Result<(Vec<u32>, Ve
 
 impl AdfEditor {
     pub(crate) fn open(bytes: &[u8], budget: &mut Budget) -> Result<Self> {
-        let root = find_root_block(bytes).ok_or_else(|| invalid("no root block"))?;
+        // The reader also finds volumes that this editor cannot change.
+        let volume = Volume::find(bytes).ok_or_else(|| invalid("no root block"))?;
+        let root = volume.root;
+        if volume.block_size != BLOCK_SIZE || find_root_block(bytes) != Some(root) {
+            return Err(Error::unsupported(
+                "editing this kind of Amiga hard disk volume",
+            ));
+        }
         let blocks = volume_blocks(bytes, root)
             .ok_or_else(|| Error::unsupported("ADF root block is not in the middle"))?;
         let r = block(bytes, root).unwrap();
         if be32(r, 312) != u32::MAX {
             return Err(invalid("bitmap is marked invalid"));
         }
-        let long_names = has_long_names(bytes[3]);
+        let long_names = has_long_names(bytes);
         if long_names && r[OFF_HASH_CHAIN..][..4] != bytes[..4] {
             return Err(invalid("root block of another file system type"));
         }
@@ -195,7 +202,7 @@ impl<'a> Scan<'a, '_> {
     ) -> Result<()> {
         let layout = &self.editor.layout;
         let number = be32(header, OFF_OWN);
-        let raw = raw_name(header, layout.long_names).ok_or_else(|| invalid("entry name"))?;
+        let raw = entry_name(header, layout.long_names).ok_or_else(|| invalid("entry name"))?;
         if raw.contains(&b'/') || raw.contains(&b':') || layout.slot(raw) != slot {
             return Err(invalid("entry name"));
         }

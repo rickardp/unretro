@@ -431,6 +431,10 @@ fn format_name(format: &ContainerFormat) -> &'static str {
         ContainerFormat::Lha => "LHA",
         #[cfg(feature = "amiga")]
         ContainerFormat::Adf => "ADF",
+        #[cfg(feature = "amiga")]
+        ContainerFormat::Rdb => "RDB",
+        #[cfg(feature = "amiga")]
+        ContainerFormat::Dms => "DMS",
         #[cfg(feature = "macintosh")]
         ContainerFormat::BinHex => "BinHex 4.0",
         #[cfg(feature = "macintosh")]

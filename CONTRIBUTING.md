@@ -250,7 +250,7 @@ UNRETRO_SAMPLES=/path/to/unretro-samples/data cargo test --all-features --lib lz
 - Check the `no_std` build with
   `cargo check --no-default-features --features no_std,amiga`.
 
-## Compress, CUE/BIN, NRG, NeXT/UFS, BFS and Lisa Readers
+## Compress, CUE/BIN, NRG, DMS, Amiga Hard Disk, NeXT/UFS, BFS and Lisa Readers
 
 These readers are clean-room implementations too, each written only from the prose
 specification in its `docs/` directory or from the published descriptions named below. Do not consult the source of other
@@ -279,7 +279,9 @@ wrong against the test data, fix the specification first.
 | Installer VISE (part names looked up from `src/loader.rs`) | `src/formats/macintosh/vise.rs`, `vise/` | `docs/vise/` | `testdata/vise/`, `tests/vise_fixtures.rs`, unit tests |
 | Apple Installer tome | `src/formats/macintosh/tome.rs`, `tome/` | `docs/tome/` | `testdata/tome/`, `tests/tome_fixtures.rs`, unit tests |
 | Toast images, hybrid discs, XA sector framings | `src/loader.rs` (`xa_framed_volume`, probe order), `src/formats/hybrid.rs`, `src/formats/cd_sector.rs` | `docs/toast/` | `testdata/toast/`, `tests/toast_fixtures.rs`, unit tests |
+| DMS | `src/formats/amiga/dms.rs`, `dms/` (bit reader, CRC and adaptive tree in `lzh/`) | `docs/dms/` | `testdata/dms/` (generated from the specification alone, independently of the reader), `tests/dms_fixtures.rs` (also `corpus/dms` of the samples), unit tests with the specification's test vectors |
 | NeXT disk label, UFS1 | `src/formats/next/` | `docs/ufs/` | `testdata/ufs/`, `tests/ufs_fixtures.rs` |
+| Amiga hard disks: Rigid Disk Block, OFS and FFS volumes | `src/formats/amiga/rdb.rs`, `adf.rs` | `docs/rdb/` | `testdata/rdb/`, `tests/rdb_fixtures.rs` (with `UNRETRO_SAMPLES` also `corpus/rdb`), unit tests, `unretro-samples` `data/amiga/` |
 | Be File System | `src/formats/beos/bfs.rs` | `docs/bfs/` | `testdata/bfs/`, `tests/bfs_fixtures.rs` |
 | Lisa file system and tagged images, DiskCopy 4.2 and DART | `src/formats/lisa/` (DiskCopy 4.2 header rule also in `src/formats/macintosh/hfs.rs`) | `docs/lisa/` | `tests/diskcopy_fixtures.rs`, unit tests, `unretro-samples` `data/lisa/` |
 

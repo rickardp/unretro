@@ -32,6 +32,8 @@ class ContainerFormat:
     ImuseBundle: ContainerFormat
     Iso9660: ContainerFormat
     Adf: ContainerFormat
+    Rdb: ContainerFormat
+    Dms: ContainerFormat
     Bzip2: ContainerFormat
     Zstd: ContainerFormat
     Arj: ContainerFormat

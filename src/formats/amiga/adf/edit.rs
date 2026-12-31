@@ -22,7 +22,6 @@ const MAX_NEW_LONG_NAME_LEN: usize = 107;
 // Larger sizes are negative numbers to some software.
 const MAX_FILE_SIZE: usize = i32::MAX as usize;
 
-const T_DATA: u32 = 8;
 const T_CACHE: u32 = 33;
 const OFF_OWN: usize = 4;
 const OFF_COUNT: usize = 8;
@@ -37,6 +36,17 @@ const OFF_PARENT: usize = 500;
 const OFF_VOLUME_DATE: usize = 472;
 const OFF_USED_BLOCKS: usize = 468;
 
+const OFF_DAYS: usize = 420;
+
+// Long name volumes (DOS\6, DOS\7) keep an entry's name and comment as two
+// counted strings back to back in one 112-byte field.
+const T_COMMENT: u32 = 64;
+const OFF_LONG_NAME_LEN: usize = 328;
+const LONG_NAME_FIELD: usize = 112;
+const MAX_COMMENT_LEN: usize = 79;
+const OFF_COMMENT_BLOCK: usize = 440;
+const OFF_LONG_DAYS: usize = 452;
+
 const PROTECT_DELETE: u32 = 1;
 const PROTECT_WRITE: u32 = 4;
 const ARCHIVED: u32 = 16;
@@ -48,6 +58,26 @@ const BITS_PER_BITMAP: u32 = 127 * 32;
 
 fn invalid(reason: &str) -> Error {
     Error::invalid_format(format!("ADF: {reason}"))
+}
+
+/// The counted name of an entry block; `None` when empty or over-long.
+fn entry_name(header: &[u8], long_names: bool) -> Option<&[u8]> {
+    let name = raw_name(header, long_names);
+    (!name.is_empty() && name.len() == stored_name_len(header, long_names)).then_some(name)
+}
+
+/// Length of the comment stored after a long name; `None` when it is invalid.
+fn inline_comment_len(header: &[u8], name_len: usize) -> Option<usize> {
+    let len = usize::from(header[OFF_LONG_NAME_LEN + 1 + name_len]);
+    (len <= MAX_COMMENT_LEN && name_len + 2 + len <= LONG_NAME_FIELD).then_some(len)
+}
+
+fn comment_block_ok(b: &[u8], number: u32, entry: u32) -> bool {
+    be32(b, OFF_TYPE) == T_COMMENT
+        && checksum_ok(b)
+        && be32(b, 4) == number
+        && be32(b, 8) == entry
+        && usize::from(b[OFF_TABLE]) <= MAX_COMMENT_LEN
 }
 
 struct Layout {

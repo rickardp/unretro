@@ -219,9 +219,19 @@ Invalid combinations raise `ValueError`:
   fail it and encrypted files are left out. Segmented archives (`Name.cpt.#1`, `Name.cpt.#2`, ...) are read through
   their last segment, with the earlier ones found beside it; see the CompactPro section
   of the usage guide.
-- `ContainerFormat.Adf` covers Amiga disk images (OFS and FFS, including the
-  international, directory-cache and long-filename variants; `.adz` and `.adf.gz` through
-  the gzip layer). Links are not listed; see the ADF section of the usage guide.
+- `ContainerFormat.Adf` covers Amiga floppy and hard disk volumes (OFS and FFS, including
+  the international, directory-cache and long-name variants, blocks of 512 to 32,768
+  bytes; `.adz`, `.adf.gz` and `.hdz` through the gzip layer). Hard links to files are
+  listed on hard disk volumes only; see the ADF section of the usage guide.
+- `ContainerFormat.Rdb` covers Amiga hard disk images with a Rigid Disk Block (`.hdf`):
+  every partition is one entry (named after its drive, or `p<n>.img`) and is opened by its
+  content; embedded file systems follow as `FileSystem-<type>`. Read-only; see the RDB
+  section of the usage guide.
+- `ContainerFormat.Dms` covers DMS (`.dms`) and FMS (`.fms`) archives, decoded natively
+  (written from the specification in [docs/dms/](../../docs/dms/README.md)): the floppy
+  disk as `<name>.adf`, which opens as its file system, texts, and archived files.
+  Encrypted disks are left out, and missing or damaged cylinders reported, with a
+  warning; see the DMS section of the usage guide.
 - `ContainerFormat.StuffIt` covers classic and StuffIt 5 archives, decoded natively
   (written from the specification in [docs/stuffit/](../../docs/stuffit/README.md)).
   Files with an unreadable data fork (encrypted, corrupt, unsupported method) are left

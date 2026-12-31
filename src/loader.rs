@@ -43,10 +43,14 @@ use crate::formats::common::zstd::{ZstdContainer, is_zstd_file};
 
 #[cfg(feature = "amiga")]
 use crate::formats::amiga::adf::{AdfContainer, is_adf_image};
+#[cfg(feature = "amiga")]
+use crate::formats::amiga::dms::{DmsContainer, is_dms_archive};
 #[cfg(all(feature = "amiga", feature = "dos"))]
 use crate::formats::amiga::lha;
 #[cfg(feature = "amiga")]
 use crate::formats::amiga::lha::{LhaContainer, is_lha_archive, is_lha_self_extractor};
+#[cfg(feature = "amiga")]
+use crate::formats::amiga::rdb::{self, RdbContainer, is_rdb_image};
 
 #[cfg(any(feature = "macintosh", feature = "dos"))]
 use crate::compat::Cow;
@@ -173,7 +177,12 @@ use crate::formats::lisa::{is_lisa_image, lisafs::LisaFsContainer};
 #[derive(Clone, Copy, Default)]
 struct LoaderOptions {
     /// Use numeric identifiers instead of names
-    #[cfg(any(feature = "macintosh", feature = "dos", feature = "next"))]
+    #[cfg(any(
+        feature = "macintosh",
+        feature = "dos",
+        feature = "next",
+        feature = "amiga"
+    ))]
     numeric_identifiers: bool,
     wrapped: WrappedArchives,
 }
@@ -703,7 +712,12 @@ impl Loader {
 
     fn options(&self) -> LoaderOptions {
         LoaderOptions {
-            #[cfg(any(feature = "macintosh", feature = "dos", feature = "next"))]
+            #[cfg(any(
+                feature = "macintosh",
+                feature = "dos",
+                feature = "next",
+                feature = "amiga"
+            ))]
             numeric_identifiers: self.numeric_identifiers,
             wrapped: self.wrapped,
         }
@@ -1490,6 +1504,7 @@ where
             let opaque = is_audio_track(container, &prefix, entry.path);
             #[cfg(not(feature = "dos"))]
             let opaque = false;
+            let opaque = opaque || container.is_opaque(entry);
             let base = if opaque {
                 None
             } else {
@@ -1990,7 +2005,12 @@ fn last_path_component(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
 
-#[cfg(any(feature = "common", feature = "xz", feature = "macintosh"))]
+#[cfg(any(
+    feature = "common",
+    feature = "xz",
+    feature = "macintosh",
+    feature = "amiga"
+))]
 // Matches `std::path::Path::file_stem` semantics without requiring `std::path`
 // (this code compiles under `no_std`). Specifically:
 //   * "foo.ext"    -> Some("foo")
@@ -2073,6 +2093,8 @@ const fn reads_in_place(format: Option<ContainerFormat>) -> bool {
         Some(ContainerFormat::Pbzx | ContainerFormat::Xar) => true,
         #[cfg(feature = "game")]
         Some(ContainerFormat::Wad2 | ContainerFormat::Grp | ContainerFormat::Hog) => true,
+        #[cfg(feature = "amiga")]
+        Some(ContainerFormat::Rdb) => true,
         _ => false,
     }
 }
@@ -2162,6 +2184,13 @@ fn open_in_place<'a, D: AsRef<[u8]> + Send + Sync + 'a>(
         Some(ContainerFormat::Grp) => Ok(Box::new(grp::open(data, prefix.to_string(), depth)?)),
         #[cfg(feature = "game")]
         Some(ContainerFormat::Hog) => Ok(Box::new(hog::open(data, prefix.to_string(), depth)?)),
+        #[cfg(feature = "amiga")]
+        Some(ContainerFormat::Rdb) => Ok(Box::new(RdbContainer::from_bytes(
+            data,
+            prefix.to_string(),
+            depth,
+            options.numeric_identifiers,
+        )?)),
         _ => Err(Error::unsupported("this format is not read in place")),
     }
 }
@@ -2210,6 +2239,13 @@ fn open_detached(
         Some(ContainerFormat::Adf) => Ok(Box::new(AdfContainer::from_bytes(
             data,
             prefix.to_string(),
+            depth,
+        )?)),
+        #[cfg(feature = "amiga")]
+        Some(ContainerFormat::Dms) => Ok(Box::new(DmsContainer::from_bytes(
+            data,
+            prefix.to_string(),
+            path_file_stem(path).unwrap_or("unknown"),
             depth,
         )?)),
         #[cfg(feature = "dos")]
@@ -2864,6 +2900,51 @@ fn optical_disc_format(data: &[u8]) -> Option<ContainerFormat> {
     is_udf_image(data).then_some(ContainerFormat::Udf)
 }
 
+// A volume or label that is told by more than a short signature.
+#[cfg(feature = "amiga")]
+fn has_checked_volume(data: &[u8]) -> bool {
+    #[cfg(feature = "next")]
+    if is_next_disklabel(data) || is_ufs_image(data) {
+        return true;
+    }
+    #[cfg(feature = "beos")]
+    if is_bfs_image(data) {
+        return true;
+    }
+    #[cfg(feature = "dos")]
+    if is_gpt_image(data) || optical_disc_format(data).is_some() {
+        return true;
+    }
+    #[cfg(not(any(feature = "next", feature = "beos", feature = "dos")))]
+    let _ = data;
+    false
+}
+
+// An Amiga hard disk or volume. A disk that was formatted for another system
+// can keep both the partition table and a boot block, so these lose against
+// another volume unless a partition of the disk has an Amiga volume. PC
+// partition tables share a disk with the Amiga one and are not asked.
+#[cfg(feature = "amiga")]
+fn amiga_disk_format(data: &[u8]) -> Option<ContainerFormat> {
+    let has_other_volume = || {
+        #[cfg(feature = "dos")]
+        if is_fat_image(data) {
+            return true;
+        }
+        #[cfg(feature = "macintosh")]
+        if is_apm_image(data) || is_hfs_image(data) {
+            return true;
+        }
+        is_adf_image(data) || has_checked_volume(data)
+    };
+    match rdb::evidence(data) {
+        Some(rdb::Evidence::Volume) => return Some(ContainerFormat::Rdb),
+        Some(rdb::Evidence::Listed) if !has_other_volume() => return Some(ContainerFormat::Rdb),
+        _ => {}
+    }
+    (is_adf_image(data) && !has_checked_volume(data)).then_some(ContainerFormat::Adf)
+}
+
 // The volume a disc image holds, by the Macintosh and optical probes.
 #[cfg(any(feature = "macintosh", feature = "dos"))]
 fn disc_volume_format(data: &[u8]) -> Option<ContainerFormat> {
@@ -3135,11 +3216,22 @@ pub fn detect_format(path: &str, data: Option<&[u8]>) -> Option<ContainerFormat>
             #[cfg(feature = "amiga")]
             ContainerFormat::Lha => try_format!(is_lha_archive, ContainerFormat::Lha),
             #[cfg(feature = "amiga")]
-            ContainerFormat::Adf => try_format!(is_adf_image, ContainerFormat::Adf),
+            ContainerFormat::Adf | ContainerFormat::Rdb => {
+                if let Some(format) = amiga_disk_format(data) {
+                    return Some(format);
+                }
+                try_format!(is_adf_image, ContainerFormat::Adf);
+            }
+            #[cfg(feature = "amiga")]
+            ContainerFormat::Dms => try_format!(is_dms_archive, ContainerFormat::Dms),
             #[cfg(feature = "dos")]
             ContainerFormat::Rar => try_format!(is_rar_archive, ContainerFormat::Rar),
             #[cfg(feature = "macintosh")]
             ContainerFormat::Hfs => {
+                #[cfg(feature = "amiga")]
+                if let Some(format) = amiga_disk_format(data) {
+                    return Some(format);
+                }
                 // A Lisa disk in a DiskCopy 4.2 wrapper is not an HFS image.
                 #[cfg(feature = "lisa")]
                 try_format!(is_lisa_image, ContainerFormat::LisaFs);
@@ -3273,6 +3365,14 @@ pub fn detect_format(path: &str, data: Option<&[u8]>) -> Option<ContainerFormat>
     {
         if is_lha_archive(data) {
             return Some(ContainerFormat::Lha);
+        }
+        if is_dms_archive(data) {
+            return Some(ContainerFormat::Dms);
+        }
+        // Before PC partition tables, which can share the disk, and before the
+        // two-byte HFS signature, which file data at 1024 can imitate.
+        if let Some(format) = amiga_disk_format(data) {
+            return Some(format);
         }
     }
 
@@ -3461,8 +3561,7 @@ pub fn detect_format(path: &str, data: Option<&[u8]>) -> Option<ContainerFormat>
         return Some(ContainerFormat::Lha);
     }
 
-    // After the magic-number formats: needs the DOS signature plus a
-    // checksummed root block, so it cannot shadow any of them.
+    // Lost against another volume that then did not open the data.
     #[cfg(feature = "amiga")]
     if is_adf_image(data) {
         return Some(ContainerFormat::Adf);
@@ -3482,10 +3581,16 @@ pub fn detect_format(path: &str, data: Option<&[u8]>) -> Option<ContainerFormat>
         return Some(ContainerFormat::Zip);
     }
 
-    // Last: only when nothing claims the bytes as they are.
+    // Only when nothing claims the bytes as they are.
     #[cfg(any(feature = "macintosh", feature = "dos"))]
     if let Some((format, _)) = xa_framed_layout(data) {
         return Some(format);
+    }
+
+    // An Amiga disk that lists nothing, or lost like a volume above.
+    #[cfg(feature = "amiga")]
+    if is_rdb_image(data) {
+        return Some(ContainerFormat::Rdb);
     }
 
     None

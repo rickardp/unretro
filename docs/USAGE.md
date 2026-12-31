@@ -187,6 +187,7 @@ date and time of day but not as an instant. With `local` false the value is Unix
 | StuffIt, CompactPro, MacBinary, Installer VISE, Apple tomes | modification date | yes |
 | AppleSingle, standalone AppleDouble | modification time of the File Dates entry | no |
 | ADF | last change of the file header | yes |
+| DMS | date in the name record of a file (FMS, DMS 2.04) | yes |
 | UFS | i-node modification time | no |
 | BFS | i-node modification time | no |
 | Lisa FS | modification date of the file's hint entry; zero is "never" | yes |
@@ -194,8 +195,9 @@ date and time of day but not as an instant. With `local` false the value is Unix
 
 Not set for: RAR 1.3/1.4 archives, bzip2, Zstandard, XZ/LZMA, Unix and Microsoft compress files, BinHex,
 native resource fork entries, partitions and tracks of
-partition tables and disc images (MBR, GPT, APM, NeXT labels, CUE/BIN, NRG), El Torito
-boot images and the game formats. Rock Ridge and Joliet do not change the ISO 9660
+partition tables and disc images (MBR, GPT, APM, RDB, NeXT labels, CUE/BIN, NRG), disk images
+and texts in DMS archives (whose date is off by some hours), El Torito
+boot images and the other game formats. Rock Ridge and Joliet do not change the ISO 9660
 value. A date the container stores as zero or with fields out of range is not set.
 
 ### Unix Permissions and DOS Attributes
@@ -1314,19 +1316,106 @@ and `wasm32` builds; the reader was written from the format specification in
 
 Requires the `amiga` feature (`ContainerFormat::Adf`).
 
-- Detected by a `DOS\0`–`DOS\7` boot block plus a checksum-valid root block; DD, HD and
-  other sizes with 512-byte blocks. Gzip-wrapped images (`.adz`, `.adf.gz`) work through
-  the gzip layer.
-- OFS and FFS, including the international, directory-cache and long-filename
-  (`DOS\6`/`DOS\7`, names of up to 110 characters) variants. Names are converted from
-  Latin-1. File comments are not exposed; on long-filename volumes a damaged comment is
-  reported and its file is still yielded. The long-filename support was written from the
-  specification in [docs/adf/](adf/README.md). [Editing](#amiga-volumes) covers all variants.
-- Not supported: other block sizes, RDB-partitioned hardfiles, DMS, non-DOS
-  (trackloader) disks. Hard and soft links are not listed.
-- Damaged blocks (bad checksums, pointers outside the image, loops) are left out; every
-  readable file is still yielded and the traversal reports one recoverable
-  `ContainerEntriesSkipped` diagnostic.
+- Floppies (DD, HD) and volumes of hard disks: a hardfile without a partition table
+  (`.hdf`) or a partition of an [RDB disk](#amiga-hard-disk-images-rdb). Detected by a
+  `DOS\0`–`DOS\7`, `muF\0`–`muF\5` or `muFS` boot block plus a checksum-valid root block.
+  Gzip-wrapped images (`.adz`, `.adf.gz`, `.hdz`) work through the gzip layer.
+- OFS and FFS, including the international, directory-cache and long-name variants, with
+  blocks of 512 to 32,768 bytes and any number of reserved blocks. Block size and root
+  block are found from the volume alone. Names are converted from Latin-1. Directory
+  caches are ignored. The hard disk part was written from the format specification in
+  [docs/rdb/](rdb/README.md).
+- Not supported: non-DOS (trackloader) disks. Comments, protection bits and the
+  volume name are not reported, nor are empty folders.
+- [Editing](#amiga-volumes) covers `DOS\0` to `DOS\7` volumes with blocks of 512 bytes.
+- Floppies: hard and soft links are not listed. Damaged blocks (bad checksums, pointers
+  outside the image, loops) are left out, and a file is cut where its damage starts. An
+  image counts as a floppy if it has 1760 to 1848 or 3520 to 3696 blocks of 512 bytes (80
+  to 84 cylinders), or its root is block 880 or 1760 of 512 bytes, unless it has long names
+  or a multi-user type. That holds for a hardfile or partition of such a size as well.
+- Hard disk volumes: a hard link to a file is an entry with the contents of the file and
+  its own date. Soft links and links to directories are not listed; their number is
+  reported. A file of which a part is missing is left out. A file with a damaged OFS data
+  block is yielded as stored and reported. All files and links together may yield at most
+  twice the size of the volume (at least 16 MiB, at most 4 GiB); files beyond that are left
+  out and reported. Folders nest up to 64 levels deep.
+- All files are copied into memory when a volume is opened, also to list it or to read one
+  file, so a volume needs up to its own size in memory once more, twice that with many hard
+  links.
+- In both cases every readable file is still yielded and the traversal reports one
+  recoverable `ContainerEntriesSkipped` diagnostic.
+
+## Amiga Hard Disk Images (RDB)
+
+Requires the `amiga` feature (`ContainerFormat::Rdb`). Read natively, also in `no_std` and
+`wasm32` builds; the reader was written from the format specification in
+[docs/rdb/](rdb/README.md).
+
+- Detected by an `RDSK` block (or `CDSK`, MacroSystem Casablanca) with a valid checksum in
+  one of the first 16 sectors of 512 bytes. The extension (`.hdf`, `.hdz`) is not needed.
+  Such a disk is found before a PC partition table in the same image. A block left over
+  from an earlier use of the disk does not hide another volume: unless one of the partitions
+  holds an AmigaDOS, PFS or SFS volume, an ADF, UFS, BFS, ISO 9660, UDF, FAT, HFS, Apple
+  Partition Map, GPT or NeXT layout of the whole image is opened instead. A disk inside a PC
+  partition (type `0x76` or `0x30`) opens below the MBR entry.
+- Every partition is one entry with its bytes, in the order of the list, and is then
+  opened by its content, not by its DosType: OFS and FFS volumes open as
+  `ContainerFormat::Adf`, and UFS and other known volumes as what they are. PFS, SFS and
+  anything else unknown stays a plain entry. The bytes are not copied. A partition that
+  contains the partition table itself is listed but not opened.
+- An entry is named after its drive (`DH0`) when that is a valid file name and no other
+  partition has it (compared without regard to case); otherwise, and always with
+  `numeric_identifiers`, it is `p<n>.img`, where `n` is the zero-based position in the list.
+- File systems that the disk carries for its partitions follow as `FileSystem-DOS3`,
+  `FileSystem-PFS3`, ...; a further one for the same type gets its position as suffix
+  (`FileSystem-DOS3-2`). They are Amiga programs and are never run.
+- Partitions that lie outside the image, or have an impossible position, are left out;
+  one that ends beyond the image is cut. A damaged list keeps the partitions before the
+  damage. All this, and a list of bad blocks (which is not applied), is reported as one
+  recoverable `ContainerEntriesSkipped` diagnostic. At most 1024 partitions are read.
+- Not supported: byte-swapped dumps, disks with older partition tables (A2090), an `RDSK`
+  block beyond the first 16 sectors. DosType, flags and boot priority are not reported.
+- Read-only: `edit()` refuses the disk and with it the volumes inside.
+
+## DMS Archives
+
+Requires the `amiga` feature (`ContainerFormat::Dms`, extensions `.dms` and `.fms`). Decoded
+natively, also in `no_std` and `wasm32` builds; the reader was written from the format
+specification in [docs/dms/](dms/README.md). Archives of floppy disks made by Disk Masher
+System and Device-Masher System (versions 1.00 to 2.04). Read-only.
+
+- Detected by content under any name: the signature `DMS!` and a file header with a valid
+  CRC, or one with a wrong CRC directly followed by a valid track header. Self-extracting
+  programs are not detected.
+- The disk is yielded as `<name>.adf`, named after the archive without its last extension, and
+  opens as the file system it holds: AmigaDOS, or FAT (`dos` feature) for PC disks, which get
+  the same extension. It is also an entry when no file system is found.
+- All compression modes: stored, simple, quick, medium, deep, heavy 1 and heavy 2. The
+  method is reported as `compression_method` (`heavy1`, `deep`, ...): the highest mode among
+  the tracks of the entry, as DMS mixes in simpler ones where they save space.
+- The image has 80 cylinders, or up to 84 if the archive has them. Archives of single
+  cylinders (patches) give an image with zeros for the others, and the missing ones are
+  reported. If a cylinder is stored more than once, the last one counts.
+- Banners are yielded as `banner.txt`, boot block adverts as `advert.txt` (the whole boot
+  block) and `FILE_ID.DIZ` under that name, exactly as stored: usually Latin-1, often with
+  terminal control sequences. Further ones, and the images of further disks, are numbered
+  (`banner-2.txt`).
+- Files archived by DMS 2.x (`.fms`, or added to a `.dms`) are yielded under their stored
+  names, converted from Latin-1. Volume names, empty components and `..` are removed.
+- The checksum of every track is verified. A damaged cylinder keeps what could be decoded,
+  the rest of it is zero, and it is reported by number and cause. Damaged files and texts are left out
+  and reported. A wrong CRC over data whose checksum still matches is only reported; one over
+  the name of a file means that the name may be wrong.
+- A track header with a wrong CRC ends the archive, as does anything that is not a track. Data
+  after the last track is reported with its offset.
+- An encrypted archive is reported as such, with its cylinders and the number of its texts,
+  and is not decoded; there is no way to give a password. Its `FILE_ID.DIZ` is not encrypted and is yielded.
+- A few archives need a match distance left over from an archive that was made before them,
+  and xDMS and the original programs reject them. It is searched for, and the report says that it was
+  guessed.
+- Everything held may not exceed 1024 times the size of the archive (at least 16 MiB, at
+  most 4 GiB). At most 65,536 tracks are read, and 1024 texts for each disk or file.
+- All findings are reported in one recoverable `ContainerEntriesSkipped` diagnostic.
 
 ## NeXT Disk Labels
 
@@ -1962,7 +2051,7 @@ tx.commit()?;
 
 `read` returns the current member bytes, including additions, replacements and edits inside a child archive. A deleted member is immediately absent from reads. Each existing member accepts one mutation per transaction. Conflicting edits to a whole member and its descendants are rejected before publication. A staged addition reserves its name until commit.
 
-Regular-file deletion is supported in TAR, cpio, xar, ZIP, LHA, ARJ, RAR, StuffIt, CompactPro, PAK, WAD, iMUSE, FAT, ADF, HFS, HFS Plus and flat Linux directory transactions, subject to each writer’s format restrictions. A Macintosh resource map supports deletion by type and ID. Single-payload wrappers keep their required payload. Fixed-layout images and externally indexed game formats retain their existing slot and extent restrictions. WAD2/WAD3, GRP and HOG files are read-only. See the [Python transaction example](../crates/unretro-python/README.md#editing-archives).
+Regular-file deletion is supported in TAR, cpio, xar, ZIP, LHA, ARJ, RAR, StuffIt, CompactPro, PAK, WAD, iMUSE, FAT, ADF, HFS, HFS Plus and flat Linux directory transactions, subject to each writer’s format restrictions. A Macintosh resource map supports deletion by type and ID. Single-payload wrappers keep their required payload. Fixed-layout images and externally indexed game formats retain their existing slot and extent restrictions. WAD2/WAD3, GRP, HOG and DMS files are read-only. See the [Python transaction example](../crates/unretro-python/README.md#editing-archives).
 
 `add` accepts a path in a folder that does not exist yet. StuffIt, CompactPro, xar, FAT, ADF, HFS and HFS Plus store the new folders. ZIP, TAR, cpio, LHA, ARJ, RAR and PAK keep only the path. WAD, iMUSE and flat Linux directories have no folders. New names are stored as given: composed and decomposed Unicode spellings are different names. HFS Plus is the exception: it stores names decomposed, so both spellings name the same file, and a reader reports the decomposed one. `add_directory("logs")` stores an empty folder in ZIP, TAR, cpio, xar, LHA, ARJ, RAR, StuffIt, CompactPro, FAT, ADF, HFS and HFS Plus (with mode 755 in ZIP, TAR, cpio and xar), and `delete("logs")` removes a stored folder once everything in it is deleted, which can be in the same transaction. A folder that still holds something, or (with the `macintosh` feature) that an AppleDouble file (`._logs`) describes, is refused with `Conflict`. A read-only or system folder of a FAT volume, a protected or hard-linked one of an Amiga volume, or a folder record with contents of its own, cannot be deleted. Neither can a folder of an HFS or HFS Plus volume that is locked, holds the system to start up from or has unknown flags. A folder without a record of its own cannot be deleted either; it disappears with its last file, unless `add_directory` stores it after the file is deleted. Other formats refuse both calls for folders, and attributes cannot be set on folders.
 
@@ -1982,7 +2071,7 @@ Regular-file deletion is supported in TAR, cpio, xar, ZIP, LHA, ARJ, RAR, StuffI
 | StuffIt and CompactPro | Add files and empty folders in classic StuffIt, StuffIt 5 and CompactPro; missing folders in the path are created. Delete empty folders. Replace individual forks, delete a resource fork, or delete a file with both forks. | StuffIt retains fork methods 0, 1, 2, 3, 13, 15, and the verified raw-Deflate variant of method 14. CompactPro retains RLE or RLE+LZH. |
 | MBR, GPT, Apple Partition Map, NeXT disk labels | Replace a partition with exactly as many bytes, or enter its filesystem. | Use zero-based slot names such as `p0.img`; the logical drives of an MBR are `p4.img` and up. Partition tables remain in place. GPT requires consistent primary and backup tables. |
 | FAT12/16/32 | Add, delete or resize regular files in supported writable directories, and add or delete empty ones; missing directories in the path of an added file are created. | Retains the disk size and updates allocation metadata. Replacements keep the stored modification date. Added files are dated 1980-01-01 unless a date is given, so that edits are reproducible. Names that are not 8.3 get a unique alias such as `LONGNA~1.TXT`. Adding to a directory clears any leftover bytes after its end marker. |
-| ADF | Add, delete or resize files, and add or delete empty folders, on `DOS\0` to `DOS\7` volumes of every size that can be read; missing folders in the path of an added file are created. Names are looked up by the volume's own case rule, which covers accented letters except on `DOS\0` and `DOS\1`. | Retains the image size, comments and protection bits (except the archive bit of a replaced file) and updates the bitmap, hash chains, directory caches and checksums. Added entries are dated 1978-01-01 unless a date is given, and replacements keep the stored date. See [Amiga volumes](#amiga-volumes). |
+| ADF | Add, delete or resize files, and add or delete empty folders, on `DOS\0` to `DOS\7` volumes of floppies and hard disks with blocks of 512 bytes; missing folders in the path of an added file are created. Names are looked up by the volume's own case rule, which covers accented letters except on `DOS\0` and `DOS\1`. | Retains the image size, comments and protection bits (except the archive bit of a replaced file) and updates the bitmap, hash chains, directory caches and checksums. Added entries are dated 1978-01-01 unless a date is given, and replacements keep the stored date. Amiga hard disk images with a partition table (RDB) are read-only. See [Amiga volumes](#amiga-volumes). |
 | UFS1, BFS and Lisa FS | Same-size replacements on supported layouts. | BFS files with BeOS attributes cannot be replaced; the attributes of all files are kept. For Lisa FS, the writable layouts are tagged DiskCopy (whose checksums are updated) and direct raw dumps. |
 | HFS, HFS Plus and HFSX | Add, delete or resize files and their resource forks, fragmented ones too, and add or delete empty folders; missing folders in the path of an added file are created. Names are found as the volume compares them: without regard to case, except on a case-sensitive HFSX volume. | Retains the volume size and updates the catalog, extents overflow file, attributes file, bitmap and both copies of the master directory block or volume header. New items have unset dates unless a date is given, so that edits are reproducible; replacements keep the stored dates, and folders and the volume keep theirs. See [HFS volumes](#hfs-volumes), [HFS Plus volumes](#hfs-plus-volumes) and the wrappers in the next row. An HFS Plus volume in an HFS wrapper is edited in place. |
 | MFS | Same-size replacement of supported contiguous forks. | The editor preserves the volume layout. Supported wrappers of MFS, HFS and HFS Plus volumes include DiskCopy 4.2 images (whose data checksum is updated and whose tags are kept), and compressed wrappers include standalone DART data forks (with the `lisa` feature) and single-segment, single-table whole-volume UDIF with raw, ADC, zlib, bzip2 or LZMA (XZ) runs and CRC32 checksums. When recompression would exceed the reader’s expansion limit, the writer adds whitespace to the image’s XML property list. |
@@ -1997,7 +2086,7 @@ The TAR editor rejects sparse archives and unsupported global pax attributes. It
 
 The TAR editor rejects the archives in NeXT packages (225-byte names). The cpio editor rejects archives of mixed variants and archives with data after their end, such as an initramfs of several parts. The xar editor rejects signed archives, whose signature would become invalid, and archives with unknown references to their data. A replacement for data in a `.lzma` stream or an unknown encoding is refused. In both formats a file with several hard links in the archive, or with set-ID bits, cannot be replaced, and attributes cannot be set on a file with several links. Any link can be deleted; the data stays as long as one is left. New files have mode 644 and, in cpio, owner 0 and time 0 unless `add_with` sets a time.
 
-A pbzx payload cannot be edited, only replaced as a whole or kept. An edit inside a gzip or bzip2 `Payload` of an installer package does not update its `Bom` or the sizes in `PackageInfo`.
+A pbzx payload or a DMS archive cannot be edited, only replaced as a whole or kept. An edit inside a gzip or bzip2 `Payload` of an installer package does not update its `Bom` or the sizes in `PackageInfo`.
 
 Use a normalized relative path with `add`. Existing spellings such as `./notes` reserve the same name as `notes`. The editor reserves implicit directories and rejects file/directory conflicts, ambiguous targets, and overlapping edits. When an unflagged ZIP name has different UTF-8 and code page 437 spellings, both are reserved. Path-addressed edits require an unambiguous stored identity. Traversal includes empty PAK files.
 

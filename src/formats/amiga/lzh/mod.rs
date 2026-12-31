@@ -2,10 +2,10 @@
 // specification in docs/lha/. `header` lists entries (container.md);
 // `read_entry` applies the decoder contract of methods.md 2.1.
 
-mod bits;
-mod crc;
+pub(super) mod bits;
+pub(super) mod crc;
 mod header;
-mod lhdyn;
+pub(super) mod lhdyn;
 mod lhstatic;
 mod lz;
 #[cfg(test)]

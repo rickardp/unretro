@@ -4,7 +4,7 @@
 //!
 //! - **common** - Always included formats (`ZIP`, `GZIP`, `BZIP2`, `Zstandard`)
 //! - **macintosh** - Classic Macintosh formats (`HFS`, `StuffIt`, `BinHex`, `MacBinary`)
-//! - **amiga** - Amiga formats (`LHA`, `ADF`)
+//! - **amiga** - Amiga formats (`LHA`, `ADF`, `RDB`, `DMS`)
 //! - **game** - Game-specific formats (`SCUMM`)
 //! - **dos** - DOS/PC formats (`FAT`, `MBR`, `GPT`, `ISO 9660`, `RAR`, `ARJ`, `CUE/BIN`, `NRG`)
 //! - **next** - NeXT / BSD formats (NeXT disklabel, `UFS`)

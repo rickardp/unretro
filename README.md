@@ -79,7 +79,7 @@ with `std` and the format features you need.
 | `common` | ZIP, GZIP, BZIP2, [Zstandard](docs/USAGE.md#zstandard-files) (`.zst`, `.tar.zst`, `.tzst`), TAR, cpio, Unix compress (`.Z`) |
 | `xz` | XZ, legacy LZMA (`.lzma`) |
 | `macintosh` | HFS (incl. MFS, HFS Plus, HFSX), Apple Partition Map, StuffIt, CompactPro, BinHex, MacBinary, AppleSingle, AppleDouble, Resource Fork, xar (`.xar`, installer `.pkg` with gzip, bzip2 or pbzx payloads), Installer VISE, Apple Installer tomes |
-| `amiga` | LHA/LZH (also self-extracting), ADF (OFS/FFS disk images, incl. long filenames) |
+| `amiga` | LHA/LZH (also self-extracting), ADF (OFS/FFS disk images, incl. long filenames), DMS (`.dms`, `.fms`), hard disk images (RDB partition tables, OFS/FFS volumes of any block size; `.hdf`, `.hdz`) |
 | `game` | SCUMM (incl. `MONSTER.SOU` speech bundles), iMUSE bundles, Doom WAD, Quake WAD2, Half-Life WAD3, Quake PAK, Build GRP, Descent HOG (Descent 1 to 3, `.mn3`), Wolf3D |
 | `dos` | FAT, MBR (with logical drives), GPT, ISO 9660 (Joliet, Rock Ridge, High Sierra, El Torito boot images, multi-session, raw 2352-byte and XA 2056/2336-byte sectors), UDF, RAR, ARJ (also self-extracting), FreeArc, Microsoft CAB, InstallShield (`.Z`, cabinets, self-extractors), NSIS, Inno Setup, Wise and Windows Installer (`.msi`, `.msm`) installers, Microsoft COMPRESS (`SZDD`, `KWAJ`), CUE/BIN CD images, Nero NRG disc images |
 | `next` | NeXT disk labels, UFS (UFS1: NeXTSTEP, OPENSTEP, Rhapsody, BSD) |
@@ -106,6 +106,20 @@ specification in [docs/freearc/](docs/freearc/README.md). LHA/LZH (header levels
 `-lh4-` to `-lh7-`, `-lz4-`, `-lzs-`, `-lz5-`; also self-extracting DOS, Windows and Amiga programs) is decoded natively wherever `amiga` is
 enabled, including `no_std` and `wasm32`; the reader was written from the format
 specification in [docs/lha/](docs/lha/README.md).
+
+Amiga hard disk images are read natively wherever `amiga` is enabled, including `no_std`
+and `wasm32`, from the specification in [docs/rdb/](docs/rdb/README.md): a disk with a
+Rigid Disk Block opens as `ContainerFormat::Rdb`, which lists its partitions; OFS and FFS
+volumes in them, or in a hardfile without a partition table, open as
+`ContainerFormat::Adf`. Other file systems (PFS, SFS) stay plain partition images. See
+[docs/USAGE.md](docs/USAGE.md#amiga-hard-disk-images-rdb).
+
+DMS archives of Amiga floppy disks (Disk Masher System 1.00 to 2.04; all compression modes,
+partial and damaged archives, file archives) are decoded natively wherever `amiga` is enabled,
+including `no_std` and `wasm32`, as `ContainerFormat::Dms`. The disk image opens as its file
+system. Encrypted archives are reported and not decoded. The reader was written from the
+format specification in [docs/dms/](docs/dms/README.md); see
+[docs/USAGE.md](docs/USAGE.md#dms-archives).
 
 Microsoft cabinets (stored, MSZIP, Quantum, LZX) and InstallShield archives (compressed
 libraries of versions 1 to 3, cabinets of version 5 and later, self-extracting installers)
