@@ -516,15 +516,15 @@ impl<'a> Tree<'a> {
                 fitting.push(leaf);
                 continue;
             }
-            let mut rows = leaf.rows.ok_or_else(invalid)?;
+            let rows = leaf.rows.ok_or_else(invalid)?;
             let sizes: Vec<_> = rows.iter().map(|row| row_size(row)).collect();
             let mut id = leaf.id;
+            let mut rows = rows.into_iter();
             for count in balance(&sizes, capacity)? {
-                let rest = rows.split_off(count);
                 fitting.push(Leaf {
                     id: id.take(),
                     size: 0,
-                    rows: Some(std::mem::replace(&mut rows, rest)),
+                    rows: Some(rows.by_ref().take(count).collect()),
                 });
             }
         }
@@ -734,5 +734,45 @@ impl<'a> Tree<'a> {
             self.mark(id, true);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_split_leaf_does_not_keep_the_memory_of_the_others() {
+        // An empty tree: a header node whose third record is the node map.
+        let mut bytes = vec![0; 512];
+        bytes[8] = HEADER;
+        bytes[11] = 3;
+        bytes[32..34].copy_from_slice(&512_u16.to_be_bytes());
+        bytes[TOTAL + 3] = 1;
+        for (i, at) in [14_u16, 120, 248, 504].into_iter().enumerate() {
+            let slot = 510 - 2 * i;
+            bytes[slot..slot + 2].copy_from_slice(&at.to_be_bytes());
+        }
+        bytes[248] = 0x80;
+        let tree = Tree::parse(bytes).unwrap();
+        let keys = Keys {
+            wide: true,
+            padded: false,
+            order: Ord::cmp,
+        };
+        let changes = (0..5000_u32).map(|i| {
+            let key = [&[0, 4][..], &i.to_be_bytes()].concat();
+            (key, Change::Insert(vec![0; 40]))
+        });
+        let (_, leaves) = tree.change_leaves(keys, changes.collect()).unwrap();
+        let rows = |n: fn(&Vec<Row>) -> usize| -> usize {
+            leaves
+                .iter()
+                .filter_map(|leaf| leaf.rows.as_ref())
+                .map(n)
+                .sum()
+        };
+        assert_eq!(rows(Vec::len), 5000);
+        assert!(rows(Vec::capacity) < 20_000, "{}", rows(Vec::capacity));
     }
 }
