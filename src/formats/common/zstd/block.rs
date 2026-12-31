@@ -53,7 +53,7 @@ impl Decoder {
         self.literals.clear();
         let first = *input.first().ok_or_else(invalid)?;
         let kind = first & 3;
-        let format = (first >> 2 & 3) as usize;
+        let format = ((first >> 2) & 3) as usize;
         if kind < 2 {
             let bytes = [1, 2, 1, 3][format];
             let n = number(input, bytes)? as usize >> if bytes == 1 { 3 } else { 4 };

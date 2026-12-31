@@ -191,7 +191,7 @@ fn weights(input: &mut &[u8]) -> Result<Vec<usize>> {
         let n = header - 127;
         let raw = take(input, n.div_ceil(2))?;
         return Ok((0..n)
-            .map(|i| (raw[i / 2] >> (4 * (1 - i % 2)) & 15) as usize)
+            .map(|i| ((raw[i / 2] >> (4 * (1 - i % 2))) & 15) as usize)
             .collect());
     }
     let mut data = take(input, header)?;

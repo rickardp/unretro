@@ -3,7 +3,6 @@
 #![cfg(feature = "common")]
 
 use std::collections::BTreeMap;
-use std::io::Write;
 
 use unretro::{ContainerFormat, EntryType, Loader, VisitAction, VisitReport};
 
@@ -119,6 +118,8 @@ fn damage_rejects_a_large_file_in_every_mode() {
 #[cfg(feature = "macintosh")]
 #[test]
 fn sidecars_in_a_large_archive_are_applied() {
+    use std::io::Write;
+
     let mut sidecar = vec![0, 5, 0x16, 7, 0, 2, 0, 0];
     sidecar.extend([0; 16]);
     sidecar.extend([0, 1, 0, 0, 0, 9, 0, 0, 0, 38, 0, 0, 0, 32]);
