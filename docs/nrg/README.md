@@ -27,7 +27,7 @@ written from these documents only.
   by the specification, not a fact about the format.
 - Real disc images are never committed. Expected results for them are
   kept outside the repository.
-- The entry model (one entry per track, `trackNN.img` and `trackNN.pcm`,
+- The entry model (one entry per track, `trackNN.img` and `trackNN.wav`,
   cooked data) is that of the CUE/BIN reader, specified in
   [`../cue/cue.md`](../cue/cue.md). Where this specification repeats a
   rule of that document it says so.

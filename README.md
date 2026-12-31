@@ -173,7 +173,8 @@ written from the format specifications in [docs/rar/](docs/rar/README.md); see
 CUE/BIN CD images are read natively wherever `dos` is enabled, including `no_std` and
 `wasm32`, as `ContainerFormat::CueBin`: a `.cue` sheet lists one entry per track, data
 tracks cooked to 2048-byte sectors (`trackNN.img`, which open as the file system they
-hold) and audio tracks as headerless little-endian PCM (`trackNN.pcm`). Track files are
+hold) and audio tracks as WAV files (`trackNN.wav`, or `trackNN - Title.wav` when the
+sheet or its CD-TEXT file has a title, tagged with title and performer). Track files are
 looked up next to the sheet, on disk or in the same archive; `WAVE`, `MP3` and `AIFF`
 track files are not read. The reader was written from the format specification in
 [docs/cue/](docs/cue/README.md); see [docs/USAGE.md](docs/USAGE.md#cuebin-cd-images).
@@ -182,7 +183,8 @@ Nero NRG disc images (`NERO` and `NER5` footers, disc-at-once and track-at-once,
 DVD, multi-session) are read natively wherever `dos` is enabled, including `no_std` and
 `wasm32`, as `ContainerFormat::Nrg`. They list the same entries as a CUE/BIN image of the
 same disc: one `trackNN.img` per data track, cooked to 2048-byte sectors and opened as
-the file system it holds, and one `trackNN.pcm` per audio track. An image is recognised
+the file system it holds, and one WAV file per audio track, named and tagged from the image's
+CD-TEXT ([docs/cdtext/](docs/cdtext/README.md)). An image is recognised
 by the footer and chunk chain at its end, under any file name, before the file system
 its first track starts with. The reader was written from the format specification in
 [docs/nrg/](docs/nrg/README.md); see [docs/USAGE.md](docs/USAGE.md#nero-nrg-images).

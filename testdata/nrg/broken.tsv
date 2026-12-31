@@ -32,16 +32,16 @@ broken.tar.gz	bad-empty-track-chunks.nrg	not-nrg	-	-	-	3.2(4) 5.1 5.2	track chun
 broken.tar.gz	bad-chain-1mib-plus1.nrg	not-nrg	-	-	-	3.2(2) 16.2	chain of 1,048,577 bytes, otherwise as chain-1mib.nrg
 broken.tar.gz	bad-tracks-100.nrg	not-nrg	-	-	-	3.2(4) 8.1 16.3	100 tracks in one ETN2 chunk
 broken.tar.gz	bad-tracks-100-split.nrg	not-nrg	-	-	-	3.2(4) 8.1 16.3	100 tracks in two ETN2 chunks of 60 and 40
-broken.tar.gz	bad-track-beyond.nrg	partial	track01.img,track02.pcm	1	beyond	8.3(2) 16.6	track 3 has index 1 and end 4096 bytes beyond the chain offset
-broken.tar.gz	bad-track-at-end.nrg	partial	track01.img,track02.pcm	1	beyond	8.3(2) 16.6	track 3 has index 1 at the chain offset
-broken.tar.gz	bad-sector-size-zero.nrg	partial	track01.img,track02.pcm	1	sector-size	8.3(1) 16.5	track 3 has sector size 0
-broken.tar.gz	bad-sector-size-absurd.nrg	partial	track02.pcm	2	sector-size	8.3(1) 16.5	track 1 has sector size 1, track 3 has 65535
-broken.tar.gz	bad-sector-size-near.nrg	partial	track02.pcm	2	sector-size	8.3(1) 16.5	track 1 has sector size 2324, track 3 has 2340
-broken.tar.gz	bad-audio-2048.nrg	partial	track02.pcm,track03.img	1	sector-size	6.1 8.3(1)	track 1 has the audio mode 07 with sector size 2048
+broken.tar.gz	bad-track-beyond.nrg	partial	track01.img,track02.wav	1	beyond	8.3(2) 16.6	track 3 has index 1 and end 4096 bytes beyond the chain offset
+broken.tar.gz	bad-track-at-end.nrg	partial	track01.img,track02.wav	1	beyond	8.3(2) 16.6	track 3 has index 1 at the chain offset
+broken.tar.gz	bad-sector-size-zero.nrg	partial	track01.img,track02.wav	1	sector-size	8.3(1) 16.5	track 3 has sector size 0
+broken.tar.gz	bad-sector-size-absurd.nrg	partial	track02.wav	2	sector-size	8.3(1) 16.5	track 1 has sector size 1, track 3 has 65535
+broken.tar.gz	bad-sector-size-near.nrg	partial	track02.wav	2	sector-size	8.3(1) 16.5	track 1 has sector size 2324, track 3 has 2340
+broken.tar.gz	bad-audio-2048.nrg	partial	track02.wav,track03.img	1	sector-size	6.1 8.3(1)	track 1 has the audio mode 07 with sector size 2048
 broken.tar.gz	bad-mode-unknown.nrg	partial	track01.img,track03.img	1	mode	6.1 8.3(1) 16.13	track 2 has mode 09
 broken.tar.gz	bad-mode-unknown-all.nrg	no-entries	-	3	mode	6.1 10.4	modes 01, 20 and FF: the image opens and lists nothing
 broken.tar.gz	bad-empty-track.nrg	partial	track01.img,track03.img	1	empty	8.3(4)	track 2 ends at its index 1
-broken.tar.gz	bad-short-track.nrg	partial	track01.img,track02.pcm	1	empty	8.3(4)	track 3 is one byte short of a sector
+broken.tar.gz	bad-short-track.nrg	partial	track01.img,track02.wav	1	empty	8.3(4)	track 3 is one byte short of a sector
 broken.tar.gz	bad-tao-mode-high.nrg	partial	track01.img	1	mode	8.1 8.3(1)	ETN2 track 2 has the 32-bit mode 01000007
 broken.tar.gz	bad-overlap.nrg	no-entries	-	3	layout	8.2 16.7	track 2 has index 0 one sector before the end of track 1
 broken.tar.gz	bad-end-before-start.nrg	no-entries	-	3	layout	8.2	track 1 ends one byte before its index 1

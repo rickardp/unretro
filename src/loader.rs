@@ -1167,20 +1167,6 @@ impl Loader {
     }
 }
 
-// An audio track of a disc image holds samples, whatever they look like
-// (section 10.3 of docs/cue/cue.md and docs/nrg/nrg.md).
-#[cfg(feature = "dos")]
-fn is_audio_track(container: &dyn Container, prefix: &str, path: &str) -> bool {
-    extract_relative_path(path, prefix).is_some_and(|name| {
-        name.strip_prefix("track")
-            .and_then(|rest| rest.strip_suffix(".pcm"))
-            .is_some_and(|number| number.len() == 2 && number.bytes().all(|b| b.is_ascii_digit()))
-    }) && matches!(
-        container.info().format,
-        ContainerFormat::CueBin | ContainerFormat::Nrg
-    )
-}
-
 #[cfg(feature = "dos")]
 struct DeferredVolume {
     path: String,
@@ -1500,11 +1486,7 @@ where
         // resource). Consult either the in-container sibling or the just-
         // parsed AppleDouble resource fork.
         let detected_format = {
-            #[cfg(feature = "dos")]
-            let opaque = is_audio_track(container, &prefix, entry.path);
-            #[cfg(not(feature = "dos"))]
-            let opaque = false;
-            let opaque = opaque || container.is_opaque(entry);
+            let opaque = container.is_opaque(entry);
             let base = if opaque {
                 None
             } else {

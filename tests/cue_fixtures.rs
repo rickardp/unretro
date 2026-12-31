@@ -5,6 +5,8 @@
 //! which were written from the output of other tools, not from this crate.
 #![cfg(feature = "dos")]
 
+mod common;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -55,12 +57,13 @@ impl Walk {
         let mut entries = BTreeMap::new();
         let report = loader
             .visit_with_report(EntryType::All, |entry| {
+                let data = common::track_payload(entry.path, entry.data);
                 let seen = Seen {
-                    size: entry.data.len(),
-                    hash: fnv1a(entry.data),
+                    size: data.len(),
+                    hash: fnv1a(data),
                     format: entry.container_format,
                 };
-                let path = entry.path.replace('\\', "/");
+                let path = common::untitled(&entry.path.replace('\\', "/"));
                 assert!(entries.insert(path, seen).is_none(), "{} twice", entry.path);
                 Ok(action)
             })
@@ -148,7 +151,7 @@ fn check_valid_sheets(walk: &Walk, container: &str, only_sheet: Option<&str>) ->
             );
             continue;
         }
-        let extension = if mode == "AUDIO" { "pcm" } else { "img" };
+        let extension = if mode == "AUDIO" { "wav" } else { "img" };
         let name = format!("track{number:02}.{extension}");
         let entry = walk
             .find(&format!("{sheet}/{name}"))
@@ -215,7 +218,7 @@ fn broken_expectation(sheet: &str) -> (Vec<(&'static str, u64)>, &'static str) {
         "bad-missing-file.cue" => (vec![], "track 1 file 'no-such-file.bin' was not found"),
         // `../deep.bin` is looked up as `deep.bin` beside the sheet, never
         // as the file of that name one directory up.
-        "sub/bad-escape.cue" => (vec![("track01.pcm", DEEP_AUDIO)], ""),
+        "sub/bad-escape.cue" => (vec![("track01.wav", DEEP_AUDIO)], ""),
         other => panic!("no expectation for {other}"),
     }
 }
@@ -507,7 +510,7 @@ fn one_file_under_many_names_is_not_multiplied() {
     let sheet = scratch.write("s.cue", sheet.as_bytes());
 
     let walk = Walk::new(Loader::from_path(sheet));
-    assert_eq!(walk.tracks("s.cue"), ["track99.pcm"]);
+    assert_eq!(walk.tracks("s.cue"), ["track99.wav"]);
     let total: usize = walk.entries.values().map(|seen| seen.size).sum();
     assert_eq!(total, image.len());
     assert!(
@@ -516,7 +519,7 @@ fn one_file_under_many_names_is_not_multiplied() {
     );
 
     let walk = Walk::new(Loader::from_path(&scratch.0));
-    assert_eq!(walk.tracks("s.cue"), ["track99.pcm"]);
+    assert_eq!(walk.tracks("s.cue"), ["track99.wav"]);
     assert!(!walk.has("big.bin"));
 }
 
@@ -679,7 +682,7 @@ fn an_audio_track_is_a_leaf_whatever_its_samples_look_like() {
     let mut samples = tar_of(&[("inner.txt", b"not audio")]);
     samples.resize(samples.len().div_ceil(2352) * 2352, 0);
     assert_eq!(
-        detect_format("track01.pcm", Some(&samples)),
+        detect_format("track01.wav", Some(&samples)),
         Some(ContainerFormat::Tar)
     );
     let sheet = "FILE \"audio.bin\" BINARY\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n";
@@ -689,11 +692,11 @@ fn an_audio_track_is_a_leaf_whatever_its_samples_look_like() {
     );
 
     let walk = Walk::new(Loader::from_path(&archive));
-    assert_eq!(walk.tracks("audio.cue"), ["track01.pcm"]);
-    let track = walk.find("audio.cue/track01.pcm").unwrap();
+    assert_eq!(walk.tracks("audio.cue"), ["track01.wav"]);
+    let track = walk.find("audio.cue/track01.wav").unwrap();
     assert_eq!(track.format, None);
     assert_eq!(track.size, samples.len());
-    assert_eq!(below(&walk, "track01.pcm"), 0);
+    assert_eq!(below(&walk, "track01.wav"), 0);
 }
 
 // Two files whose names differ in letter case only: the sheet reads one.
@@ -711,8 +714,8 @@ fn a_second_file_differing_in_letter_case_is_still_listed() {
         ]),
     );
     let walk = Walk::new(Loader::from_path(archive));
-    assert_eq!(walk.tracks("game.cue"), ["track01.pcm"]);
-    let track = walk.find("game.cue/track01.pcm").unwrap();
+    assert_eq!(walk.tracks("game.cue"), ["track01.wav"]);
+    let track = walk.find("game.cue/track01.wav").unwrap();
     // Whichever of the two the archive's lookup returns, the other is listed.
     let (read, other) = if track.size == 5 * 2352 {
         ("game.bin", "GAME.BIN")
@@ -782,8 +785,8 @@ fn links_are_not_followed_out_of_the_sheets_directory() {
 
     // A link that stays in the directory is read.
     let walk = Walk::new(Loader::from_path(inside));
-    assert_eq!(walk.tracks("inside.cue"), ["track01.pcm"]);
-    assert_eq!(walk.find("track01.pcm").unwrap().size, audio.len());
+    assert_eq!(walk.tracks("inside.cue"), ["track01.wav"]);
+    assert_eq!(walk.find("track01.wav").unwrap().size, audio.len());
 }
 
 #[cfg(unix)]

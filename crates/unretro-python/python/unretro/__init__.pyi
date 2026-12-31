@@ -94,6 +94,75 @@ class ExtendedAttribute:
         """The value as stored, in the byte order of the volume."""
         ...
 
+class AudioTags:
+    """What a CD image says about an audio track (CD-Text or cue sheet)."""
+
+    @property
+    def track_number(self) -> Optional[int]:
+        """Number of the track on the disc."""
+        ...
+
+    @property
+    def title(self) -> Optional[str]:
+        """Title of the track."""
+        ...
+
+    @property
+    def performer(self) -> Optional[str]:
+        """Performer given for the track itself."""
+        ...
+
+    @property
+    def songwriter(self) -> Optional[str]:
+        """Songwriter of the track, else of the disc."""
+        ...
+
+    @property
+    def composer(self) -> Optional[str]:
+        """Composer of the track, else of the disc."""
+        ...
+
+    @property
+    def arranger(self) -> Optional[str]:
+        """Arranger of the track, else of the disc."""
+        ...
+
+    @property
+    def message(self) -> Optional[str]:
+        """Message belonging to the track."""
+        ...
+
+    @property
+    def isrc(self) -> Optional[str]:
+        """International Standard Recording Code."""
+        ...
+
+    @property
+    def album(self) -> Optional[str]:
+        """Title of the disc."""
+        ...
+
+    @property
+    def album_performer(self) -> Optional[str]:
+        """Performer of the disc."""
+        ...
+
+    @property
+    def catalog(self) -> Optional[str]:
+        """Media catalogue number (UPC/EAN) of the disc."""
+        ...
+
+    @property
+    def genre(self) -> Optional[str]:
+        """Genre of the track, else of the disc."""
+        ...
+
+    @property
+    def date(self) -> Optional[str]:
+        """Date as written, usually a year."""
+        ...
+
+
 class Metadata:
     """Metadata about a container entry."""
 
@@ -163,6 +232,11 @@ class Metadata:
     @property
     def extended_attributes(self) -> List[ExtendedAttribute]:
         """Extended attributes (BFS), sorted by name; empty when there are none."""
+        ...
+
+    @property
+    def audio(self) -> Optional[AudioTags]:
+        """Text of an audio track of a CD image, or None."""
         ...
 
     def is_empty(self) -> bool:

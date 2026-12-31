@@ -76,10 +76,16 @@ pub(crate) fn open(bytes: &[u8], budget: &mut Budget) -> Result<FixedEditor> {
         {
             return Err(deny());
         }
-        let ext = if e.kind == Kind::Audio { "pcm" } else { "img" };
-        let name = format!("track{:02}.{ext}", i + 1);
+        let number = u8::try_from(i + 1).map_err(|_| deny())?;
+        let tags = image.text.tags(number);
+        let name = entry_name(number, e.kind, tags.as_ref());
+        let range = e.start as usize..end as usize;
         if e.sector_size == e.kind.output_per_sector() {
-            editor.push(name, e.start as usize..end as usize, budget)?;
+            if e.kind == Kind::Audio {
+                editor.push_wave(name, range, wav::trailer(tags.as_ref()), budget)?;
+            } else {
+                editor.push(name, range, budget)?;
+            }
         } else {
             editor.push_unsupported(name, budget)?;
         }

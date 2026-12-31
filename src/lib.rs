@@ -102,7 +102,7 @@ pub use loader::{
 };
 #[cfg(feature = "std")]
 pub use loader::{ParsedPath, parse_virtual_path};
-pub use metadata::{ExtendedAttribute, Metadata, Timestamp};
+pub use metadata::{AudioTags, ExtendedAttribute, Metadata, Timestamp};
 
 use crate::compat::String;
 

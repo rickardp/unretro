@@ -245,12 +245,13 @@ Invalid combinations raise `ValueError`:
   payload named after the file without its extension; `.tar.Z` and `.taz` payloads open
   as TAR, also when cut into `NAME.Z.1`, `NAME.Z.2`, ... The format has no checksum; see the Unix compress section of the usage guide.
 - `ContainerFormat.CueBin` covers CUE/BIN CD images: a `.cue` sheet lists its tracks as
-  `trackNN.img` (data, cooked to 2048-byte sectors) and `trackNN.pcm` (audio, raw
-  little-endian PCM without a header). Track files are looked up next to the sheet, so
+  `trackNN.img` (data, cooked to 2048-byte sectors) and `trackNN.wav` or
+  `trackNN - Title.wav` (audio). `Metadata.audio` is an `AudioTags` with the title,
+  performer, album, ISRC and other text of an audio track, or `None`. Track files are looked up next to the sheet, so
   a sheet passed as `data=` lists nothing and reports its tracks; `WAVE`, `MP3` and
   `AIFF` track files are not read. See the CUE/BIN section of the usage guide.
 - `ContainerFormat.Nrg` covers Nero NRG disc images (both footer versions, disc-at-once
-  and track-at-once, multi-session): the same `trackNN.img` and `trackNN.pcm` entries as
+  and track-at-once, multi-session): the same `trackNN.img` and `trackNN.wav` entries as
   a CUE/BIN image of the disc, from one file, so `data=` works too. An image is
   recognised by the footer and chunk chain at its end under any name, before the file
   system its first track starts with. See the Nero NRG section of the usage guide.

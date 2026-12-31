@@ -10,7 +10,7 @@
 //! - **`FreeArc`** - `FreeArc` archives and self-extractors (all built-in methods)
 //! - **CAB** - Microsoft cabinets, multi-cabinet sets and self-extractors
 //! - **`InstallShield`** - compressed libraries, cabinets and self-extracting installers
-//! - **CUE/BIN** - CD images described by a cue sheet
+//! - **CUE/BIN** - CD images described by a cue sheet (audio tracks as WAV, CD-TEXT)
 //! - **NRG** - Nero disc images (both footer versions, disc-at-once and track-at-once)
 //! - **UDF** - optical disc images without a usable ISO 9660 volume (UDF 1.02 to 2.60;
 //!   physical, VAT, sparable and metadata partitions)
@@ -34,8 +34,10 @@ pub mod nsis;
 pub mod udf;
 pub mod wise;
 
+mod cdtext;
 pub(crate) mod exe;
 pub(crate) mod listing;
+pub(crate) mod wav;
 
 pub mod rar;
 

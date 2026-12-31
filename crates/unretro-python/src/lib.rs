@@ -19,7 +19,7 @@ use entry::PyEntry;
 use format::PyContainerFormat;
 use iterator::PyArchiveIterator;
 use loader::PyLoader;
-use metadata::{PyExtendedAttribute, PyMetadata};
+use metadata::{PyAudioTags, PyExtendedAttribute, PyMetadata};
 use walk::PyWalkIterator;
 
 /// Detect the container format of a file.
@@ -50,6 +50,7 @@ fn _unretro(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyEntry>()?;
     m.add_class::<PyMetadata>()?;
     m.add_class::<PyExtendedAttribute>()?;
+    m.add_class::<PyAudioTags>()?;
     m.add_class::<PyContainerFormat>()?;
     m.add("WalkResult", walk::walk_result_type(m.py())?)?;
     m.add_class::<PyWalkIterator>()?;

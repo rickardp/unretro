@@ -266,7 +266,7 @@ of 9 bytes and `DAOX` chunks of 22 + 42 × *n* bytes occur).
 | `ETN2` | `45 54 4E 32` | 2 | Tracks of a TAO session, 64-bit offsets | **used** |
 | `SINF` | `53 49 4E 46` | both | Number of tracks of one session (section 5.4) | skipped |
 | `MTYP` | `4D 54 59 50` | both | Medium type (section 5.5) | skipped |
-| `CDTX` | `43 44 54 58` | 2 | CD-TEXT packs (section 5.6) | skipped |
+| `CDTX` | `43 44 54 58` | 2 | CD-TEXT packs (section 5.6) | names and metadata |
 | `DINF` | `44 49 4E 46` | both | Disc information (section 5.7) | skipped |
 | `TOCT` | `54 4F 43 54` | both | Table-of-contents type (section 5.7) | skipped |
 | `RELO` | `52 45 4C 4F` | both | Unknown (section 5.7) | skipped |
@@ -293,7 +293,7 @@ header is the same in both versions.
 | Offset | Size | Field | Use |
 |--:|--:|:--|:--|
 | 0 | 4 | The chunk's length *L* again. | ignored |
-| 4 | 13 | Media catalogue number (UPC/EAN) as ASCII digits, or 13 zero bytes, or 13 spaces. | ignored |
+| 4 | 13 | Media catalogue number (UPC/EAN) as ASCII digits, or 13 zero bytes, or 13 spaces. | metadata |
 | 17 | 1 | Zero. | ignored |
 | 18 | 1 | Session type: `00` CD-DA or CD-ROM, `10` CD-i, `20` CD-ROM XA, `40` on DVD images. | ignored |
 | 19 | 1 | `01` in the last session of the image, `00` in a session that is followed by another. | ignored |
@@ -321,7 +321,7 @@ A track entry is 42 bytes in `DAOX` and 30 bytes in `DAOI`.
 
 | Offset | Size in `DAOX` | Size in `DAOI` | Field | Use |
 |--:|--:|--:|:--|:--|
-| 0 | 12 | 12 | ISRC as ASCII, or 12 zero bytes. | ignored |
+| 0 | 12 | 12 | ISRC as ASCII, or 12 zero bytes. | metadata |
 | 12 | 2 | 2 | Stored sector size *S* in bytes. | **used** |
 | 14 | 1 | 1 | Mode code *M* (section 6.1). | **used** |
 | 15 | 1 | 1 | Zero. | ignored |
@@ -475,8 +475,8 @@ has a single track of 2048-byte sectors and is read like any other
 Content: CD-TEXT packs of 18 bytes each (pack type, track number,
 sequence number, block and character position, 12 bytes of text, 2 bytes
 of CRC) exactly as on the disc. CONFIRMED (real data, 6 images; the
-chunk follows the `DAOX` chunk). Not used: entries carry no titles
-(section 10.6).
+chunk follows the `DAOX` chunk). Used for the names and metadata of audio
+tracks, see [docs/cdtext/](../cdtext/README.md).
 
 ### 5.7 DINF, TOCT and RELO
 
@@ -956,14 +956,16 @@ The container format is named `Nrg`. Its conventional extension is
 
 ### 10.3 Audio tracks
 
-- Name: `track`, the two-digit track number, `.pcm`. Track 3 is
-  `track03.pcm`.
-- Content: the track's samples as stored, 16-bit signed, little-endian,
+- Name: `track`, the two-digit track number, `.wav`. Track 3 is
+  `track03.wav`, or `track03 - Title.wav` when its title is known
+  ([docs/cdtext/](../cdtext/README.md)).
+- Content: a WAVE file of the track's samples as stored, 16-bit signed, little-endian,
   two channels interleaved left then right, 44,100 sample pairs per
-  second; 2352 bytes per sector. There is no header of any kind. From a
+  second; 2352 bytes per sector. Sizes and digests of audio tracks in this
+  document are those of the samples. From a
   track of 2448-byte sectors the first 2352 bytes of each sector are
   taken and the 96 sub-channel bytes dropped.
-- Nothing is decoded, resampled, byte-swapped or wrapped. A `.pcm` entry
+- Nothing is decoded, resampled or byte-swapped. A `.wav` entry
   is not a container and is not descended into. This holds whatever the
   samples look like: content detection is not run on the entry, so
   samples that happen to form an ISO 9660 volume or a gzip stream are
@@ -1000,10 +1002,10 @@ and neither are the bytes that no DAO entry covers (section 7.2).
 ### 10.6 Metadata
 
 Entries carry no mode string, no compression information and no
-type/creator codes. The entry's size is the size of its content. The
-catalogue number, ISRC codes, CD-TEXT, `AFNM` names, control flags and
-disc addresses are not surfaced: the entry metadata has no fields for
-them.
+type/creator codes. The entry's size is the size of its content. An
+audio track carries the CD-TEXT, catalogue number and ISRC codes
+([docs/cdtext/](../cdtext/README.md)). `AFNM` names, control flags and disc
+addresses are not surfaced.
 
 ### 10.7 Multi-session images
 
@@ -1167,8 +1169,8 @@ The first three of the eight `DAOX` entries:
 | Track | *S* | *M* | *index 0* | *index 1* | *end* | Sectors | Entry | Entry size |
 |--:|--:|--:|--:|--:|--:|--:|:--|--:|
 | 1 | 2048 | `02` | 0 | 307,200 | 92,735,488 | 45,131 | `track01.img` | 92,428,288 |
-| 2 | 2352 | `07` | 93,395,488 | 93,395,488 | 152,550,640 | 25,151 | `track02.pcm` | 59,155,152 |
-| 3 | 2352 | `07` | 152,903,440 | 152,903,440 | 218,921,728 | 28,069 | `track03.pcm` | 66,018,288 |
+| 2 | 2352 | `07` | 93,395,488 | 93,395,488 | 152,550,640 | 25,151 | `track02.wav` | 59,155,152 |
+| 3 | 2352 | `07` | 152,903,440 | 152,903,440 | 218,921,728 | 28,069 | `track03.wav` | 66,018,288 |
 
 - Between tracks 1 and 2 lie 93,395,488 − 92,735,488 = 660,000 bytes in
   no track; between tracks 2 and 3, 352,800 bytes. Both are zero.
@@ -1259,7 +1261,7 @@ Expected parse:
 | Track | *S* | *M* | *index 0* | *index 1* | *end* | Entry | Content |
 |--:|--:|--:|--:|--:|--:|:--|:--|
 | 1 | 2048 | `00` | 0 | 307,200 | 348,160 | `track01.img` | *T1* |
-| 2 | 2352 | `07` | 348,160 | 371,680 | 442,240 | `track02.pcm` | *AU* |
+| 2 | 2352 | `07` | 348,160 | 371,680 | 442,240 | `track02.wav` | *AU* |
 | 3 | 2336 | `03` | 442,240 | 453,920 | 481,952 | `track03.img` | *T3* |
 
 `cd-info` 2.2.0 opens this image and lists three tracks at LBA 0, 30
@@ -1317,7 +1319,7 @@ bytes, 3 entries), `SINF` (3), `END!`.
 |--:|--:|--:|--:|--:|:--|:--|
 | 1 | 0 | 40,960 | `00` | 2048 | `track01.img` | *T1* |
 | 2 | 40,960 | 28,032 | `03` | 2336 | `track02.img` | *T3* |
-| 3 | 68,992 | 70,560 | `07` | 2352 | `track03.pcm` | *AU* |
+| 3 | 68,992 | 70,560 | `07` | 2352 | `track03.wav` | *AU* |
 
 `cd-info` 2.2.0 aborts on this image with a failed assertion (section
 13). CONFIRMED (crafted).
@@ -1380,7 +1382,7 @@ not aligned: the `ZZZZ` chunk has an odd length.
 | Track | *S* | *M* | *index 0* | *index 1* | *end* | Entry | Content |
 |--:|--:|--:|--:|--:|--:|:--|:--|
 | 1 | 2352 | `05` | 0 | 4,704 | 51,744 | `track01.img` | *T1* |
-| 2 | 2448 | `10` | 52,744 | 52,744 | 126,184 | `track02.pcm` | *AU* |
+| 2 | 2448 | `10` | 52,744 | 52,744 | 126,184 | `track02.wav` | *AU* |
 | 3 | 2448 | `11` | 126,184 | 126,184 | 155,560 | `track03.img` | *T3* |
 | 4 | 2448 | `0F` | 155,560 | 155,560 | 204,520 | `track04.img` | *T1* |
 | 5 | 2352 | `06` | 204,520 | 204,520 | 232,744 | `track05.img` | *T3* |
@@ -1426,7 +1428,7 @@ skipped), `DAOI` (82 bytes: 22 + 2 × 30), `SINF` (2), `END!`.
 | Track | *S* | *M* | *index 0* | *index 1* | *end* | Entry | Content |
 |--:|--:|--:|--:|--:|--:|:--|:--|
 | 1 | 2048 | `00` | 0 | 307,200 | 348,160 | `track01.img` | *T1* |
-| 2 | 2352 | `07` | 348,160 | 348,160 | 418,720 | `track02.pcm` | *AU* |
+| 2 | 2352 | `07` | 348,160 | 348,160 | 418,720 | `track02.wav` | *AU* |
 
 ### 12.6 The two libcdio images
 
@@ -1439,8 +1441,8 @@ bytes), `SINF` (2), `MTYP` (1), `END!`.
 
 | Track | *S* | *M* | *index 0* | *index 1* | *end* | Entry | Size | SHA-256 |
 |--:|--:|--:|--:|--:|--:|:--|--:|:--|
-| 1 | 2352 | `07` | 0 | 705,600 | 882,000 | `track01.pcm` | 176,400 | `fd6f479534cdd14635e88dfedf25c3859c01062b645f2a85570f20451b4a95bc` |
-| 2 | 2352 | `07` | 882,000 | 1,058,400 | 1,063,104 | `track02.pcm` | 4,704 | `2b59c3dc353d8dc0b81e3d88dbc92c2301d686b96c02bc2fb0f2e5be037b3d5a` |
+| 1 | 2352 | `07` | 0 | 705,600 | 882,000 | `track01.wav` | 176,400 | `fd6f479534cdd14635e88dfedf25c3859c01062b645f2a85570f20451b4a95bc` |
+| 2 | 2352 | `07` | 882,000 | 1,058,400 | 1,063,104 | `track02.wav` | 4,704 | `2b59c3dc353d8dc0b81e3d88dbc92c2301d686b96c02bc2fb0f2e5be037b3d5a` |
 
 Track 1 has a stored pregap of 300 sectors and track 2 one of 75; both
 are in no entry.
@@ -1542,14 +1544,14 @@ Nothing in this section is to be imitated.
 | 5 | `DAOI` has a 22-byte header and 30-byte entries. | 5.1 |
 | 6 | Incomplete trailing entries of a track chunk are ignored. | 5.1, 5.2 |
 | 7 | `TINF` is read as a TAO chunk with 12-byte entries. | 5.2 |
-| 8 | `CUES`/`CUEX`, `SINF`, `MTYP`, `CDTX`, `DINF`, `TOCT`, `RELO`, `AFNM` and `VOLM` are skipped. | 5.3 to 5.8 |
+| 8 | `CUES`/`CUEX`, `SINF`, `MTYP`, `DINF`, `TOCT`, `RELO`, `AFNM` and `VOLM` are skipped. | 5.3 to 5.8 |
 | 9 | The mode table; an unknown mode makes its track unreadable and no other. | 6.1 |
 | 10 | In a DAO entry the sector size field gives the size and the mode code the kind; allowed sizes are 2048, 2336, 2352 and 2448, for audio 2352 and 2448. | 6.1 |
 | 11 | Data tracks are cooked to 2048 bytes per sector; in raw sectors the sector's own mode byte decides between offsets 16 and 24 when it has a sync pattern; a Form 2 sector contributes its first 2048 bytes; sub-channel bytes are dropped. | 6.3 |
 | 12 | Tracks are numbered by position, across sessions; at most 99. | 8.1 |
 | 13 | A layout whose offsets decrease is inconsistent as a whole. Gaps between tracks are allowed. | 8.2 |
 | 14 | A track runs from index 1 to its end; ends are clamped to the chain offset, starts are not; a trailing partial sector is ignored; empty tracks are reported. | 8.3 |
-| 15 | One entry per readable track; names `trackNN.img` and `trackNN.pcm`; cooked data and little-endian PCM; pregaps and bytes in no track in no entry; unreadable tracks reported, not listed; container format `Nrg`, extension `nrg`. | 10 |
+| 15 | One entry per readable track; names `trackNN.img` and `trackNN.wav`; cooked data and little-endian PCM; pregaps and bytes in no track in no entry; unreadable tracks reported, not listed; container format `Nrg`, extension `nrg`. | 10 |
 | 16 | Sessions are not modelled; a later session's data track is handed out like any other. | 10.7 |
 | 17 | The limits of section 16. | 16 |
 
@@ -1599,10 +1601,10 @@ arbitrary offsets. The following are requirements.
    reader produce more data than it was given: there is no
    amplification, whatever the chain says and however many tracks it
    declares over the same bytes.
-8. **Names never come from the image.** Entry names are built from
-   track numbers assigned by position (1 to 99). The catalogue number,
-   ISRC codes, CD-TEXT and the file names of an `AFNM` chunk are never
-   used as names, never looked up as files and never interpreted.
+8. **Names from the image are made safe.** Entry names start with track
+   numbers assigned by position (1 to 99). Only the CD-TEXT title of an
+   audio track is added, bounded and without separators. The file names of
+   an `AFNM` chunk are never used, looked up or interpreted.
 9. **Output is still budgeted.** Entry sizes are checked against the
    repository's limit for a single output and charged to an output
    budget derived from the size of the image, like the entries of the

@@ -1134,6 +1134,27 @@ class TestAppleDoubleAndResourceForks:
         assert unretro.detect_format(str(path)) == unretro.ContainerFormat.MacBinary
 
 
+def test_audio_tracks_are_tagged_wave_files(tmp_path):
+    (tmp_path / "cd.bin").write_bytes(b"\x01" * 2 * 2352)
+    sheet = tmp_path / "cd.cue"
+    sheet.write_text(
+        'PERFORMER "Band"\nTITLE "Album"\nFILE "cd.bin" BINARY\n'
+        "TRACK 01 AUDIO\nTITLE One\nINDEX 01 00:00:00\n"
+        "TRACK 02 AUDIO\nINDEX 01 00:00:01\n"
+    )
+    entries = [(entry, entry.read()) for entry in unretro.Loader(path=str(sheet))]
+    (first, data), (second, _) = entries
+    assert first.path.endswith("track01 - One.wav")
+    assert second.path.endswith("track02.wav")
+    assert data[:4] == b"RIFF"
+    assert data[44 : 44 + 2352] == b"\x01" * 2352
+    tags = first.metadata.audio
+    assert isinstance(tags, unretro.AudioTags)
+    assert (tags.track_number, tags.title, tags.performer) == (1, "One", None)
+    assert (tags.album, tags.album_performer) == ("Album", "Band")
+    assert not first.metadata.is_empty()
+
+
 # =============================================================================
 # Tests: Real Test Files (when available)
 # =============================================================================

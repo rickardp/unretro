@@ -48,6 +48,7 @@ Example:
 
 from unretro._unretro import (
     ArchiveIterator,
+    AudioTags,
     ContainerFormat,
     EditContainer,
     EditError,
@@ -77,6 +78,7 @@ __all__ = [
     "Entry",
     "Metadata",
     "ExtendedAttribute",
+    "AudioTags",
     "ContainerFormat",
     "WalkResult",
     "WalkIterator",

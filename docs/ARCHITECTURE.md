@@ -319,7 +319,7 @@ Design intent:
     loader tries both directly after the installers and before the formats that search a
     whole program (RAR, CAB).
   - `cue.rs` parses a cue sheet and cuts the track files it names into one entry per
-    track (data cooked to 2048-byte sectors, audio as little-endian PCM). It never opens
+    track (data cooked to 2048-byte sectors, audio as WAVE files). It never opens
     a file itself: candidate names go to a lookup closure
     with the remaining acquisition allowance. On disk both the direct loader and
     `DirectoryContainer::read_cue_file` open backing files relative to the sheet's
@@ -330,9 +330,12 @@ Design intent:
     only from the prose specification in `docs/cue/` (clean-room; see its README).
   - `nrg.rs` reads Nero NRG images: it validates the footer at the end of the file,
     walks the chunk chain it points to and yields each track as the same kind of entry
-    as `cue.rs` (`trackNN.img`, `trackNN.pcm`), holding the cooked data of each
-    readable track and nothing else of the image. The loader does not run content
-    detection on a `trackNN.pcm` entry of either reader. The choice of the user-data offset in a raw
+    as `cue.rs` (`trackNN.img`, `trackNN.wav`), holding the cooked data of each
+    readable track and nothing else of the image. Audio tracks of either reader are
+    opaque (`Container::is_opaque`), so the loader does not run content detection on them.
+    `cdtext.rs` turns CD-TEXT packs and cue sheet commands into `Metadata::audio` and entry
+    names, and `wav.rs` builds the WAVE file and finds the samples in a replacement; both
+    readers and editors share them (`docs/cdtext/`). The choice of the user-data offset in a raw
     sector is shared through `formats/cd_sector.rs`. `detect_format` probes NRG before
     every other format, extension hints included, because the image starts with
     whatever its first track holds; the whole image is never given to the ISO 9660

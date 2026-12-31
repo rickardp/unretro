@@ -270,6 +270,7 @@ wrong against the test data, fix the specification first.
 | Build GRP | `src/formats/game/grp.rs`, `flat.rs` | [Ken Silverman's Build page](https://advsys.net/ken/build.htm), [ModdingWiki](https://moddingwiki.shikadi.net/wiki/GRP_Format) | as WAD2/WAD3 |
 | Descent HOG | `src/formats/game/hog.rs`, `flat.rs` | Descent Developer Network for [Descent 1 and 2](https://web.archive.org/web/20041205130651/http://www.descent2.com/ddn/specs/hog/) and [Descent 3](https://web.archive.org/web/2005/http://www.descent-3.com/ddn/specs/hog/), [ModdingWiki](https://moddingwiki.shikadi.net/wiki/HOG_Format) | as WAD2/WAD3 |
 | CUE/BIN | `src/formats/dos/cue.rs` (track-file lookup in `src/loader.rs`) | `docs/cue/` | `testdata/cue/`, `tests/cue_fixtures.rs` |
+| CD-TEXT and WAVE audio tracks | `src/formats/dos/cdtext.rs`, `src/formats/dos/wav.rs` | `docs/cdtext/` | `tests/cd_audio.rs`, `tests/optical_track_edit.rs`, unit tests |
 | Nero NRG | `src/formats/dos/nrg.rs` (probe order in `detect_format`, `src/loader.rs`) | `docs/nrg/` | `testdata/nrg/` (generated from the specification alone, independently of the reader), `tests/nrg_fixtures.rs` (those fixtures, and NRG images built around `testdata/iso/`), unit tests built from the specification's test vectors |
 | Microsoft COMPRESS | `src/formats/dos/mscompress.rs`, `mscompress/` | `docs/mscompress/` | `testdata/mscompress/`, `tests/mscompress_fixtures.rs`, unit tests |
 | NSIS (variant deflate and bzip2 streams in `src/formats/common/inflate.rs` and `bzip2.rs`) | `src/formats/dos/nsis.rs`, `nsis/` | `docs/nsis/` | `testdata/nsis/`, `tests/nsis_fixtures.rs`, unit tests |
@@ -296,8 +297,9 @@ wrong against the test data, fix the specification first.
   hand-built DiskCopy 4.2 and DART cases in `tests/diskcopy_fixtures.rs`, and by the
   real images of `unretro-samples`.
 - Real media is covered through the sample-data process above: the `unretro-samples`
-  repository holds small real images under `data/next/`, `data/beos/`, `data/lisa/` and
-  `data/mac-classic/` (DiskCopy 4.2 and DART) with `.expect` listings, checked by
+  repository holds small real images under `data/next/`, `data/beos/`, `data/lisa/`,
+  `data/mac-classic/` (DiskCopy 4.2 and DART) and `data/dos/` (among them audio and
+  mixed-mode discs with CD-TEXT) with `.expect` listings, checked by
   `tests/sample_data.rs` when `UNRETRO_SAMPLES` is set. Large images do not go there
   as they are: cut them down first (a prefix of the image where the volume still
   opens, or file contents zeroed while the listing stays the same) and say so in the

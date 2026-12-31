@@ -948,6 +948,18 @@ pub(crate) fn has_readable_root(data: &[u8]) -> bool {
     Volume::open_first(data).is_some_and(|volume| volume.has_readable_root())
 }
 
+// The same for a volume beside a Macintosh one, which may also be the data
+// track of a later session, with block numbers of its disc.
+#[cfg(feature = "macintosh")]
+pub(crate) fn has_root_in_some_session(data: &[u8]) -> bool {
+    Volume::open_first(data).is_some_and(|mut volume| {
+        volume.has_readable_root() || {
+            volume.locate_origin();
+            volume.origin != 0
+        }
+    })
+}
+
 pub(crate) fn probe_cd(cd: RawCd<'_>) -> Option<bool> {
     let image = Image {
         data: &[],

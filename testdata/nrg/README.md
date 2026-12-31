@@ -15,7 +15,7 @@ Made on macOS 27.0.1 (26A434, arm64) with GNU xorriso 1.5.8.pl02, `hdiutil` and 
 | `volumes.tar.gz` | the 17 file systems the generator wraps (input, not a fixture) |
 | `make_nrg.py`, `make_volumes.sh` | generator and the commands that made `volumes.tar.gz` |
 
-Every image is reached by nested traversal: `<name>.nrg.gz` holds `<name>.nrg`, which lists `trackNN.img` and `trackNN.pcm`.
+Every image is reached by nested traversal: `<name>.nrg.gz` holds `<name>.nrg`, which lists `trackNN.img` and `trackNN.wav`.
 
 ## Good images
 
@@ -139,12 +139,12 @@ One row per expected entry, for the good images and for the surviving tracks of 
 | Column | Meaning |
 |---|---|
 | `archive` | `-` for `<image>.gz` in this directory, `broken.tar.gz` for a member of that archive |
-| `image`, `track`, `entry` | image name, track number by position, entry name (`trackNN.img` or `trackNN.pcm`) |
+| `image`, `track`, `entry` | image name, track number by position, entry name (`trackNN.img` or `trackNN.wav`) |
 | `chunk` | the track chunk the entry comes from |
 | `mode`, `sector_size` | mode code (hexadecimal) and stored sector size as the chain gives them (for TAO, from the mode table) |
 | `index0`, `index1`, `end` | byte offsets as the chain gives them (TAO: offset, offset, offset + length); `end` may lie beyond the data area |
 | `lba` | disc address of index 1 |
-| `sectors`, `size`, `fnv64` | expected entry: whole sectors, bytes (2048 per sector for `.img`, 2352 for `.pcm`), FNV-1a 64 |
+| `sectors`, `size`, `fnv64` | expected entry: whole sectors, bytes (2048 per sector for `.img`, 2352 for `.wav`), FNV-1a 64 |
 | `content` | `iso9660:<label>`, `iso9660-later-session:<label>` (addresses are disc addresses, see Multi-session), `apm+hfsplus:<label>`, `iso9660+apm+hfsplus:<label>`, `nrg`, `pcm`, or `data` (no file system) |
 
 ## files.tsv

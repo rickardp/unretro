@@ -3,7 +3,7 @@
 //!
 //! Each readable track is one entry, as for CUE/BIN: data tracks as
 //! `trackNN.img` holding the 2048 user bytes of every sector, audio tracks as
-//! `trackNN.pcm` holding headerless 16-bit little-endian stereo samples. See
+//! `trackNN.wav`, or `trackNN - Title.wav` when the CD-TEXT has a title. See
 //! `docs/nrg/nrg.md`.
 
 #[cfg(feature = "edit")]
@@ -13,8 +13,11 @@ use crate::compat::{String, Vec, format};
 use crate::error::{Error, Result};
 use crate::format::ContainerFormat;
 use crate::formats::cd_sector::{CD_RAW_SECTOR_SIZE, CD_USER_DATA_SIZE, user_data_offset};
+use crate::formats::dos::cdtext::{self, DiscText, Field};
+use crate::formats::dos::wav;
 use crate::limits::{OutputBudget, checked_output_size};
-use crate::{Container, ContainerInfo, Entry};
+use crate::metadata::AudioTags;
+use crate::{Container, ContainerInfo, Entry, Metadata};
 
 const MAX_CHAIN_SIZE: u64 = 1024 * 1024;
 const MAX_CHUNKS: usize = 256;
@@ -169,10 +172,57 @@ fn walk(chain: &[u8]) -> Option<Vec<Declared>> {
     None
 }
 
+// The texts and codes in a chain that `walk` accepts. CD-TEXT goes before the
+// codes of the track chunks.
+fn disc_text(chain: &[u8]) -> DiscText {
+    let mut text = DiscText::default();
+    let mut codes = DiscText::default();
+    let ascii = |bytes: &[u8]| -> String { bytes.iter().map(|&b| char::from(b)).collect() };
+    let mut number = 0;
+    let mut rest = chain;
+    while let Some((header, after)) = rest.split_at_checked(CHUNK_HEADER) {
+        let length = usize::try_from(field(header, 4, 4)).unwrap_or(usize::MAX);
+        let Some((content, next)) = after.split_at_checked(length) else {
+            break;
+        };
+        match &header[..4] {
+            b"END!" => break,
+            b"CDTX" => text.fill_from(&cdtext::parse(content)),
+            b"DAOI" | b"DAOX" => {
+                let stride = if &header[..4] == b"DAOX" { 42 } else { 30 };
+                codes.set(0, Field::Code, &ascii(content.get(4..17).unwrap_or(&[])));
+                for entry in content
+                    .get(DAO_HEADER..)
+                    .unwrap_or(&[])
+                    .chunks_exact(stride)
+                {
+                    number += 1;
+                    codes.set(number, Field::Code, &ascii(&entry[..12]));
+                }
+            }
+            b"TINF" => number += content.len() / 12,
+            b"ETNF" => number += content.len() / 20,
+            b"ETN2" => number += content.len() / 32,
+            _ => {}
+        }
+        rest = next;
+    }
+    text.fill_from(&codes);
+    text
+}
+
+fn entry_name(number: u8, kind: Kind, tags: Option<&AudioTags>) -> String {
+    match kind {
+        Kind::Audio => cdtext::audio_name(number, tags),
+        Kind::Data { .. } => format!("track{number:02}.img"),
+    }
+}
+
 struct Image {
     // The chain offset: where the data area ends.
     data_end: u64,
     tracks: Vec<Declared>,
+    text: DiscText,
 }
 
 // The image behind a footer of `footer_size` bytes starting with
@@ -194,6 +244,7 @@ fn with_footer(data: &[u8], signature: &[u8; 4], footer_size: usize) -> Option<I
     Some(Image {
         data_end,
         tracks: walk(chain)?,
+        text: disc_text(chain),
     })
 }
 
@@ -275,11 +326,12 @@ fn extent(declared: &Declared, data_end: u64) -> core::result::Result<Extent, St
     })
 }
 
-// The entry data of `extent`, once it is within the limits: the user data or
-// samples of each of its sectors.
+// The entry data of `extent`, once it is within the limits: the user data of
+// each of its sectors, or a WAVE file of their samples ending in `trailer`.
 fn content(
     data: &[u8],
     extent: &Extent,
+    trailer: &[u8],
     budget: &mut OutputBudget,
 ) -> core::result::Result<Vec<u8>, String> {
     let over_limit = || String::from("exceeds the size limit");
@@ -287,6 +339,7 @@ fn content(
     let size = extent
         .sectors
         .checked_mul(per_sector as u64)
+        .filter(|&size| extent.kind != Kind::Audio || size <= wav::MAX_SAMPLES)
         .and_then(|size| checked_output_size(size, "track").ok())
         .ok_or_else(over_limit)?;
     budget.charge(size, "track").map_err(|_| over_limit())?;
@@ -302,10 +355,22 @@ fn content(
         })
         .ok_or_else(|| String::from("starts beyond the data area"))?;
     let mut out = Vec::new();
-    out.try_reserve_exact(size)
+    let audio = extent.kind == Kind::Audio;
+    let around = if audio {
+        wav::HEADER + trailer.len()
+    } else {
+        0
+    };
+    out.try_reserve_exact(size.saturating_add(around))
         .map_err(|_| String::from("is too large to be held in memory"))?;
+    if audio {
+        out.extend_from_slice(&wav::header(size, trailer));
+    }
     if extent.sector_size == per_sector {
         out.extend_from_slice(source);
+        if audio {
+            out.extend_from_slice(trailer);
+        }
         return Ok(out);
     }
     for sector in source.chunks_exact(extent.sector_size) {
@@ -316,6 +381,9 @@ fn content(
         };
         // Every larger sector size has room behind the largest offset.
         out.extend_from_slice(sector.get(offset..offset + per_sector).unwrap_or_default());
+    }
+    if audio {
+        out.extend_from_slice(trailer);
     }
     Ok(out)
 }
@@ -344,8 +412,8 @@ impl Skipped {
 }
 
 struct Track {
-    number: usize,
-    kind: Kind,
+    name: String,
+    metadata: Option<Metadata>,
     // The entry data: the track's sectors from index 1 on, cooked.
     data: Vec<u8>,
 }
@@ -373,12 +441,16 @@ impl NrgContainer {
         let mut tracks = Vec::new();
         if consistent(&image.tracks) {
             let mut budget = OutputBudget::for_input(data.len(), OUTPUT_BUDGET_RATIO);
-            for (number, declared) in (1..).zip(&image.tracks) {
+            for (number, declared) in (1u8..).zip(&image.tracks) {
                 let read = extent(declared, image.data_end).and_then(|extent| {
+                    let tags = (extent.kind == Kind::Audio)
+                        .then(|| image.text.tags(number))
+                        .flatten();
+                    let trailer = wav::trailer(tags.as_ref());
                     Ok(Track {
-                        number,
-                        kind: extent.kind,
-                        data: content(data, &extent, &mut budget)?,
+                        name: entry_name(number, extent.kind, tags.as_ref()),
+                        metadata: cdtext::metadata(tags.as_ref()),
+                        data: content(data, &extent, &trailer, &mut budget)?,
                     })
                 });
                 match read {
@@ -406,14 +478,17 @@ impl Container for NrgContainer {
         &self.prefix
     }
 
+    // Samples may look like anything.
+    fn is_opaque(&self, entry: &Entry<'_>) -> bool {
+        entry.path.ends_with(".wav")
+    }
+
     fn visit(&self, visitor: &mut dyn FnMut(&Entry<'_>) -> Result<bool>) -> Result<()> {
         for track in &self.tracks {
-            let extension = match track.kind {
-                Kind::Audio => "pcm",
-                Kind::Data { .. } => "img",
-            };
-            let path = format!("{}/track{:02}.{extension}", self.prefix, track.number);
-            if !visitor(&Entry::new(&path, &self.prefix, &track.data))? {
+            let path = format!("{}/{}", self.prefix, track.name);
+            let mut entry = Entry::new(&path, &self.prefix, &track.data);
+            entry.metadata = track.metadata.as_ref();
+            if !visitor(&entry)? {
                 break;
             }
         }
@@ -565,6 +640,16 @@ mod tests {
     const AU: &str = "e7461c0534743f4e9f7833e84c20327dd9959436e44bcf9acf10fa5d0dac83d5";
     const T3: &str = "25a6f1093fdf46c5acac4800b2b485dfe079845a8afdf784a37150805bdd7f98";
 
+    // The samples of a track that is a WAVE file, else the entry as it is.
+    fn payload<'a>(name: &str, data: &'a [u8]) -> &'a [u8] {
+        if !name.ends_with(".wav") {
+            return data;
+        }
+        let size = u32::from_le_bytes(data[40..44].try_into().unwrap()) as usize;
+        assert_eq!(&data[36..40], b"data");
+        &data[44..44 + size]
+    }
+
     struct Listing {
         // (name, size, SHA-256)
         entries: Vec<(String, usize, String)>,
@@ -579,7 +664,8 @@ mod tests {
             .visit(&mut |entry| {
                 assert_eq!(entry.container_path, "dir/disc.nrg");
                 let name = entry.path.strip_prefix("dir/disc.nrg/").unwrap();
-                entries.push((name.to_string(), entry.data.len(), sha256(entry.data)));
+                let data = payload(name, entry.data);
+                entries.push((name.to_string(), data.len(), sha256(data)));
                 Ok(true)
             })
             .unwrap();
@@ -662,7 +748,7 @@ mod tests {
 
     const A_ENTRIES: [(&str, &str); 3] = [
         ("track01.img", T1),
-        ("track02.pcm", AU),
+        ("track02.wav", AU),
         ("track03.img", T3),
     ];
 
@@ -1039,7 +1125,7 @@ mod tests {
             [
                 ("track01.img", T1),
                 ("track02.img", T3),
-                ("track03.pcm", AU)
+                ("track03.wav", AU)
             ]
         );
         assert_eq!(listing.skipped, "");
@@ -1077,7 +1163,7 @@ mod tests {
         );
         let expected = [
             ("track01.img", T1),
-            ("track02.pcm", AU),
+            ("track02.wav", AU),
             ("track03.img", T3),
             ("track04.img", T1),
             ("track05.img", T3),
@@ -1131,7 +1217,7 @@ mod tests {
             ]
         );
         let listing = open(&image);
-        assert_eq!(listed(&listing), [("track01.img", T1), ("track02.pcm", AU)]);
+        assert_eq!(listed(&listing), [("track01.img", T1), ("track02.wav", AU)]);
     }
 
     #[test]
@@ -1314,7 +1400,7 @@ mod tests {
                 }
             })
             .collect();
-        let name = if audio { "track01.pcm" } else { "track01.img" };
+        let name = if audio { "track01.wav" } else { "track01.img" };
         (name.to_string(), sha256(&content))
     }
 
@@ -1384,7 +1470,7 @@ mod tests {
             }
             for size in [2352, 2448] {
                 let listing = open_with(size, code);
-                assert_eq!(listing.entries[0].0, "track01.pcm");
+                assert_eq!(listing.entries[0].0, "track01.wav");
                 assert_eq!(listing.entries[0].1, 8 * 2448 / usize::from(size) * 2352);
             }
         }
@@ -1645,7 +1731,7 @@ mod tests {
         assert_eq!(extent.sectors, 1 << 29);
         let mut budget = OutputBudget::for_input(usize::MAX, 1);
         assert_eq!(
-            content(&[0; 4096], &extent, &mut budget),
+            content(&[0; 4096], &extent, &[], &mut budget),
             Err("exceeds the size limit".to_string())
         );
 
@@ -1659,13 +1745,16 @@ mod tests {
         };
         let mut budget = OutputBudget::for_input(0, 1);
         let floor = budget.remaining();
-        assert_eq!(content(&data, &small, &mut budget).unwrap().len(), 4096);
+        assert_eq!(
+            content(&data, &small, &[], &mut budget).unwrap().len(),
+            4096
+        );
         assert_eq!(budget.remaining(), floor - 4096);
         budget
             .charge(usize::try_from(floor - 4096 - 4095).unwrap(), "test")
             .unwrap();
         assert_eq!(
-            content(&data, &small, &mut budget),
+            content(&data, &small, &[], &mut budget),
             Err("exceeds the size limit".to_string())
         );
         // An extent that is not in the data is not read.
@@ -1674,7 +1763,7 @@ mod tests {
             start: 2049,
             ..small
         };
-        assert!(content(&data, &outside, &mut budget).is_err());
+        assert!(content(&data, &outside, &[], &mut budget).is_err());
     }
 
     // Only the entries are held: what a track keeps is what the budget was
@@ -1696,9 +1785,10 @@ mod tests {
             };
             let mut budget = OutputBudget::for_input(0, 1);
             let floor = budget.remaining();
-            let track = content(&data, &extent, &mut budget).unwrap();
-            assert_eq!(track.len(), held);
-            assert_eq!(track.capacity(), held);
+            let track = content(&data, &extent, &[], &mut budget).unwrap();
+            let around = if kind == Kind::Audio { 44 } else { 0 };
+            assert_eq!(track.len(), held + around);
+            assert_eq!(track.capacity(), held + around);
             assert_eq!(floor - budget.remaining(), held as u64);
         }
     }
@@ -1772,19 +1862,20 @@ mod tests {
                     continue;
                 };
                 accepted += 1;
-                let mut total = 0;
+                let (mut total, mut held) = (0, 0);
                 container
                     .visit(&mut |entry| {
                         let name = entry.path.strip_prefix("dir/x.nrg/track").unwrap();
                         assert!(name.len() == 6 && !name.contains('/'), "{name}");
-                        total += entry.data.len();
+                        total += payload(name, entry.data).len();
+                        held += entry.data.len();
                         Ok(true)
                     })
                     .unwrap();
                 // No amplification: tracks never overlap, and nothing but
                 // the entries is held.
-                let held: usize = container.tracks.iter().map(|t| t.data.len()).sum();
-                assert!(total == held && held <= bytes.len(), "{total} {held}");
+                let kept: usize = container.tracks.iter().map(|t| t.data.len()).sum();
+                assert!(kept == held && total <= bytes.len(), "{total} {held}");
                 let _ = container.skipped_entries();
             }
             assert!(accepted > 100, "{accepted}");

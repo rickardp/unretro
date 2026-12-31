@@ -234,6 +234,33 @@ values. `FileAttributes::from(&metadata)` leaves them out, as no writer stores t
 CLI lists them in `json` and stores them on extraction with
 [`--preserve-attributes`](#extraction-semantics).
 
+### CD-Text
+
+`Metadata::audio` holds what a CUE/BIN or NRG image says about an audio track, as an
+`AudioTags`: `track_number`, `title`, `performer`, `songwriter`, `composer`, `arranger`,
+`message`, `isrc`, `genre` and `date` of the track, and `album`, `album_performer` and
+`catalog` (the UPC/EAN) of the disc. It is `None` for data tracks and for discs without text.
+
+```rust
+if let Some(tags) = entry.metadata.and_then(|m| m.audio.as_deref()) {
+    println!("{:?} by {:?}", tags.title, tags.performer.as_ref().or(tags.album_performer.as_ref()));
+}
+```
+
+- Sources: the commands of a cue sheet (`TITLE`, `PERFORMER`, `SONGWRITER`, `COMPOSER`,
+  `ARRANGER`, `MESSAGE`, `GENRE`, `CATALOG`, `ISRC`, `REM GENRE`, `REM DATE`,
+  `REM COMPOSER`), then the CD-TEXT file it names with `CDTEXTFILE`; in an NRG image the
+  CD-TEXT, then the codes of its track list.
+- The title is part of the entry name (`track02 - Title.wav`), with characters that file
+  names cannot have replaced by `_`. Title, performer, album, genre, date, message and
+  track number are also in the WAV file, in a `LIST`/`INFO` chunk behind the samples.
+- CD-TEXT is read from the first language block in ISO 8859-1 or ASCII. Japanese (MS-JIS)
+  blocks are not decoded.
+- `json` listings have the values in an `audio` object; other listings show performer and
+  title.
+
+See [docs/cdtext/](cdtext/README.md).
+
 ### Creation Times, Finder Flags and Empty Folders
 
 `Metadata::created` is an `Option<Timestamp>` like `modified`. It is set for FAT, HFS, MFS,
@@ -713,27 +740,26 @@ and `wasm32` builds; the reader was written from the format specification in
   mark decides; otherwise UTF-8 when valid, else one character per byte (ISO 8859-1).
   LF, CR LF and lone CR end a line; a Ctrl-Z ends the sheet; a NUL disqualifies it.
   Command words, file types and modes are case-insensitive.
-- Used: `FILE` (types `BINARY` and `MOTOROLA`; no type means `BINARY`), `TRACK` and the
-  first `INDEX 00` and `INDEX 01` of each track. Everything else is ignored: `PREGAP`
+- Used: `FILE` (types `BINARY` and `MOTOROLA`; no type means `BINARY`), `TRACK`, the
+  first `INDEX 00` and `INDEX 01` of each track, and the [text](#cd-text) of the disc and
+  its audio tracks. Everything else is ignored: `PREGAP`
   and `POSTGAP` (they describe sectors that are not in the file), higher indexes,
-  `FLAGS`, `CATALOG`, `ISRC`, `CDTEXTFILE`, `TITLE`, `PERFORMER`, `SONGWRITER`, `REM`
-  and unknown commands.
-- One entry per readable track, in sheet order, named after the track number only:
+  `FLAGS`, other `REM` lines and unknown commands.
+- One entry per readable track, in sheet order:
   - data tracks as `trackNN.img`, cooked to the 2048 user bytes of every sector
     (`MODE1/2048`, `MODE2/2048`, `MODE1/2352`, `MODE2/2352`, `CDI/2352`, `MODE2/2336`,
     `CDI/2336`). In 2352-byte sectors the sector's own mode byte chooses between user
     data at byte 16 and byte 24; the declared mode is used for sectors without a sync
     pattern. The track is detected by content like any other file, so it opens as the
     file system or partition map it holds (ISO 9660, HFS, FAT, ...);
-  - audio tracks (`AUDIO`, `CDG`) as `trackNN.pcm`: raw PCM, not decoded and without a
-    header (16-bit little-endian stereo samples at 44.1 kHz, 2352 bytes per sector).
+  - audio tracks (`AUDIO`, `CDG`) as `trackNN.wav`, or `trackNN - Title.wav` when the
+    title is known: WAV files (16-bit stereo PCM at 44.1 kHz) with the stored samples.
     Samples of a `MOTOROLA` file are byte-swapped; the 96 sub-channel bytes of a `CDG`
-    sector are dropped. A `.pcm` entry is always a leaf: it is not detected by content
+    sector are dropped. An audio track is always a leaf: it is not detected by content
     and not descended into, whatever its samples look like.
 - A track runs from its `INDEX 01` to the first index of the next track in the same
   file, or to the end of the file; a trailing partial sector is ignored. The gap between
-  `INDEX 00` and `INDEX 01` is in no entry. Entries carry no metadata; titles and
-  performers are not used.
+  `INDEX 00` and `INDEX 01` is in no entry.
 - Sessions are not modelled: `REM SESSION` is ignored and each track is an entry of its
   own (for a later session's data track see "ISO 9660 CD-ROM Images").
 - Track files are looked up next to the sheet — in the same directory for a file on
@@ -763,7 +789,7 @@ and `wasm32` builds; the reader was written from the format specification in
   inside their lookup function. The reader checks each returned buffer before retaining it.
 - Not supported: track files of type `WAVE`, `MP3`, `AIFF` or any other audio container
   (never looked up), `MODE2/2324` and unknown track modes, separate `.sub` sub-channel
-  files, CD-TEXT, and the audio in a gap before `INDEX 01`. Mode 2 Form 2 sectors
+  files, and the audio in a gap before `INDEX 01`. Mode 2 Form 2 sectors
   contribute their first 2048 bytes only. EDC and ECC are not checked.
 - Damage: a sheet with a `FILE` without a name, a `TRACK` without number or mode, a
   `TRACK` before the first `FILE`, a track number outside 1 to 99 or not above the one
@@ -796,10 +822,11 @@ Requires the `dos` feature (`ContainerFormat::Nrg`). Read natively, also in `no_
   under that name, say) is left to the other detectors.
 - Used: the track chunks `DAOX` and `DAOI` (disc-at-once; 64- and 32-bit offsets),
   `ETN2`, `ETNF` and `TINF` (track-at-once). The identifier decides a chunk's layout,
-  not the footer version. Everything else is skipped: `CUEX`/`CUES`, `SINF`, `MTYP`,
-  `CDTX`, `DINF`, `TOCT`, `RELO`, `AFNM`, `VOLM` and unknown chunks.
-- One entry per readable track, numbered from 1 in chain order across all sessions and
-  named after the track number only, exactly like the entries of a CUE/BIN image:
+  not the footer version. `CDTX` and the codes in the track chunks give the
+  [text](#cd-text) of audio tracks. Everything else is skipped: `CUEX`/`CUES`, `SINF`, `MTYP`,
+  `DINF`, `TOCT`, `RELO`, `AFNM`, `VOLM` and unknown chunks.
+- One entry per readable track, numbered from 1 in chain order across all sessions,
+  exactly like the entries of a CUE/BIN image:
   - data tracks as `trackNN.img`, cooked to the 2048 user bytes of every sector (mode
     codes `00`, `02`, `03`, `05`, `06`, `0F`, `11`; stored sectors of 2048, 2336, 2352
     or 2448 bytes). In a disc-at-once entry the sector size field gives the size and the
@@ -807,17 +834,16 @@ Requires the `dos` feature (`ContainerFormat::Nrg`). Read natively, also in `no_
     chooses between user data at byte 16 and byte 24; the mode code is used for sectors
     without a sync pattern. The track is detected by content like any other file, so it
     opens as the file system or partition map it holds (ISO 9660, UDF, HFS, ...);
-  - audio tracks (mode codes `07`, `08`, `10`) as `trackNN.pcm`: raw PCM, not decoded
-    and without a header (16-bit little-endian stereo samples at 44.1 kHz, 2352 bytes
-    per sector). A `.pcm` entry is always a leaf: it is not detected by content and
+  - audio tracks (mode codes `07`, `08`, `10`) as `trackNN.wav`, or
+    `trackNN - Title.wav` when the title is known: WAV files (16-bit stereo PCM at
+    44.1 kHz) with the stored samples. An audio track is always a leaf: it is not detected by content and
     not descended into, whatever its samples look like.
   - The 96 sub-channel bytes of a 2448-byte sector are dropped.
 - A track runs from its index 1 to its end. An end beyond the data area is cut at the
   chain offset; a trailing partial sector is ignored. Pregaps (index 0 to index 1,
   usually 150 sectors before the first track of a disc-at-once session) and bytes that
   no track covers are in no entry, so `track01.img` of a data CD starts with the
-  volume's first sector. Entries carry no metadata; catalogue numbers, ISRC codes,
-  CD-TEXT and source file names are not used.
+  volume's first sector. Source file names are not used.
 - Sessions are not modelled: a multi-session image lists the tracks of all sessions in
   order. A data track of the first session is a complete volume. A later session's data
   track is handed out like the track file of a cue sheet (see "ISO 9660 CD-ROM
@@ -827,7 +853,7 @@ Requires the `dos` feature (`ContainerFormat::Nrg`). Read natively, also in `no_
   is reported, not listed); all tracks together at most the size of the image (at least
   16 MiB, at most 4 GiB). Tracks never overlap, so an image cannot yield more data than
   it holds.
-- Not supported: the audio in a pregap, sub-channel data, CD-TEXT, and disc addresses
+- Not supported: the audio in a pregap, sub-channel data, and disc addresses
   for later sessions. Mode 2 Form 2 sectors contribute their first 2048 bytes only, so
   the video streams of a Video CD are not recoverable. EDC and ECC are not checked.
 - Damage: a track is left out when its mode code is unknown, its sector size is not
@@ -874,7 +900,9 @@ the measurements behind this section, are in [docs/toast/](toast/README.md).
   named `iso9660.img`, has the size of the (cooked) image and holds its bytes with the
   first 16 sectors blanked, so that it opens as `Iso9660` and not as the partition map
   again; ISO 9660 addresses count from the start of the disc, so the volume cannot be
-  cut any shorter. Below it is what the same bytes list when opened as ISO 9660 (same
+  cut any shorter. The data track of a later session, whose addresses count from the
+  start of a disc that is not part of the image, is listed the same way (see "ISO 9660
+  CD-ROM Images"). Below it is what the same bytes list when opened as ISO 9660 (same
   Joliet and Rock Ridge rules, `..eltorito/` included; one tree per volume, so a file
   that only the Joliet tree of a volume with Rock Ridge names holds is not listed).
   The Macintosh side is unchanged. Where both file systems describe the same file it
@@ -1901,6 +1929,7 @@ it belongs to, whichever format supplied the fork. A file with
 [extended attributes](#extended-attributes) has an `extended_attributes` array of
 `{"name": ..., "type_code": ..., "size": ...}`. `type_code` is a string of four characters,
 or `0xXXXXXXXX` when they are not printable, or `null`; `size` is the length of the value.
+An audio track with [CD-Text](#cd-text) has an `audio` object with the fields that are set.
 
 The [empty folders](#creation-times-finder-flags-and-empty-folders) that a format reports
 are listed in `tree` and `json`, after the files. The tree shows them as `name/ - 0 B`. In
@@ -2077,7 +2106,7 @@ Regular-file deletion is supported in TAR, cpio, xar, ZIP, LHA, ARJ, RAR, StuffI
 | MFS | Same-size replacement of supported contiguous forks. | The editor preserves the volume layout. Supported wrappers of MFS, HFS and HFS Plus volumes include DiskCopy 4.2 images (whose data checksum is updated and whose tags are kept), and compressed wrappers include standalone DART data forks (with the `lisa` feature) and single-segment, single-table whole-volume UDIF with raw, ADC, zlib, bzip2 or LZMA (XZ) runs and CRC32 checksums. When recompression would exceed the reader’s expansion limit, the writer adds whitespace to the image’s XML property list. |
 | RAR | Regular files and empty folders in supported old-format, classic and RAR5 single-volume archives. | Replacement retains the compression method. The editor reconstructs dependent solid members and regenerates their checksums. Supported profiles include RAR 1.5, 2.0, 2.9 LZ and PPMd, and RAR5 algorithms 0 and 1. Encrypted, split, active recovery and quick-open layouts are outside this profile. |
 | ISO 9660 and UDF | Same-size replacements on plain cooked, single-session ISO or closed single physical-partition UDF with supported extents. | Preserves directory and allocation metadata. Optical bridges, bootable ISO, packet writing, and multisession layouts are outside the writable profiles. A Toast sector dump uses the writer for the volume it contains. |
-| Nero NRG and CUE/BIN | Replace supported cooked data or audio tracks with the same byte length. | Preserves track boundaries and pregaps. Tracks stored with raw sectors or subchannel data are reported as unsupported members. For CUE, enter the sheet in the enclosing archive or flat Linux directory; the transaction applies track changes to its single sibling BIN. |
+| Nero NRG and CUE/BIN | Replace supported cooked data or audio tracks with the same byte length. | Preserves track boundaries and pregaps. An audio track is replaced by a 44.1 kHz 16-bit stereo PCM WAV file with as many samples; only the samples are stored, and the image keeps its CD-Text. Tracks stored with raw sectors or subchannel data are reported as unsupported members. For CUE, enter the sheet in the enclosing archive or flat Linux directory; the transaction applies track changes to its single sibling BIN. |
 | Quake PAK | Case-insensitive names. New paths can be up to 55 UTF-8 bytes. | Keeps original name fields and member order. |
 
 For GZIP, BZIP2, Zstandard and Unix compress (`common`), or XZ and legacy LZMA (`xz`), use `replace` on the sole payload or enter it with `container`. For example, `tx.container("release.tar")?.add("notes.txt", b"updated")?` edits the TAR inside `release.tgz`. Concatenated BZIP2, Zstandard and XZ streams expose one logical payload. Replacements keep the stream count, each BZIP2 stream’s block-size setting, and each XZ stream’s checksum and padding. XZ retains the original filter chains and dictionary declarations when rewriting blocks. GZIP with extra fields and concatenated GZIP members remain outside the writable subset.

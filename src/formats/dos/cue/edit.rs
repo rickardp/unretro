@@ -58,6 +58,10 @@ impl CueLayout {
                 "TITLE",
                 "PERFORMER",
                 "SONGWRITER",
+                "COMPOSER",
+                "ARRANGER",
+                "MESSAGE",
+                "GENRE",
                 "PREGAP",
                 "POSTGAP",
                 "FLAGS",
@@ -116,12 +120,18 @@ impl CueLayout {
             if end > size || (i + 1 == tracks.len() && end != size) {
                 return Err(invalid("track file has a partial sector"));
             }
-            let ext = if mode.is_audio() { "pcm" } else { "img" };
-            editor.push(
-                format!("track{:02}.{ext}", tracks[i].number),
-                e.start..end,
-                budget,
-            )?;
+            let number = tracks[i].number;
+            if mode.is_audio() {
+                let tags = self.sheet.text.tags(number);
+                editor.push_wave(
+                    entry_name(number, mode, tags.as_ref()),
+                    e.start..end,
+                    wav::trailer(tags.as_ref()),
+                    budget,
+                )?;
+            } else {
+                editor.push(entry_name(number, mode, None), e.start..end, budget)?;
+            }
         }
         Ok(editor)
     }

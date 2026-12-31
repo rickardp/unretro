@@ -1,8 +1,8 @@
 //! CUE/BIN CD images: a cue sheet naming the track files next to it.
 //!
 //! Each readable track is one entry: data tracks as `trackNN.img` holding
-//! the 2048 user bytes of every sector, audio tracks as `trackNN.pcm` holding
-//! headerless 16-bit little-endian stereo samples. See `docs/cue/cue.md`.
+//! the 2048 user bytes of every sector, audio tracks as `trackNN.wav`, or
+//! `trackNN - Title.wav` when the title is known. See `docs/cue/cue.md`.
 
 use core::sync::atomic::{AtomicUsize, Ordering};
 
@@ -12,7 +12,10 @@ pub(crate) mod edit;
 use crate::compat::{Cow, FastMap, String, ToString, Vec, format};
 use crate::error::{Error, Result};
 use crate::format::ContainerFormat;
+use crate::formats::dos::cdtext::{self, DiscText, Field};
+use crate::formats::dos::wav;
 use crate::limits::{OutputBudget, checked_output_size};
+use crate::metadata::AudioTags;
 use crate::{Container, ContainerInfo, Entry, Metadata};
 
 const MAX_SHEET_SIZE: usize = 1024 * 1024;
@@ -264,6 +267,9 @@ struct SheetTrack {
 struct Sheet {
     files: Vec<SheetFile>,
     tracks: Vec<SheetTrack>,
+    text: DiscText,
+    // The name CDTEXTFILE gives.
+    text_file: Option<String>,
 }
 
 fn invalid(what: &str) -> Error {
@@ -274,6 +280,8 @@ fn parse(text: &str) -> Result<Sheet> {
     let mut sheet = Sheet {
         files: Vec::new(),
         tracks: Vec::new(),
+        text: DiscText::default(),
+        text_file: None,
     };
     let mut file_commands = 0usize;
     let mut marks = 0usize;
@@ -359,9 +367,63 @@ fn parse(text: &str) -> Result<Sheet> {
                     frame,
                 });
             }
+        } else if command.eq_ignore_ascii_case("CDTEXTFILE") {
+            let name = unquoted(rest);
+            if !name.is_empty() {
+                sheet.text_file.get_or_insert_with(|| name.to_string());
+            }
+        } else {
+            let track = sheet
+                .tracks
+                .last()
+                .map_or(0, |track| usize::from(track.number));
+            if let Some((field, value)) = text_command(command, rest, track) {
+                sheet.text.set(track, field, unquoted(value));
+            }
         }
     }
     Ok(sheet)
+}
+
+fn unquoted(rest: &str) -> &str {
+    match rest.strip_prefix('"') {
+        Some(after) => after.rfind('"').map_or(after, |end| &after[..end]),
+        None => rest,
+    }
+}
+
+// What a command after the line of `track` (0: before the first) says about
+// the track or the disc. Rippers put some of it in comments.
+fn text_command<'a>(command: &str, rest: &'a str, track: usize) -> Option<(Field, &'a str)> {
+    const COMMANDS: [(&str, Field); 7] = [
+        ("TITLE", Field::Title),
+        ("PERFORMER", Field::Performer),
+        ("SONGWRITER", Field::Songwriter),
+        ("COMPOSER", Field::Composer),
+        ("ARRANGER", Field::Arranger),
+        ("MESSAGE", Field::Message),
+        ("GENRE", Field::Genre),
+    ];
+    let named = |word: &str| {
+        let found = COMMANDS
+            .iter()
+            .find(|(name, _)| word.eq_ignore_ascii_case(name));
+        found.map(|&(_, field)| field)
+    };
+    if command.eq_ignore_ascii_case("REM") {
+        let (word, value) = rest.split_once(is_blank)?;
+        let field = if word.eq_ignore_ascii_case("DATE") {
+            Field::Date
+        } else {
+            named(word).filter(|field| matches!(field, Field::Composer | Field::Genre))?
+        };
+        return Some((field, value.trim_matches(is_blank)));
+    }
+    let code = if track == 0 { "CATALOG" } else { "ISRC" };
+    if command.eq_ignore_ascii_case(code) {
+        return Some((Field::Code, rest));
+    }
+    Some((named(command)?, rest))
 }
 
 /// Check if data looks like a cue sheet.
@@ -605,6 +667,7 @@ struct Track {
     mode: Mode,
     // Audio samples stored most significant byte first.
     swap: bool,
+    tags: Option<AudioTags>,
 }
 
 // A track file after the lookup. FILE commands that resolve to the same
@@ -737,7 +800,9 @@ fn group_tracks(
         let Ok(found) = extent else { continue };
         let size =
             (found.sectors as u64).saturating_mul(tracks[*track].mode.output_per_sector() as u64);
-        if checked_output_size(size, "track").is_err() {
+        if checked_output_size(size, "track").is_err()
+            || (tracks[*track].mode.is_audio() && size > wav::MAX_SAMPLES)
+        {
             *extent = Err("exceeds the size limit".to_string());
         }
     }
@@ -1059,7 +1124,7 @@ impl CueBinContainer {
             return Err(Error::invalid_format("Not a cue sheet"));
         }
         let text = decode(data).ok_or_else(|| Error::invalid_format("Not a cue sheet"))?;
-        let sheet = parse(&text)?;
+        let mut sheet = parse(&text)?;
         let sheet_stem = single_file_stem(&sheet, &prefix);
 
         // Track files in the order of `resolved.groups`.
@@ -1078,6 +1143,17 @@ impl CueBinContainer {
             files.push(bytes);
             true
         });
+
+        if let Some(name) = &sheet.text_file {
+            let limit = remaining.min(cdtext::MAX_PACK_FILE as u64);
+            let found = candidates(name, None)
+                .iter()
+                .find_map(|candidate| get_sibling(candidate, limit));
+            if let Some(packs) = found.as_deref().and_then(cdtext::packs_of_file) {
+                // The sheet itself is easier to correct and goes first.
+                sheet.text.fill_from(&cdtext::parse(packs));
+            }
+        }
 
         // Per sheet track: its file and extent, or why it cannot be read.
         let mut outcomes: Vec<Option<core::result::Result<(usize, Extent), String>>> =
@@ -1133,6 +1209,11 @@ impl CueBinContainer {
                 extent,
                 mode: declared.mode,
                 swap: declared.swap,
+                tags: declared
+                    .mode
+                    .is_audio()
+                    .then(|| sheet.text.tags(number))
+                    .flatten(),
             });
         }
         for (index, file) in files.iter_mut().enumerate() {
@@ -1160,19 +1241,30 @@ impl CueBinContainer {
             .checked_mul(stored)?
             .checked_add(track.extent.start)?;
         let source = file.get(track.extent.start..end)?;
-        let borrowed = match track.mode {
-            Mode::Cooked => true,
-            Mode::Audio => !track.swap,
-            _ => false,
-        };
-        if borrowed {
+        if track.mode == Mode::Cooked {
             return Some(Cow::Borrowed(source));
         }
 
         let per_sector = track.mode.output_per_sector();
+        let size = track.extent.sectors.checked_mul(per_sector)?;
         let mut out = Vec::new();
-        out.try_reserve_exact(track.extent.sectors.checked_mul(per_sector)?)
-            .ok()?;
+        if track.mode.is_audio() {
+            let trailer = wav::trailer(track.tags.as_ref());
+            out.try_reserve_exact(size.checked_add(wav::HEADER + trailer.len())?)
+                .ok()?;
+            out.extend_from_slice(&wav::header(size, &trailer));
+            for sector in source.chunks_exact(stored) {
+                out.extend_from_slice(&sector[..per_sector]);
+            }
+            if track.swap {
+                for pair in out[wav::HEADER..].chunks_exact_mut(2) {
+                    pair.swap(0, 1);
+                }
+            }
+            out.extend_from_slice(&trailer);
+            return Some(Cow::Owned(out));
+        }
+        out.try_reserve_exact(size).ok()?;
         for sector in source.chunks_exact(stored) {
             let offset = match track.mode {
                 // The sector's own mode byte decides when it has one.
@@ -1186,18 +1278,26 @@ impl CueBinContainer {
             };
             out.extend_from_slice(&sector[offset..offset + per_sector]);
         }
-        if track.swap && track.mode.is_audio() {
-            for pair in out.chunks_exact_mut(2) {
-                pair.swap(0, 1);
-            }
-        }
         Some(Cow::Owned(out))
+    }
+}
+
+fn entry_name(number: u8, mode: Mode, tags: Option<&AudioTags>) -> String {
+    if mode.is_audio() {
+        cdtext::audio_name(number, tags)
+    } else {
+        format!("track{number:02}.img")
     }
 }
 
 impl Container for CueBinContainer {
     fn prefix(&self) -> &str {
         &self.prefix
+    }
+
+    // Samples may look like anything.
+    fn is_opaque(&self, entry: &Entry<'_>) -> bool {
+        entry.path.ends_with(".wav")
     }
 
     fn visit(&self, visitor: &mut dyn FnMut(&Entry<'_>) -> Result<bool>) -> Result<()> {
@@ -1209,9 +1309,15 @@ impl Container for CueBinContainer {
                 unallocated += 1;
                 continue;
             };
-            let extension = if track.mode.is_audio() { "pcm" } else { "img" };
-            let path = format!("{}/track{:02}.{extension}", self.prefix, track.number);
-            match visitor(&Entry::new(&path, &self.prefix, &data)) {
+            let path = format!(
+                "{}/{}",
+                self.prefix,
+                entry_name(track.number, track.mode, track.tags.as_ref())
+            );
+            let metadata = cdtext::metadata(track.tags.as_ref());
+            let mut entry = Entry::new(&path, &self.prefix, &data);
+            entry.metadata = metadata.as_ref();
+            match visitor(&entry) {
                 Ok(true) => {}
                 Ok(false) => break,
                 Err(err) => {
@@ -1379,6 +1485,16 @@ mod tests {
         asked: Vec<String>,
     }
 
+    // The samples of a track that is a WAVE file, else the entry as it is.
+    fn payload<'a>(name: &str, data: &'a [u8]) -> &'a [u8] {
+        if !name.ends_with(".wav") {
+            return data;
+        }
+        let size = u32::from_le_bytes(data[40..44].try_into().unwrap()) as usize;
+        assert_eq!(&data[36..40], b"data");
+        &data[44..44 + size]
+    }
+
     fn open_as(sheet_name: &str, sheet: &[u8], siblings: &[(&str, &[u8])]) -> Listing {
         let asked = RefCell::new(Vec::new());
         let container = CueBinContainer::from_bytes_with_siblings(
@@ -1399,10 +1515,11 @@ mod tests {
             .visit(&mut |entry| {
                 assert_eq!(entry.container_path, format!("dir/{sheet_name}"));
                 let name = entry.path.strip_prefix(entry.container_path).unwrap();
+                let data = payload(name, entry.data);
                 entries.push((
                     name.trim_start_matches('/').to_string(),
-                    entry.data.len(),
-                    sha256(entry.data),
+                    data.len(),
+                    sha256(data),
                 ));
                 Ok(true)
             })
@@ -1762,7 +1879,7 @@ mod tests {
             listing.entries,
             [
                 ("track01.img".to_string(), 40_960, TRACK1.to_string()),
-                ("track02.pcm".to_string(), 70_560, TRACK2.to_string()),
+                ("track02.wav".to_string(), 70_560, TRACK2.to_string()),
                 ("track03.img".to_string(), 24_576, TRACK3.to_string()),
             ]
         );
@@ -1791,7 +1908,7 @@ mod tests {
             [
                 ("track01.img".to_string(), 61_440, TRACK1_LONG.to_string()),
                 (
-                    "track02.pcm".to_string(),
+                    "track02.wav".to_string(),
                     82_320,
                     "def3ef792f95f9eeae0218b7784f9061dc1cf6dae42320e3bca5fdfd721f4522".to_string()
                 ),
@@ -1920,7 +2037,7 @@ mod tests {
             listing.entries,
             [
                 ("track01.img".to_string(), 40_960, TRACK1.to_string()),
-                ("track02.pcm".to_string(), 70_560, TRACK2.to_string()),
+                ("track02.wav".to_string(), 70_560, TRACK2.to_string()),
             ]
         );
 
@@ -1936,7 +2053,7 @@ mod tests {
         );
         assert_eq!(
             listing.entries,
-            [("track01.pcm".to_string(), 70_560, TRACK2.to_string())]
+            [("track01.wav".to_string(), 70_560, TRACK2.to_string())]
         );
 
         // A trailing partial sector is ignored.
@@ -2025,7 +2142,7 @@ mod tests {
             listing.entries,
             [
                 ("track01.img".to_string(), 40_960, TRACK1.to_string()),
-                ("track02.pcm".to_string(), 70_560, TRACK2.to_string()),
+                ("track02.wav".to_string(), 70_560, TRACK2.to_string()),
             ]
         );
         assert_eq!(
@@ -2052,7 +2169,7 @@ mod tests {
         assert_eq!(listing.entries[0].1, 25 * RAW_SECTOR);
         assert_eq!(
             listing.entries[1],
-            ("track02.pcm".to_string(), 70_560, TRACK2.to_string())
+            ("track02.wav".to_string(), 70_560, TRACK2.to_string())
         );
         assert_eq!(listing.skipped, "");
 
@@ -2141,7 +2258,7 @@ mod tests {
         );
         assert_eq!(listing.asked.len(), 100);
         // The marks are those of one file: every track but the last is empty.
-        assert_eq!(names(&listing), ["track99.pcm"]);
+        assert_eq!(names(&listing), ["track99.wav"]);
         assert_eq!(listing.entries[0].1, audio.len());
         assert_eq!(
             listing.skipped,
@@ -2158,7 +2275,7 @@ mod tests {
             listing.entries,
             [
                 ("track01.img".to_string(), 40_960, TRACK1.to_string()),
-                ("track02.pcm".to_string(), 70_560, TRACK2.to_string()),
+                ("track02.wav".to_string(), 70_560, TRACK2.to_string()),
                 ("track03.img".to_string(), 24_576, TRACK3.to_string()),
             ]
         );
@@ -2180,7 +2297,7 @@ mod tests {
                      FILE \"A.BIN\" BINARY\nTRACK 02 AUDIO\nINDEX 01 00:00:00\n";
         let listing = open(sheet, &[("a.bin", audio), ("A.BIN", audio)]);
         assert_eq!(listing.asked, ["a.bin"]);
-        assert_eq!(names(&listing), ["track01.pcm"]);
+        assert_eq!(names(&listing), ["track01.wav"]);
         assert_eq!(
             listing.skipped,
             "CUE: track 2 is in file 'A.BIN' named like another file in different letter case"

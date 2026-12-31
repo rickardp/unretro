@@ -17,6 +17,10 @@ pub(crate) struct FixedEditor {
     // Listed by the reader but not editable; indexed after `records`.
     #[cfg(any(feature = "dos", feature = "macintosh"))]
     unsupported: Vec<String>,
+    // What follows the samples in the WAVE file a record is read and replaced
+    // as, by index.
+    #[cfg(feature = "dos")]
+    waves: BTreeMap<usize, Vec<u8>>,
     xor: u8,
     forks: bool,
     leaf_validator: Option<LeafValidator>,
@@ -38,6 +42,8 @@ impl FixedEditor {
             records: Vec::new(),
             #[cfg(any(feature = "dos", feature = "macintosh"))]
             unsupported: Vec::new(),
+            #[cfg(feature = "dos")]
+            waves: BTreeMap::new(),
             xor,
             forks: false,
             leaf_validator: None,
@@ -79,6 +85,39 @@ impl FixedEditor {
         budget.charge(1, name.len(), 0)?;
         self.records.push((name, range));
         Ok(())
+    }
+
+    /// A record of CD audio samples.
+    #[cfg(feature = "dos")]
+    pub(crate) fn push_wave(
+        &mut self,
+        name: String,
+        range: Range<usize>,
+        trailer: Vec<u8>,
+        budget: &mut Budget,
+    ) -> Result<()> {
+        budget.charge(0, trailer.len(), 0)?;
+        self.push(name, range, budget)?;
+        self.waves.insert(self.records.len() - 1, trailer);
+        Ok(())
+    }
+
+    // The samples of a replacement for a record that is a WAVE file.
+    #[cfg(feature = "dos")]
+    fn wave_samples(&self, index: usize, file: &[u8]) -> Result<Range<usize>> {
+        let (name, range) = self.record(index)?;
+        crate::formats::dos::wav::samples(file)
+            .filter(|samples| samples.len() == range.len())
+            .ok_or_else(|| {
+                Error::edit(
+                    EditErrorKind::UnsupportedMember,
+                    name,
+                    format!(
+                        "replacement must be a 44.1 kHz 16-bit stereo PCM WAVE file with {} bytes of samples",
+                        range.len()
+                    ),
+                )
+            })
     }
 
     #[cfg(any(feature = "dos", feature = "macintosh"))]
@@ -200,6 +239,10 @@ impl ArchiveEditor for FixedEditor {
         Ok(())
     }
     fn validate_data(&self, index: usize, bytes: &[u8]) -> Result<()> {
+        #[cfg(feature = "dos")]
+        if self.waves.contains_key(&index) {
+            return self.wave_samples(index, bytes).map(|_| ());
+        }
         self.validate_size(index, bytes.len())?;
         if let Some(check) = self.leaf_validator {
             check(bytes)?;
@@ -208,6 +251,10 @@ impl ArchiveEditor for FixedEditor {
     }
     fn can_enter(&self, index: usize) -> Result<()> {
         self.record(index)?;
+        #[cfg(feature = "dos")]
+        if self.waves.contains_key(&index) {
+            return Err(Error::unsupported("audio track is a leaf payload"));
+        }
         if self.leaf_validator.is_some() {
             return Err(Error::unsupported("record is a leaf payload"));
         }
@@ -215,6 +262,17 @@ impl ArchiveEditor for FixedEditor {
     }
     fn member(&self, bytes: &[u8], i: usize, limit: u64) -> Result<MemberData> {
         let range = self.record(i)?.1.clone();
+        #[cfg(feature = "dos")]
+        if let Some(trailer) = self.waves.get(&i) {
+            let header = crate::formats::dos::wav::header(range.len(), trailer);
+            let size = header.len() + range.len() + trailer.len();
+            if size as u64 > limit {
+                return Err(limit_error("audio track"));
+            }
+            return Ok(MemberData::Owned(
+                [&header[..], &bytes[range], trailer].concat(),
+            ));
+        }
         if self.xor == 0 {
             return Ok(MemberData::Range(range));
         }
@@ -235,6 +293,15 @@ impl ArchiveEditor for FixedEditor {
     ) -> Result<()> {
         let mut cursor = 0;
         for (&i, payload) in changes {
+            #[cfg(feature = "dos")]
+            let samples = if self.waves.contains_key(&i) {
+                let samples = self.wave_samples(i, &payload.bytes()?)?;
+                Some(payload.part(samples))
+            } else {
+                None
+            };
+            #[cfg(feature = "dos")]
+            let payload = samples.as_ref().unwrap_or(payload);
             self.validate_size(i, payload.len())?;
             let range = &self.records[i].1;
             out.write_all(&bytes[cursor..range.start])?;

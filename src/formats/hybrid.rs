@@ -8,7 +8,7 @@ use crate::compat::{Box, Cow, String, Vec, format};
 use crate::error::Result;
 use crate::format::ContainerFormat;
 use crate::formats::cd_sector::{CD_USER_DATA_SIZE, RawCd};
-use crate::formats::dos::iso9660::{Iso9660Container, has_readable_root, is_iso9660_image};
+use crate::formats::dos::iso9660::{Iso9660Container, has_root_in_some_session};
 use crate::{Container, ContainerInfo, Entry};
 
 // Beside the partitions of a map.
@@ -37,7 +37,7 @@ pub(crate) fn with_iso_side(
     data: &[u8],
     depth: u32,
 ) -> Box<dyn Container> {
-    if !(is_iso9660_image(data) && has_readable_root(data)) {
+    if !has_root_in_some_session(data) {
         return primary;
     }
     let raw = RawCd::detect(data);
@@ -316,6 +316,61 @@ mod tests {
                 .unwrap();
             assert_eq!(seen, stop_after);
         }
+    }
+
+    // Makes block numbers count from `by` blocks before the image.
+    fn move_blocks(data: &mut [u8], by: u32) {
+        fn bump(data: &mut [u8], at: usize, by: u32) -> usize {
+            let block = u32::from_le_bytes(data[at..at + 4].try_into().unwrap());
+            data[at..at + 4].copy_from_slice(&(block + by).to_le_bytes());
+            data[at + 4..at + 8].copy_from_slice(&(block + by).to_be_bytes());
+            block as usize * CD_USER_DATA_SIZE
+        }
+        let mut dirs = Vec::new();
+        for descriptor in (SYSTEM_AREA..).step_by(CD_USER_DATA_SIZE) {
+            match data[descriptor] {
+                1 | 2 => dirs.push(bump(data, descriptor + 158, by)),
+                255 => break,
+                _ => {}
+            }
+        }
+        let mut seen = Vec::new();
+        while let Some(dir) = dirs.pop() {
+            if seen.contains(&dir) {
+                continue;
+            }
+            seen.push(dir);
+            let mut record = dir;
+            while data[record] != 0 {
+                let target = bump(data, record + 2, by);
+                if data[record + 25] & 2 != 0 {
+                    dirs.push(target);
+                }
+                record += usize::from(data[record]);
+            }
+        }
+    }
+
+    #[test]
+    fn iso_volume_of_a_later_session_is_listed() {
+        let files = |data: &[u8]| {
+            let container = open(data);
+            let iso = container.get_file("iso9660.img").expect("ISO side");
+            let volume = Iso9660Container::from_bytes(iso, "iso".to_string(), 8).unwrap();
+            let mut files = Vec::new();
+            volume
+                .visit(&mut |entry| {
+                    files.push((entry.path.to_string(), entry.data.to_vec()));
+                    Ok(true)
+                })
+                .unwrap();
+            files
+        };
+        let mut data = fixture("hybrid-concat.toast.gz");
+        let expected = files(&data);
+        assert!(!expected.is_empty());
+        move_blocks(&mut data, 254_719);
+        assert_eq!(files(&data), expected);
     }
 
     #[test]

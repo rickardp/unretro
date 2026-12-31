@@ -239,12 +239,12 @@ three of them and has to recognise the rest only to skip them.
 | `PREGAP` | time | track | Ignored: describes sectors that are **not** in the file. |
 | `POSTGAP` | time | track | Ignored, for the same reason. |
 | `FLAGS` | one or more of `DCP`, `4CH`, `PRE`, `SCMS` | track | Ignored. |
-| `CATALOG` | 13 digits | sheet | Ignored. |
-| `ISRC` | 12 characters | track | Ignored. |
-| `CDTEXTFILE` | name | sheet | Ignored. The named file is never looked up. |
-| `TITLE` | string | sheet or track | Ignored. |
-| `PERFORMER` | string | sheet or track | Ignored. |
-| `SONGWRITER` | string | sheet or track | Ignored. |
+| `CATALOG` | 13 digits | sheet | Metadata of audio tracks. |
+| `ISRC` | 12 characters | track | Metadata of audio tracks. |
+| `CDTEXTFILE` | name | sheet | Names a file of CD-TEXT packs, see [docs/cdtext/](../cdtext/README.md). |
+| `TITLE` | string | sheet or track | Name and metadata of audio tracks. |
+| `PERFORMER` | string | sheet or track | Metadata of audio tracks. |
+| `SONGWRITER` | string | sheet or track | Metadata of audio tracks. |
 | `REM` | free text | anywhere | Ignored. |
 
 A line whose command word is none of these is ignored. **DECISION.**
@@ -1007,18 +1007,19 @@ The entry's path is the container's prefix, a slash, and the entry name.
 
 ### 10.3 Audio tracks
 
-- Name: `track`, the two-digit track number, `.pcm`. Track 3 is
-  `track03.pcm`.
-- Content: the track's samples, unchanged in order, 16-bit signed,
+- Name: `track`, the two-digit track number, `.wav`. Track 3 is
+  `track03.wav`, or `track03 - Title.wav` when its title is known
+  ([docs/cdtext/](../cdtext/README.md)).
+- Content: a WAVE file of the track's samples, unchanged in order, 16-bit signed,
   **little-endian**, two channels interleaved left then right, 44,100
-  sample pairs per second; 2352 bytes per sector. There is no header of
-  any kind.
+  sample pairs per second; 2352 bytes per sector.
+  Sizes and digests of audio tracks in this document are those of the samples.
   - From a `BINARY` file: the stored bytes as they are.
   - From a `MOTOROLA` file: the stored bytes with each pair of bytes
     exchanged (bytes 0 and 1, bytes 2 and 3, and so on).
   - From a `CDG` track: the first 2352 bytes of each 2448-byte stored
     sector, treated as above; the sub-channel bytes are dropped.
-- Nothing is decoded, resampled or wrapped. A `.pcm` entry is not a
+- Nothing is decoded or resampled. A `.wav` entry is not a
   container and is not descended into. This holds whatever the samples
   look like: content detection is not run on the entry.
 
@@ -1050,9 +1051,9 @@ The sectors between a track's INDEX 00 and INDEX 01 are in no entry.
 ### 10.6 Metadata
 
 Entries carry no mode string, no compression information and no
-type/creator codes. The entry's size is the size of its content. TITLE,
-PERFORMER, ISRC, CATALOG and FLAGS are not surfaced: the entry metadata
-has no fields for them.
+type/creator codes. The entry's size is the size of its content. An audio
+track carries titles, names and codes from the sheet and its CD-TEXT file
+([docs/cdtext/](../cdtext/README.md)). FLAGS are not surfaced.
 
 ### 10.7 Track files that the sheet consumed
 
@@ -1118,7 +1119,7 @@ with a file of 135,040 bytes.
 - Track 2's data runs to the end of the file: 135,040 − 64,480 = 70,560
   bytes = 30 sectors exactly.
 - Entries: `track01.img`, 40,960 bytes (the first 40,960 bytes of the
-  file unchanged); `track02.pcm`, 70,560 bytes.
+  file unchanged); `track02.wav`, 70,560 bytes.
 
 ### 11.3 A purpose-built image
 
@@ -1174,7 +1175,7 @@ for this image (CONFIRMED (crafted); it names them `…01.iso`, `…02.cdr`,
 |:--|--:|:--|
 | the image `disc.bin` | 181,104 | `81d8fd63a9088a94d0c4260230696536eb2d667b8cb0ef2a889eeab990e4527c` |
 | `track01.img` | 40,960 | `29a24186333aed9ef03ffbfd4ab452d397d634c03d967a27b30895f8575aaf3f` |
-| `track02.pcm` | 70,560 | `e7461c0534743f4e9f7833e84c20327dd9959436e44bcf9acf10fa5d0dac83d5` |
+| `track02.wav` | 70,560 | `e7461c0534743f4e9f7833e84c20327dd9959436e44bcf9acf10fa5d0dac83d5` |
 | `track03.img` | 24,576 | `25a6f1093fdf46c5acac4800b2b485dfe079845a8afdf784a37150805bdd7f98` |
 
 `track03.img` consists of the 2048 user bytes of sectors 0 to 6 and 8 to
@@ -1185,10 +1186,10 @@ Variants of the sheet over the same image:
 
 | Variant | Expected |
 |:--|:--|
-| Both `INDEX 00` lines removed | `track01.img` is 61,440 bytes (30 sectors, the last 10 cooked from all-zero sectors by the declared-mode fallback: offset 16), SHA-256 `fa739a414a99027a4692097cbaf402ed71a794fffff0b3864a627bfa589f7aa1`. `track02.pcm` is 82,320 bytes (35 sectors, the last 5 being the raw Mode 2 gap sectors), SHA-256 `def3ef792f95f9eeae0218b7784f9061dc1cf6dae42320e3bca5fdfd721f4522`. `track03.img` unchanged. bchunk agrees; CONFIRMED (crafted). |
-| `BINARY` replaced by `MOTOROLA` | `track01.img` and `track03.img` unchanged. `track02.pcm` has every byte pair exchanged: SHA-256 `eb1fb2325d4cacdbfe319b5d129ad059e2761bb0d55da619362175ceedcc28bc`. |
+| Both `INDEX 00` lines removed | `track01.img` is 61,440 bytes (30 sectors, the last 10 cooked from all-zero sectors by the declared-mode fallback: offset 16), SHA-256 `fa739a414a99027a4692097cbaf402ed71a794fffff0b3864a627bfa589f7aa1`. `track02.wav` is 82,320 bytes (35 sectors, the last 5 being the raw Mode 2 gap sectors), SHA-256 `def3ef792f95f9eeae0218b7784f9061dc1cf6dae42320e3bca5fdfd721f4522`. `track03.img` unchanged. bchunk agrees; CONFIRMED (crafted). |
+| `BINARY` replaced by `MOTOROLA` | `track01.img` and `track03.img` unchanged. `track02.wav` has every byte pair exchanged: SHA-256 `eb1fb2325d4cacdbfe319b5d129ad059e2761bb0d55da619362175ceedcc28bc`. |
 | The whole sheet in lower case, with CR LF line ends and a UTF-8 byte order mark, naming `DISC.BIN` | The same three entries as the unmodified sheet, provided the lookup finds `disc.bin` (candidate 3 of section 8.1 asks for `disc.bin`). |
-| Track 2's `INDEX 00` line replaced by `PREGAP 00:02:00` | `track01.img` as in the first variant (30 sectors); `track02.pcm` and `track03.img` as for the unmodified sheet. The PREGAP line changes nothing. |
+| Track 2's `INDEX 00` line replaced by `PREGAP 00:02:00` | `track01.img` as in the first variant (30 sectors); `track02.wav` and `track03.img` as for the unmodified sheet. The PREGAP line changes nothing. |
 | `MODE1/2352` replaced by `MODE2/2352` in track 1 | Unchanged output: the sectors' own mode byte `01` decides. |
 | `INDEX 01 00:00:65` replaced by `INDEX 01 00:02:00` (frame 150, beyond the 77 sectors) | Tracks 1 and 2 unchanged; track 3 reported, no entry. |
 | `INDEX 01 00:00:30` replaced by `INDEX 01 00:00:10` (before the INDEX 00 at frame 20) | The file's layout is inconsistent: no entries, three tracks reported. |
@@ -1200,7 +1201,7 @@ Two derived files test the other stored sizes:
 | File | Construction | Sheet | Expected |
 |:--|:--|:--|:--|
 | 39,712 bytes, SHA-256 `37c9cbd9fe2ff0a31bffc8fb0cc1f98a2375f21315d181b47ef8964118593160` | bytes 16 to 2351 of each of the image's sectors at frames 60 to 76 | one track `MODE2/2336` with `INDEX 00 00:00:00` and `INDEX 01 00:00:05` | one entry equal to `track03.img` above (named by its track number) |
-| 135,040 bytes, SHA-256 `7b03ee51a590fa757899983234885905205ea7b2ab177b675e529c8faf9c90ce` | `track01.img` above followed by the image's sectors at frames 20 to 59 | the sheet of section 11.2 | `track01.img` and `track02.pcm` as in the table above |
+| 135,040 bytes, SHA-256 `7b03ee51a590fa757899983234885905205ea7b2ab177b675e529c8faf9c90ce` | `track01.img` above followed by the image's sectors at frames 20 to 59 | the sheet of section 11.2 | `track01.img` and `track02.wav` as in the table above |
 
 ## 12. Observed implementation gaps
 
@@ -1285,7 +1286,7 @@ Nothing in this section is to be imitated.
 | 21 | The candidate names and their order; no candidate ever leaves the sheet's directory tree. | 8.1 |
 | 22 | What the lookup may do beyond exact names. | 8.2 |
 | 23 | FILE commands with the same name are one file. | 8.3 |
-| 24 | One entry per readable track; names `trackNN.img` and `trackNN.pcm`; cooked data and little-endian PCM; gaps in no entry; unreadable tracks reported, not listed; consumed track files not listed again. | 10 |
+| 24 | One entry per readable track; names `trackNN.img` and `trackNN.wav`; cooked data and little-endian PCM; gaps in no entry; unreadable tracks reported, not listed; consumed track files not listed again. | 10 |
 | 25 | The limits of section 15. | 15 |
 
 ## 15. Safety requirements
@@ -1344,8 +1345,9 @@ following are requirements.
     choice between user-data offsets 16 and 24 (section 6.4); a wrong
     value there selects different bytes of the same sector and nothing
     else.
-12. **No recursion from the sheet.** `CDTEXTFILE` names and any other
-    file names in ignored commands are never looked up. A track file is
+12. **No recursion from the sheet.** A `CDTEXTFILE` name is looked up by
+    the rules for track files and read as CD-TEXT packs only; file names in
+    ignored commands are never looked up. A track file is
     never interpreted as a cue sheet by this reader.
 13. **Failure is local.** A track that cannot be read does not prevent
     the other tracks from being listed. Only the defects of section 4.6

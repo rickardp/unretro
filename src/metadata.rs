@@ -228,6 +228,38 @@ impl ExtendedAttribute {
     }
 }
 
+/// What a CD image says about an audio track, from CD-Text or a cue sheet.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct AudioTags {
+    /// Number of the track on the disc.
+    pub track_number: Option<u8>,
+    /// Title of the track.
+    pub title: Option<String>,
+    /// Performer of the track, if given for the track itself.
+    pub performer: Option<String>,
+    /// Songwriter of the track, else of the disc.
+    pub songwriter: Option<String>,
+    /// Composer of the track, else of the disc.
+    pub composer: Option<String>,
+    /// Arranger of the track, else of the disc.
+    pub arranger: Option<String>,
+    /// Message belonging to the track.
+    pub message: Option<String>,
+    /// International Standard Recording Code of the track.
+    pub isrc: Option<String>,
+    /// Title of the disc.
+    pub album: Option<String>,
+    /// Performer of the disc.
+    pub album_performer: Option<String>,
+    /// Media catalogue number (UPC/EAN) of the disc.
+    pub catalog: Option<String>,
+    /// Genre of the track, else of the disc.
+    pub genre: Option<String>,
+    /// Date of the recording as written, usually a year.
+    pub date: Option<String>,
+}
+
 /// Metadata about a container entry.
 ///
 /// All fields are optional since not all containers provide all metadata.
@@ -275,6 +307,11 @@ pub struct Metadata {
     /// so that cloning the metadata does not copy the values (a `Box` on
     /// targets without atomic pointers). Not part of the `Display` output.
     pub extended_attributes: Option<Arc<[ExtendedAttribute]>>,
+
+    /// Titles, performers and codes of an audio track of a CD image. Shared
+    /// like the extended attributes. The `Display` output shows performer and
+    /// title.
+    pub audio: Option<Arc<AudioTags>>,
 }
 
 impl Metadata {
@@ -295,6 +332,7 @@ impl Metadata {
             #[cfg(feature = "macintosh")]
             finder_flags: None,
             extended_attributes: None,
+            audio: None,
         }
     }
 
@@ -308,6 +346,7 @@ impl Metadata {
             || self.modified.is_some()
             || self.created.is_some()
             || self.extended_attributes.is_some()
+            || self.audio.is_some()
         {
             return false;
         }
@@ -505,6 +544,20 @@ impl fmt::Display for Metadata {
                 write!(f, ", ")?;
             }
             write!(f, "{mode}")?;
+            need_sep = true;
+        }
+
+        if let Some(audio) = &self.audio {
+            let performer = audio.performer.as_ref().or(audio.album_performer.as_ref());
+            for (text, separator) in [(performer, ", "), (audio.title.as_ref(), " - ")] {
+                if let Some(text) = text {
+                    if need_sep {
+                        write!(f, "{separator}")?;
+                    }
+                    write!(f, "{text}")?;
+                    need_sep = true;
+                }
+            }
         }
 
         Ok(())

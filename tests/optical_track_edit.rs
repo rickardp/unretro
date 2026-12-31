@@ -22,6 +22,67 @@ fn archive(sheet: &[u8]) -> Vec<u8> {
     z.finish().unwrap().into_inner()
 }
 
+// A WAVE file in the format of CD audio.
+fn wave(samples: &[u8]) -> Vec<u8> {
+    let mut file = b"RIFF".to_vec();
+    file.extend((36 + samples.len() as u32).to_le_bytes());
+    file.extend(b"WAVEfmt \x10\0\0\0\x01\0\x02\0");
+    file.extend(44_100u32.to_le_bytes());
+    file.extend(176_400u32.to_le_bytes());
+    file.extend(b"\x04\0\x10\0data");
+    file.extend((samples.len() as u32).to_le_bytes());
+    file.extend(samples);
+    file
+}
+
+#[test]
+fn audio_tracks_are_read_and_replaced_as_wave_files() {
+    let sheet = [
+        &b"TITLE \"Album\"\n"[..],
+        SHEET,
+        b"TITLE \"One/Two\"\nPERFORMER Me\n",
+    ]
+    .concat();
+    let src = archive(&sheet);
+    let name = "track02 - One_Two.wav";
+    let mut listed = Vec::new();
+    Loader::from_bytes(src.clone(), "backup.zip")
+        .visit(unretro::EntryType::All, |entry| {
+            if entry.path.ends_with(&format!("disc.cue/{name}")) {
+                listed = entry.data.to_vec();
+            }
+            Ok(unretro::VisitAction::Continue)
+        })
+        .unwrap();
+    let mut tx = Loader::from_bytes(src, "backup.zip").edit().unwrap();
+    let mut disc = tx.container("cd/disc.cue").unwrap();
+    let read = disc.read(name).unwrap().to_vec();
+    assert_eq!(read, listed);
+    assert_eq!(read[44..44 + 2352], [1; 2352]);
+    assert!(disc.container(name).is_err());
+    let mut mono = wave(&[3; 2352]);
+    mono[22] = 1;
+    for bad in [
+        vec![3; 2352],
+        vec![3; 2352 + 44],
+        wave(&[3; 2350]),
+        wave(&[3; 4704]),
+        mono,
+    ] {
+        assert!(disc.replace(name, bad).is_err());
+    }
+    // Other chunks before or after the samples do not end up on the disc.
+    let mut tagged = read;
+    tagged[44..44 + 2352].fill(3);
+    disc.replace(name, tagged).unwrap();
+    let mut result = ZipArchive::new(Cursor::new(tx.commit_bytes().unwrap())).unwrap();
+    assert_eq!(
+        get(&mut result, "cd/tracks.bin"),
+        [vec![1; 2048 + 2352], vec![3; 2352]].concat()
+    );
+    assert_eq!(get(&mut result, "cd/disc.cue"), sheet);
+}
+
 #[test]
 fn compressed_cue_sibling_is_charged_to_the_transaction() {
     let src = archive(SHEET);
@@ -56,7 +117,7 @@ fn nested_cue_edits_only_bin_tracks_and_reserves_sheet_and_sibling() {
     let mut disc = tx.container("cd/disc.cue").unwrap();
     assert!(disc.replace("track01.img", b"short").is_err());
     disc.replace("track01.img", vec![2; 2048]).unwrap();
-    disc.replace("track02.pcm", vec![3; 2352]).unwrap();
+    disc.replace("track02.wav", wave(&[3; 2352])).unwrap();
     assert!(tx.replace("cd/tracks.bin", []).is_err());
     assert!(tx.replace("cd/disc.cue", []).is_err());
     assert!(tx.container("cd/alias.cue").is_err());
@@ -189,7 +250,7 @@ fn nrg_keeps_pregap_and_chunk_metadata_intact() {
     let mut tx = Loader::from_bytes(in_bytes.clone(), "disc.nrg")
         .edit()
         .unwrap();
-    tx.replace("track02.pcm", vec![2; 2352]).unwrap();
+    tx.replace("track02.wav", wave(&[2; 2352])).unwrap();
     let out = tx.commit_bytes().unwrap();
     assert_eq!(&out[..2048], &in_bytes[..2048]);
     assert_eq!(&out[2048..start], &vec![2; 2352]);
@@ -208,7 +269,7 @@ fn publishes_loose_sheet_and_bin_as_one_directory() {
     let mut tx = Loader::from_path(&dir).edit().unwrap();
     tx.container("disc.cue")
         .unwrap()
-        .replace("track02.pcm", vec![4; 2352])
+        .replace("track02.wav", wave(&[4; 2352]))
         .unwrap();
     tx.add("note", b"new release").unwrap();
     tx.commit().unwrap();

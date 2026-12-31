@@ -744,7 +744,7 @@ def g_nested():
     pad = chunk(b"PADD", bytes(-size % 2048))
     image = inner.finish([track, pad, END])
     d = Disc()
-    files = [("track%02d.%s" % (t["no"], "pcm" if t["audio"] else "img"), t["cooked"], "track")
+    files = [("track%02d.%s" % (t["no"], "wav" if t["audio"] else "img"), t["cooked"], "track")
              for t in inner.tracks]
     d.track(0x00, "2048", image, pregap=150, content="nrg", files=files)
     return d.finish(d.dao() + [sinf(1), mtyp(), END]), d
@@ -1010,7 +1010,7 @@ BROKEN = "archive image outcome entries reported reasons rule defect".split()
 
 
 def entry_name(t):
-    return "track%02d.%s" % (t["no"], "pcm" if t["audio"] else "img")
+    return "track%02d.%s" % (t["no"], "wav" if t["audio"] else "img")
 
 
 def rows_of(archive, image, d):

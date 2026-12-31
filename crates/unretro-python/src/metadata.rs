@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
-use unretro::{ExtendedAttribute, Metadata};
+use unretro::{AudioTags, ExtendedAttribute, Metadata};
 
 /// A named value stored beside a file's content, such as a BeOS attribute.
 #[pyclass(name = "ExtendedAttribute", skip_from_py_object)]
@@ -45,6 +45,68 @@ impl PyExtendedAttribute {
             item.name,
             item.value.len()
         )
+    }
+}
+
+/// What a CD image says about an audio track.
+#[pyclass(name = "AudioTags", skip_from_py_object, get_all)]
+#[derive(Clone, Debug)]
+pub struct PyAudioTags {
+    /// Number of the track on the disc.
+    pub track_number: Option<u8>,
+    /// Title of the track.
+    pub title: Option<String>,
+    /// Performer given for the track itself.
+    pub performer: Option<String>,
+    /// Songwriter of the track, else of the disc.
+    pub songwriter: Option<String>,
+    /// Composer of the track, else of the disc.
+    pub composer: Option<String>,
+    /// Arranger of the track, else of the disc.
+    pub arranger: Option<String>,
+    /// Message belonging to the track.
+    pub message: Option<String>,
+    /// International Standard Recording Code.
+    pub isrc: Option<String>,
+    /// Title of the disc.
+    pub album: Option<String>,
+    /// Performer of the disc.
+    pub album_performer: Option<String>,
+    /// Media catalogue number (UPC/EAN) of the disc.
+    pub catalog: Option<String>,
+    /// Genre of the track, else of the disc.
+    pub genre: Option<String>,
+    /// Date as written, usually a year.
+    pub date: Option<String>,
+}
+
+#[pymethods]
+impl PyAudioTags {
+    fn __repr__(&self) -> String {
+        format!(
+            "AudioTags(track_number={:?}, title={:?}, performer={:?})",
+            self.track_number, self.title, self.performer
+        )
+    }
+}
+
+impl From<&AudioTags> for PyAudioTags {
+    fn from(tags: &AudioTags) -> Self {
+        Self {
+            track_number: tags.track_number,
+            title: tags.title.clone(),
+            performer: tags.performer.clone(),
+            songwriter: tags.songwriter.clone(),
+            composer: tags.composer.clone(),
+            arranger: tags.arranger.clone(),
+            message: tags.message.clone(),
+            isrc: tags.isrc.clone(),
+            album: tags.album.clone(),
+            album_performer: tags.album_performer.clone(),
+            catalog: tags.catalog.clone(),
+            genre: tags.genre.clone(),
+            date: tags.date.clone(),
+        }
     }
 }
 
@@ -102,6 +164,7 @@ pub struct PyMetadata {
     pub finder_flags: Option<u16>,
 
     extended_attributes: Option<Arc<[ExtendedAttribute]>>,
+    audio: Option<Arc<AudioTags>>,
 }
 
 #[pymethods]
@@ -118,6 +181,12 @@ impl PyMetadata {
             })
     }
 
+    /// Text of an audio track of a CD image, or `None`.
+    #[getter]
+    fn audio(&self) -> Option<PyAudioTags> {
+        self.audio.as_deref().map(PyAudioTags::from)
+    }
+
     /// Check if any metadata is present.
     fn is_empty(&self) -> bool {
         self.compression_method.is_none()
@@ -130,6 +199,7 @@ impl PyMetadata {
             && self.created.is_none()
             && self.finder_flags.is_none()
             && self.extended_attributes.is_none()
+            && self.audio.is_none()
     }
 
     fn __repr__(&self) -> String {
@@ -188,6 +258,7 @@ impl From<&Metadata> for PyMetadata {
             created_is_local: m.created.is_some_and(|time| time.local),
             finder_flags: m.finder_flags,
             extended_attributes: m.extended_attributes.clone(),
+            audio: m.audio.clone(),
         }
     }
 }

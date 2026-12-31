@@ -1130,8 +1130,31 @@ fn print_list_json(path: &str, numeric: bool) -> Result<VisitReport, Box<dyn std
         format: Option<ContainerFormat>,
         metadata: Option<String>,
         attributes: Vec<String>,
+        audio: Vec<String>,
         is_folder: bool,
         children: Vec<JsonNode>,
+    }
+
+    fn audio_fields(tags: &unretro::AudioTags) -> Vec<String> {
+        let number = tags.track_number.map(|n| format!("\"track_number\": {n}"));
+        let texts = [
+            ("title", &tags.title),
+            ("performer", &tags.performer),
+            ("songwriter", &tags.songwriter),
+            ("composer", &tags.composer),
+            ("arranger", &tags.arranger),
+            ("message", &tags.message),
+            ("isrc", &tags.isrc),
+            ("album", &tags.album),
+            ("album_performer", &tags.album_performer),
+            ("catalog", &tags.catalog),
+            ("genre", &tags.genre),
+            ("date", &tags.date),
+        ];
+        let texts = texts.into_iter().filter_map(|(name, value)| {
+            Some(format!("\"{name}\": {}", json_string(value.as_deref()?)))
+        });
+        number.into_iter().chain(texts).collect()
     }
 
     impl JsonNode {
@@ -1156,6 +1179,10 @@ fn print_list_json(path: &str, numeric: bool) -> Result<VisitReport, Box<dyn std
                     "{pad1}\"extended_attributes\": [\n{pad2}{}\n{pad1}]",
                     self.attributes.join(&format!(",\n{pad2}"))
                 ));
+            }
+
+            if !self.audio.is_empty() {
+                parts.push(format!("{pad1}\"audio\": {{{}}}", self.audio.join(", ")));
             }
 
             if self.is_folder && self.children.is_empty() {
@@ -1249,6 +1276,11 @@ fn print_list_json(path: &str, numeric: bool) -> Result<VisitReport, Box<dyn std
                     .as_ref()
                     .map(|m| m.to_string())
                     .filter(|text| !text.is_empty()),
+                audio: entry
+                    .metadata
+                    .and_then(|m| m.audio.as_deref())
+                    .map(audio_fields)
+                    .unwrap_or_default(),
                 attributes: entry
                     .metadata
                     .and_then(|m| m.extended_attributes.as_deref())

@@ -113,7 +113,8 @@ fn walk(data: &[u8], name: &str) -> Walk {
             match entry.container_format {
                 Some(format) => assert!(containers.insert(below, format).is_none()),
                 None => {
-                    let seen = (entry.data.len(), fnv1a(entry.data));
+                    let data = common::track_payload(entry.path, entry.data);
+                    let seen = (data.len(), fnv1a(data));
                     assert!(leaves.insert(below, seen).is_none());
                 }
             }
@@ -203,13 +204,13 @@ fn nrg_audio_track_is_a_leaf_whatever_its_samples_look_like() {
     for (samples, a_volume) in all.iter().zip([true, false]) {
         let image = audio_track_at_once(samples);
         let track = &image[..samples.len().div_ceil(2352) * 2352];
-        assert!(!a_volume || detect_format("track01.pcm", Some(track)).is_some());
+        assert!(!a_volume || detect_format("track01.wav", Some(track)).is_some());
 
         let seen = walk(&image, "audio.nrg");
         assert!(seen.containers.is_empty(), "{:?}", seen.containers);
         assert_eq!(
             seen.leaves,
-            BTreeMap::from([("track01.pcm".to_string(), (track.len(), fnv1a(track)))])
+            BTreeMap::from([("track01.wav".to_string(), (track.len(), fnv1a(track)))])
         );
         assert!(seen.skipped.is_empty(), "{:?}", seen.skipped);
     }
@@ -340,12 +341,13 @@ impl Listing {
         let mut entries = BTreeMap::new();
         let report = loader
             .visit_with_report(EntryType::All, |entry| {
+                let data = common::track_payload(entry.path, entry.data);
                 let seen = Seen {
-                    size: entry.data.len(),
-                    hash: fnv1a(entry.data),
+                    size: data.len(),
+                    hash: fnv1a(data),
                     format: entry.container_format,
                 };
-                let path = entry.path.replace('\\', "/");
+                let path = common::untitled(&entry.path.replace('\\', "/"));
                 assert!(entries.insert(path, seen).is_none(), "{} twice", entry.path);
                 Ok(VisitAction::Continue)
             })
@@ -414,7 +416,7 @@ fn check_manifest(listing: &Listing, archive: &str, image: &str, at: &str) -> us
         let number: u32 = track.parse().unwrap();
         // Mode codes of section 6.1 that hold audio.
         let audio = matches!(mode.as_str(), "07" | "08" | "10");
-        let extension = if audio { "pcm" } else { "img" };
+        let extension = if audio { "wav" } else { "img" };
         assert_eq!(*entry, format!("track{number:02}.{extension}"), "{image}");
         let path = format!("{at}/{entry}");
         let seen = listing
@@ -724,7 +726,7 @@ fn damaged_images_never_panic() {
             if let Some(listing) = Listing::new(Loader::from_bytes(damaged, image)) {
                 for name in listing.tracks(image) {
                     let seen = &listing.entries[&format!("{image}/{name}")];
-                    let unit = if name.ends_with(".pcm") { 2352 } else { 2048 };
+                    let unit = if name.ends_with(".wav") { 2352 } else { 2048 };
                     assert!(seen.size > 0 && seen.size % unit == 0, "{image} at {at}");
                 }
             }
@@ -825,11 +827,11 @@ fn real_images_list_the_specified_tracks() {
             "224f08c2330fc1091649f9ca6bd7ce44e3522b571967237a4440e4667fa015d5",
             &[
                 (
-                    "track01.pcm",
+                    "track01.wav",
                     "fd6f479534cdd14635e88dfedf25c3859c01062b645f2a85570f20451b4a95bc",
                 ),
                 (
-                    "track02.pcm",
+                    "track02.wav",
                     "2b59c3dc353d8dc0b81e3d88dbc92c2301d686b96c02bc2fb0f2e5be037b3d5a",
                 ),
             ],
@@ -856,7 +858,7 @@ fn real_images_list_the_specified_tracks() {
             "bb401e8fec56a9a4556a5bf165d7f75c70fe177ffb358ad71add20b73e12db5f",
             &[
                 ("track01.img", T1),
-                ("track02.pcm", AU),
+                ("track02.wav", AU),
                 ("track03.img", T3),
             ],
         ),
@@ -866,7 +868,7 @@ fn real_images_list_the_specified_tracks() {
             &[
                 ("track01.img", T1),
                 ("track02.img", T3),
-                ("track03.pcm", AU),
+                ("track03.wav", AU),
             ],
         ),
         (
@@ -874,7 +876,7 @@ fn real_images_list_the_specified_tracks() {
             "ac97914aca3f08f591301e5c34ead7a709f30029f340255984dc049a54765b94",
             &[
                 ("track01.img", T1),
-                ("track02.pcm", AU),
+                ("track02.wav", AU),
                 ("track03.img", T3),
                 ("track04.img", T1),
                 ("track05.img", T3),
@@ -883,7 +885,7 @@ fn real_images_list_the_specified_tracks() {
         (
             "crafted/vecD.nrg",
             "06fdc93f479547a17089f247c8144e11b67fee343fefe1fae6dc22369ecc46c7",
-            &[("track01.img", T1), ("track02.pcm", AU)],
+            &[("track01.img", T1), ("track02.wav", AU)],
         ),
     ];
     let Some(family) = common::corpus("nrg") else {
@@ -907,7 +909,8 @@ fn real_images_list_the_specified_tracks() {
         let report = Loader::from_bytes(data, name)
             .visit_with_report(EntryType::All, |entry| {
                 let below = entry.path[name.len() + 1..].to_string();
-                seen.push((below, sha256(entry.data)));
+                let data = common::track_payload(entry.path, entry.data);
+                seen.push((below, sha256(data)));
                 Ok(VisitAction::Handled)
             })
             .unwrap();
