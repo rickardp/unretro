@@ -439,10 +439,11 @@ Run for any writer change:
 
 ```bash
 cargo test --test common_edit --test pak_edit
-cargo test --all-features --test gzip_edit --test compress_edit --test wrapper_edit -- --include-ignored
+cargo test --all-features --test gzip_edit --test compress_edit --test wrapper_edit --test zstd -- --include-ignored
 ```
 
-The second command needs system `gzip`, `tar`, `uncompress`, `bzip2` and `xz`.
+The second command needs system `gzip`, `tar`, `uncompress`, `bzip2`, `xz` and `zstd`.
+The Zstandard reader and writer are native Rust. The system tool only provides independent test vectors and verifies output. Run `cargo test --lib formats::common::pieces` for streamed TAR and cpio reads.
 
 Each writer has format-specific tests for its admitted layouts. A writer rejects what it cannot preserve. Keep the [writable format matrix](docs/USAGE.md#editing-archives) current.
 

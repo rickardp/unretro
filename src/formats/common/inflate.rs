@@ -161,6 +161,19 @@ impl<'a> BitReader<'a> {
         Ok(bytes)
     }
 
+    #[cfg(feature = "common")]
+    const fn bit_position(&self) -> u64 {
+        self.pos as u64 * 8 - self.count as u64
+    }
+
+    #[cfg(feature = "common")]
+    fn seek(&mut self, bit: u64) -> Result<()> {
+        self.pos = usize::try_from(bit / 8).map_err(|_| truncated())?;
+        self.bits = 0;
+        self.count = 0;
+        self.take((bit % 8) as u32).map(|_| ())
+    }
+
     // A partially used byte counts as consumed.
     const fn consumed(&self) -> usize {
         self.pos - (self.count >> 3) as usize
@@ -450,7 +463,7 @@ fn copy_match(out: &mut Vec<u8>, distance: usize, length: usize) {
     }
 }
 
-fn stored_block(reader: &mut BitReader<'_>, out: &mut Vec<u8>, limit: usize) -> Result<()> {
+fn stored_length(reader: &mut BitReader<'_>) -> Result<usize> {
     reader.align_to_byte();
     let len = reader.take(16)?;
     let complement = reader.take(16)?;
@@ -458,7 +471,12 @@ fn stored_block(reader: &mut BitReader<'_>, out: &mut Vec<u8>, limit: usize) -> 
         return Err(malformed("inflate: stored block length check failed"));
     }
     reader.align_to_byte();
-    let bytes = reader.take_bytes(len as usize)?;
+    Ok(len as usize)
+}
+
+fn stored_block(reader: &mut BitReader<'_>, out: &mut Vec<u8>, limit: usize) -> Result<()> {
+    let len = stored_length(reader)?;
+    let bytes = reader.take_bytes(len)?;
     reserve(out, bytes.len(), limit)?;
     out.extend_from_slice(bytes);
     Ok(())
@@ -470,7 +488,24 @@ fn compressed_block(
     out: &mut Vec<u8>,
     limit: usize,
 ) -> Result<()> {
+    compressed_symbols::<false>(reader, tables, out, limit).map(|_| ())
+}
+
+// With `PAUSE`, stops once `out` has `limit` bytes or slightly more instead of
+// failing. False if the block goes on.
+#[inline(always)]
+fn compressed_symbols<const PAUSE: bool>(
+    reader: &mut BitReader<'_>,
+    tables: &Tables,
+    out: &mut Vec<u8>,
+    limit: usize,
+) -> Result<bool> {
+    let pause_at = limit;
+    let limit = if PAUSE { usize::MAX } else { limit };
     loop {
+        if PAUSE && out.len() >= pause_at {
+            return Ok(false);
+        }
         // Enough for one literal/length code (15), its extra bits (5), a
         // distance code (15) and its extra bits (13).
         if reader.count < 48 {
@@ -486,7 +521,7 @@ fn compressed_block(
             continue;
         }
         if entry & FLAG_END != 0 {
-            return Ok(());
+            return Ok(true);
         }
         let length = (entry >> 16) as usize + reader.take((entry >> 8) & 0xF)? as usize;
 
@@ -543,6 +578,135 @@ pub(crate) fn inflate(input: &[u8], size_hint: u64, max_output: u64) -> Result<I
         data: out,
         consumed: reader.consumed(),
     })
+}
+
+// Where a stream is, between any two symbols.
+#[cfg(feature = "common")]
+#[derive(Clone, Copy)]
+enum Place {
+    BetweenBlocks,
+    // With the number of bytes left.
+    Stored(usize),
+    Fixed,
+    // With the position of the code lengths.
+    Dynamic(u64),
+}
+
+#[cfg(feature = "common")]
+#[derive(Clone, Copy)]
+pub(crate) struct InflateMark {
+    bit: u64,
+    place: Place,
+    last: bool,
+}
+
+// Decoder for one stream that can stop anywhere.
+#[cfg(feature = "common")]
+pub(crate) struct Inflater<'a> {
+    reader: BitReader<'a>,
+    fixed: Option<Tables>,
+    dynamic: Tables,
+    codelen: Table,
+    place: Place,
+    last: bool,
+}
+
+#[cfg(feature = "common")]
+impl<'a> Inflater<'a> {
+    pub(crate) const fn new(input: &'a [u8]) -> Self {
+        Self {
+            reader: BitReader::new(input),
+            fixed: None,
+            dynamic: Tables::new(),
+            codelen: Table::new(),
+            place: Place::BetweenBlocks,
+            last: false,
+        }
+    }
+
+    // `input` is that of the decoder which the mark is from.
+    pub(crate) fn resume(input: &'a [u8], mark: &InflateMark) -> Result<Self> {
+        let mut inflater = Self::new(input);
+        match mark.place {
+            Place::Fixed => inflater.fixed = Some(Tables::fixed()?),
+            Place::Dynamic(lengths) => {
+                inflater.reader.seek(lengths)?;
+                inflater
+                    .dynamic
+                    .read_dynamic(&mut inflater.reader, &mut inflater.codelen)?;
+            }
+            Place::BetweenBlocks | Place::Stored(_) => {}
+        }
+        inflater.reader.seek(mark.bit)?;
+        inflater.place = mark.place;
+        inflater.last = mark.last;
+        Ok(inflater)
+    }
+
+    pub(crate) const fn mark(&self) -> InflateMark {
+        InflateMark {
+            bit: self.reader.bit_position(),
+            place: self.place,
+            last: self.last,
+        }
+    }
+
+    pub(crate) const fn consumed(&self) -> usize {
+        self.reader.consumed()
+    }
+
+    // Appends to `out` until it has at least `pause_at` bytes. It has to keep
+    // the last 32 KiB of the stream. False at the end of the stream.
+    pub(crate) fn next(&mut self, out: &mut Vec<u8>, pause_at: usize) -> Result<bool> {
+        let reader = &mut self.reader;
+        while out.len() < pause_at {
+            let tables = match self.place {
+                Place::BetweenBlocks => {
+                    if self.last {
+                        return Ok(false);
+                    }
+                    let header = reader.take(3)?;
+                    self.last = header & 1 != 0;
+                    self.place = match header >> 1 {
+                        0 => Place::Stored(stored_length(reader)?),
+                        1 => {
+                            if self.fixed.is_none() {
+                                self.fixed = Some(Tables::fixed()?);
+                            }
+                            Place::Fixed
+                        }
+                        2 => {
+                            let lengths = reader.bit_position();
+                            self.dynamic.read_dynamic(reader, &mut self.codelen)?;
+                            Place::Dynamic(lengths)
+                        }
+                        _ => return Err(malformed("inflate: reserved block type")),
+                    };
+                    continue;
+                }
+                Place::Stored(left) => {
+                    let len = left.min(pause_at - out.len());
+                    let bytes = reader.take_bytes(len)?;
+                    reserve(out, len, usize::MAX)?;
+                    out.extend_from_slice(bytes);
+                    self.place = if len == left {
+                        Place::BetweenBlocks
+                    } else {
+                        Place::Stored(left - len)
+                    };
+                    continue;
+                }
+                Place::Fixed => self.fixed.as_ref(),
+                Place::Dynamic(_) => Some(&self.dynamic),
+            };
+            if let Some(tables) = tables {
+                if compressed_symbols::<true>(reader, tables, out, pause_at)? {
+                    self.place = Place::BetweenBlocks;
+                }
+            }
+        }
+        Ok(true)
+    }
 }
 
 // Decoder for MSZIP blocks: DEFLATE streams that share one history and have a

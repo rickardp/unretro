@@ -28,6 +28,8 @@ pub(crate) struct Unxz {
     any(feature = "xz", feature = "common", feature = "macintosh")
 ))]
 pub(crate) mod encode;
+#[cfg(all(feature = "common", feature = "xz"))]
+pub(crate) mod pieces;
 
 const HEADER_MAGIC: [u8; 6] = [0xFD, b'7', b'z', b'X', b'Z', 0x00];
 const FOOTER_MAGIC: [u8; 2] = *b"YZ";
@@ -166,6 +168,12 @@ struct Chain {
     delta_count: usize,
 }
 
+impl Chain {
+    fn deltas(&self) -> &[usize] {
+        &self.deltas[..self.delta_count]
+    }
+}
+
 fn bcj_name(id: u64) -> Option<&'static str> {
     Some(match id {
         0x04 => "x86",
@@ -287,8 +295,9 @@ struct Record {
     uncompressed_size: u64,
 }
 
-// Decodes the block at the reader, which starts with a non-zero size byte.
-fn block(reader: &mut Reader<'_>, check: Check, out: &mut Vec<u8>, limit: usize) -> Result<Record> {
+// Reads the header of the block at the reader, which starts with a non-zero
+// size byte, and returns its size as well.
+fn block_header(reader: &mut Reader<'_>) -> Result<(usize, BlockHeader)> {
     let size_byte = reader.rest.first().copied().ok_or_else(truncated)?;
     let header_size = (usize::from(size_byte) + 1) * 4;
     let covered = reader.take(header_size - 4)?;
@@ -296,7 +305,54 @@ fn block(reader: &mut Reader<'_>, check: Check, out: &mut Vec<u8>, limit: usize)
         return Err(malformed("xz: block header CRC mismatch"));
     }
     let header = parse_block_header(covered.get(1..).unwrap_or_default())?;
+    Ok((header_size, header))
+}
 
+// The data of a block, as far as its header says where that ends.
+fn block_data<'a>(reader: &Reader<'a>, header: &BlockHeader) -> Result<&'a [u8]> {
+    match header.compressed_size {
+        Some(size) => usize::try_from(size)
+            .ok()
+            .and_then(|size| reader.rest.get(..size))
+            .ok_or_else(truncated),
+        None => Ok(reader.rest),
+    }
+}
+
+fn lzma2_error(error: &Error) -> Error {
+    match error.message() {
+        Some(message) => Error::decompression(format!("xz: {message}")),
+        None => malformed("xz: corrupt LZMA2 data"),
+    }
+}
+
+// Moves the reader past the data of a block of which `compressed` bytes were
+// used and `produced` came out.
+fn end_block_data(
+    reader: &mut Reader<'_>,
+    header: &BlockHeader,
+    compressed: usize,
+    produced: u64,
+) -> Result<()> {
+    if header
+        .compressed_size
+        .is_some_and(|size| size != compressed as u64)
+    {
+        return Err(malformed("xz: compressed size of a block is wrong"));
+    }
+    reader.take(compressed)?;
+    if header
+        .uncompressed_size
+        .is_some_and(|size| size != produced)
+    {
+        return Err(malformed("xz: uncompressed size of a block is wrong"));
+    }
+    Ok(())
+}
+
+// Decodes the block at the reader, which starts with a non-zero size byte.
+fn block(reader: &mut Reader<'_>, check: Check, out: &mut Vec<u8>, limit: usize) -> Result<Record> {
+    let (header_size, header) = block_header(reader)?;
     let block_start = out.len();
     let room = limit.saturating_sub(block_start);
     if header
@@ -306,35 +362,14 @@ fn block(reader: &mut Reader<'_>, check: Check, out: &mut Vec<u8>, limit: usize)
         return Err(malformed("xz: output exceeds the size limit"));
     }
 
-    let data = match header.compressed_size {
-        Some(size) => usize::try_from(size)
-            .ok()
-            .and_then(|size| reader.rest.get(..size))
-            .ok_or_else(truncated)?,
-        None => reader.rest,
-    };
-    let compressed =
-        lzma2_decode(data, header.chain.dict_size, out, limit as u64).map_err(|err| {
-            match err.message() {
-                Some(message) => Error::decompression(format!("xz: {message}")),
-                None => malformed("xz: corrupt LZMA2 data"),
-            }
-        })?;
-    if header.compressed_size.is_some() && compressed != data.len() {
-        return Err(malformed("xz: compressed size of a block is wrong"));
-    }
-    reader.take(compressed)?;
-
+    let data = block_data(reader, &header)?;
+    let compressed = lzma2_decode(data, header.chain.dict_size, out, limit as u64)
+        .map_err(|error| lzma2_error(&error))?;
     let Some(produced) = out.get_mut(block_start..) else {
         return Err(malformed("xz: corrupt LZMA2 data"));
     };
-    if header
-        .uncompressed_size
-        .is_some_and(|size| size != produced.len() as u64)
-    {
-        return Err(malformed("xz: uncompressed size of a block is wrong"));
-    }
-    for &distance in header.chain.deltas[..header.chain.delta_count].iter().rev() {
+    end_block_data(reader, &header, compressed, produced.len() as u64)?;
+    for &distance in header.chain.deltas().iter().rev() {
         undo_delta(produced, distance);
     }
 
@@ -352,19 +387,27 @@ fn block(reader: &mut Reader<'_>, check: Check, out: &mut Vec<u8>, limit: usize)
 }
 
 // Verifies the index at the reader, which starts with the zero indicator
-// byte, against the blocks decoded, and returns its size.
-fn index(reader: &mut Reader<'_>, records: &[Record]) -> Result<usize> {
+// byte, against the blocks decoded if those are known, and returns its size.
+fn index(reader: &mut Reader<'_>, records: Option<&[Record]>) -> Result<usize> {
     let start = reader.rest;
     let mismatch = || malformed("xz: index does not match the blocks");
     reader.byte()?;
-    if reader.multibyte()? != records.len() as u64 {
-        return Err(mismatch());
-    }
-    for record in records {
-        if reader.multibyte()? != record.unpadded_size
-            || reader.multibyte()? != record.uncompressed_size
-        {
+    let count = reader.multibyte()?;
+    if let Some(records) = records {
+        if count != records.len() as u64 {
             return Err(mismatch());
+        }
+        for record in records {
+            if reader.multibyte()? != record.unpadded_size
+                || reader.multibyte()? != record.uncompressed_size
+            {
+                return Err(mismatch());
+            }
+        }
+    } else {
+        for _ in 0..count {
+            reader.multibyte()?;
+            reader.multibyte()?;
         }
     }
     reader.padding(
@@ -385,12 +428,7 @@ fn stream_flags(flags: &[u8]) -> Result<Check> {
     }
 }
 
-// Decodes one stream from the start of `input` and returns its size.
-fn stream(input: &[u8], first: bool, out: &mut Vec<u8>, limit: usize) -> Result<usize> {
-    let mut reader = Reader {
-        rest: input,
-        overrun: truncated,
-    };
+fn stream_header(reader: &mut Reader<'_>, first: bool) -> Result<([u8; 2], Check)> {
     let header = reader.take(STREAM_HEADER_SIZE)?;
     let (magic, rest) = header.split_at(HEADER_MAGIC.len());
     if magic != HEADER_MAGIC {
@@ -400,21 +438,17 @@ fn stream(input: &[u8], first: bool, out: &mut Vec<u8>, limit: usize) -> Result<
             "xz: data after a stream is neither a stream nor padding"
         }));
     }
-    let (flags, stored_crc) = rest.split_at(2);
+    let Some((flags, stored_crc)) = rest.split_first_chunk::<2>() else {
+        return Err(truncated());
+    };
     if crc32(flags).to_le_bytes() != *stored_crc {
         return Err(malformed("xz: stream header CRC mismatch"));
     }
-    let check = stream_flags(flags)?;
+    Ok((*flags, stream_flags(flags)?))
+}
 
-    let mut records: Vec<Record> = Vec::new();
-    // A null byte where a block header size would be starts the index.
-    while *reader.rest.first().ok_or_else(truncated)? != 0 {
-        let record = block(&mut reader, check, out, limit)?;
-        records.try_reserve(1).map_err(|_| out_of_memory())?;
-        records.push(record);
-    }
-    let index_size = index(&mut reader, &records)?;
-
+// Reads the footer of a stream with these flags and index size.
+fn stream_footer(reader: &mut Reader<'_>, flags: &[u8], index_size: usize) -> Result<()> {
     let footer = reader.take(STREAM_FOOTER_SIZE)?;
     let (stored_crc, rest) = footer.split_at(4);
     let (covered, magic) = rest.split_at(6);
@@ -435,6 +469,38 @@ fn stream(input: &[u8], first: bool, out: &mut Vec<u8>, limit: usize) -> Result<
     if footer_flags != flags {
         return Err(malformed("xz: stream header and footer flags differ"));
     }
+    Ok(())
+}
+
+// Skips the padding after a stream; true if another stream follows.
+fn stream_padding(rest: &mut &[u8]) -> Result<bool> {
+    let padding = rest.iter().take_while(|&&byte| byte == 0).count();
+    if padding % 4 != 0 {
+        return Err(malformed(
+            "xz: stream padding is not a multiple of four bytes",
+        ));
+    }
+    *rest = rest.get(padding..).unwrap_or_default();
+    Ok(!rest.is_empty())
+}
+
+// Decodes one stream from the start of `input` and returns its size.
+fn stream(input: &[u8], first: bool, out: &mut Vec<u8>, limit: usize) -> Result<usize> {
+    let mut reader = Reader {
+        rest: input,
+        overrun: truncated,
+    };
+    let (flags, check) = stream_header(&mut reader, first)?;
+
+    let mut records: Vec<Record> = Vec::new();
+    // A null byte where a block header size would be starts the index.
+    while *reader.rest.first().ok_or_else(truncated)? != 0 {
+        let record = block(&mut reader, check, out, limit)?;
+        records.try_reserve(1).map_err(|_| out_of_memory())?;
+        records.push(record);
+    }
+    let index_size = index(&mut reader, Some(&records))?;
+    stream_footer(&mut reader, &flags, index_size)?;
     Ok(input.len() - reader.rest.len())
 }
 
@@ -446,30 +512,26 @@ pub(crate) fn xz_decode(input: &[u8], size_hint: u64, max_output: u64) -> Result
     let mut out = Vec::new();
     out.try_reserve_exact(prealloc_hint(size_hint).min(limit))
         .map_err(|_| out_of_memory())?;
-
-    let mut rest = input;
-    let mut first = true;
-    loop {
-        let size = stream(rest, first, &mut out, limit)?;
-        first = false;
-        rest = rest.get(size..).unwrap_or_default();
-
-        let padding = rest.iter().take_while(|&&byte| byte == 0).count();
-        if padding % 4 != 0 {
-            return Err(malformed(
-                "xz: stream padding is not a multiple of four bytes",
-            ));
-        }
-        rest = rest.get(padding..).unwrap_or_default();
-        if rest.is_empty() {
-            break;
-        }
-    }
-
+    xz_append(input, &mut out, limit)?;
     Ok(Unxz {
         data: out,
         consumed: input.len(),
     })
+}
+
+// The same behind what `out` holds, until that has `limit` bytes in all.
+pub(crate) fn xz_append(input: &[u8], out: &mut Vec<u8>, limit: usize) -> Result<()> {
+    let mut rest = input;
+    let mut first = true;
+    loop {
+        let size = stream(rest, first, out, limit)?;
+        first = false;
+        rest = rest.get(size..).unwrap_or_default();
+
+        if !stream_padding(&mut rest)? {
+            return Ok(());
+        }
+    }
 }
 
 // The CRC64 polynomial in the bit order the .xz specification gives it.
@@ -510,7 +572,10 @@ const fn crc64_tables() -> [[u64; 256]; 8] {
 }
 
 fn crc64(data: &[u8]) -> u64 {
-    let mut register = u64::MAX;
+    !crc64_update(u64::MAX, data)
+}
+
+fn crc64_update(mut register: u64, data: &[u8]) -> u64 {
     let mut chunks = data.chunks_exact(8);
     for chunk in &mut chunks {
         let Ok(word) = <[u8; 8]>::try_from(chunk) else {
@@ -526,7 +591,7 @@ fn crc64(data: &[u8]) -> u64 {
         register =
             (register >> 8) ^ CRC64_TABLES[0][((register ^ u64::from(byte)) & 0xFF) as usize];
     }
-    !register
+    register
 }
 
 const SHA256_INITIAL: [u32; 8] = [
@@ -648,14 +713,18 @@ fn sha256_block(hash: &mut [u32; 8], block: &[u8]) {
 
 pub(crate) fn sha256(data: &[u8]) -> [u8; 32] {
     let mut hash = SHA256_INITIAL;
-    let mut blocks = data.chunks_exact(SHA256_BLOCK);
-    for block in &mut blocks {
+    let blocks = data.chunks_exact(SHA256_BLOCK);
+    let tail = blocks.remainder();
+    for block in blocks {
         sha256_block(&mut hash, block);
     }
+    sha256_end(hash, tail, data.len() as u64)
+}
 
+// `tail` is what is left of `len` bytes after the last whole block.
+fn sha256_end(mut hash: [u32; 8], tail: &[u8], len: u64) -> [u8; 32] {
     // The tail, the 0x80 marker and the 64-bit bit count take one block, or
     // two when the tail leaves fewer than nine bytes free.
-    let tail = blocks.remainder();
     let mut padded = [0u8; 2 * SHA256_BLOCK];
     let padded_len = if tail.len() + 9 > SHA256_BLOCK {
         2 * SHA256_BLOCK
@@ -664,7 +733,7 @@ pub(crate) fn sha256(data: &[u8]) -> [u8; 32] {
     };
     padded[..tail.len()].copy_from_slice(tail);
     padded[tail.len()] = 0x80;
-    let bits = (data.len() as u64).wrapping_mul(8);
+    let bits = len.wrapping_mul(8);
     padded[padded_len - 8..padded_len].copy_from_slice(&bits.to_be_bytes());
     for block in padded[..padded_len].chunks_exact(SHA256_BLOCK) {
         sha256_block(&mut hash, block);
@@ -802,13 +871,38 @@ mod tests {
         cat(&[&edge, &[0; 5000], &edge])
     }
 
+    // The same from the decoder that keeps only what it needs.
+    #[cfg(all(feature = "common", feature = "xz"))]
+    fn check_pieces(input: &[u8]) {
+        use crate::formats::common::pieces::Pieces;
+        let mut streams = pieces::Streams::start(input);
+        let mut out = Vec::new();
+        let result = loop {
+            match streams.next() {
+                Ok(Some(piece)) => out.extend_from_slice(piece),
+                Ok(None) => break Ok(out),
+                Err(error) => break Err(error.to_string()),
+            }
+        };
+        let whole = xz_decode(input, 0, NO_LIMIT);
+        assert_eq!(
+            result,
+            whole.map(|it| it.data).map_err(|error| error.to_string())
+        );
+    }
+
+    #[cfg(not(all(feature = "common", feature = "xz")))]
+    fn check_pieces(_input: &[u8]) {}
+
     fn ok(input: &[u8]) -> Vec<u8> {
+        check_pieces(input);
         let result = xz_decode(input, 0, NO_LIMIT).expect("valid file");
         assert_eq!(result.consumed, input.len());
         result.data
     }
 
     fn fails(input: &[u8], reason: &str) {
+        check_pieces(input);
         let err = xz_decode(input, 0, NO_LIMIT).err().expect("malformed file");
         assert!(matches!(err, Error::DecompressionError { .. }), "{err}");
         let message = err.message().unwrap_or_default();
@@ -817,6 +911,7 @@ mod tests {
     }
 
     fn unsupported(input: &[u8], reason: &str) {
+        check_pieces(input);
         let err = xz_decode(input, 0, NO_LIMIT)
             .err()
             .expect("unsupported file");

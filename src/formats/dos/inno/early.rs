@@ -170,7 +170,7 @@ pub(super) type Files = (Vec<(String, u32)>, Vec<Location>);
 pub(super) fn read(data: &[u8], header: &locate::Header, kind: Kind) -> Decoded<Files> {
     let mut paths = Vec::new();
     let mut locations = Vec::new();
-    let mut add = |path: Option<String>, location: Option<Location>| {
+    let mut add = |path: Option<String>, location: Option<Location>| -> Decoded<()> {
         let number = u32::try_from(locations.len()).map_err(|_| DAMAGED)?;
         paths.push((path.ok_or(DAMAGED)?, number));
         locations.push(location.ok_or(DAMAGED)?);

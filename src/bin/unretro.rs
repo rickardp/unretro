@@ -395,8 +395,9 @@ fn extract_files(
     // Use from_virtual_path which handles prefix filtering automatically.
     // `All` rather than `Leaves`: raw resource forks and fork-only files are
     // containers, and must be written or skipped whole instead of descended.
-    let extraction_result =
-        Loader::from_virtual_path(path).visit_with_report(EntryType::All, |entry| {
+    let extraction_result = Loader::from_virtual_path(path)
+        .omitting_wrapped_archives()
+        .visit_with_report(EntryType::All, |entry| {
             // A fork-only file named as the archive has no owner to attach its
             // fork to, so the fork becomes the target and its resources are
             // extracted.
@@ -1175,6 +1176,7 @@ fn print_list_json(path: &str, numeric: bool) -> Result<VisitReport, Box<dyn std
     // Use EntryType::All to see containers before their children
     let mut report = Loader::from_virtual_path(path)
         .with_numeric_identifiers(numeric)
+        .announcing_wrapped_archives()
         .visit_with_report(EntryType::All, |entry| {
             let rel_path = entry
                 .path
@@ -1209,7 +1211,7 @@ fn print_list_json(path: &str, numeric: bool) -> Result<VisitReport, Box<dyn std
             // Create node - use container_format from the API instead of re-detecting
             let new_node = JsonNode {
                 name: entry_name.to_string(),
-                size: entry.data.len() as u64,
+                size: entry.size(),
                 format: entry.container_format,
                 metadata: entry
                     .metadata
@@ -1354,7 +1356,7 @@ fn print_usage(program: &str) {
     eprintln!("    archive.zip/inner.sit/a  extracts just file 'a'");
     eprintln!();
     eprintln!(" Supported formats:");
-    eprintln!("  ZIP, TAR, cpio, gzip, bzip2, XZ/LZMA, compress (.Z), LHA, ARJ, RAR,");
+    eprintln!("  ZIP, TAR, cpio, gzip, bzip2, Zstandard, XZ/LZMA, compress (.Z), LHA, ARJ, RAR,");
     eprintln!("  FreeArc, xar (.pkg), Microsoft CAB, InstallShield (.Z, .cab/.hdr, setup.exe),");
     eprintln!("  StuffIt (.sit), Compact Pro, BinHex (.hqx), MacBinary, AppleSingle,");
     eprintln!("  AppleDouble, Mac resource forks; disk and disc images: HFS/HFS+/MFS,");

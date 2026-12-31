@@ -7,9 +7,10 @@ use crate::compat::{String, Vec, format};
 use crate::error::Result;
 use crate::format::ContainerFormat;
 use crate::sanitize_path_component;
-use crate::{Container, ContainerInfo, Entry, Metadata};
+use crate::{Container, ContainerInfo, Entry, Metadata, Streamed};
 
-use super::bzip2::bunzip2;
+use super::bzip2::{BlockMark, Blocks, bunzip2};
+use super::pieces::{Codec, Wrapped};
 
 const BLOCK_MAGIC: [u8; 6] = [0x31, 0x41, 0x59, 0x26, 0x53, 0x59];
 // Follows the stream header directly when the stream holds no data.
@@ -26,57 +27,77 @@ pub fn is_bzip2_file(data: &[u8]) -> bool {
     }
 }
 
+pub(crate) struct Bzip2;
+
+impl Codec for Bzip2 {
+    type Mark = BlockMark;
+    type Pieces<'a> = Blocks<'a>;
+
+    // About a block; decoding is slow.
+    const SPACING: u64 = 1024 * 1024;
+    const MARKS: usize = 16 * 1024;
+
+    fn decode(data: &[u8]) -> Result<Vec<u8>> {
+        Ok(bunzip2(data, 0, crate::MAX_DECOMPRESSED_SIZE)?.data)
+    }
+}
+
 /// Container for bzip2-compressed files.
 ///
 /// Bzip2 wraps a single file, so this yields at most one entry.
-pub struct Bzip2Container {
+pub struct Bzip2Container<D> {
     /// Display path prefix.
     prefix: String,
-    /// Inner filename (derived from outer name minus .bz2).
-    inner_name: String,
-    /// Decompressed data.
-    data: Vec<u8>,
+    /// Path of the entry, named like the file without .bz2.
+    path: String,
+    content: Wrapped<Bzip2, D>,
 }
 
-impl Bzip2Container {
+impl<D: AsRef<[u8]> + Send + Sync> Bzip2Container<D> {
     /// Open a bzip2 file from bytes.
     ///
     /// Concatenated streams are decoded as one file; bytes after the last
-    /// stream are ignored.
+    /// stream are ignored. With `in_pieces`, a large archive in the file is not
+    /// held in memory.
     pub fn from_bytes(
-        data: &[u8],
+        data: D,
         prefix: String,
         inner_name: String,
-        _depth: u32,
+        in_pieces: bool,
     ) -> Result<Self> {
-        let decompressed = bunzip2(data, 0, crate::MAX_DECOMPRESSED_SIZE)?.data;
+        let path = format!("{prefix}/{}", sanitize_path_component(&inner_name));
         Ok(Self {
+            content: Wrapped::open(data, &path, in_pieces)?,
             prefix,
-            inner_name,
-            data: decompressed,
+            path,
         })
     }
 
-    fn entry_path(&self) -> String {
-        format!(
-            "{}/{}",
-            self.prefix,
-            sanitize_path_component(&self.inner_name)
-        )
+    fn metadata() -> Metadata {
+        Metadata::new().with_compression_method("bzip2")
     }
 }
 
-impl Container for Bzip2Container {
+impl<D: AsRef<[u8]> + Send + Sync> Container for Bzip2Container<D> {
     fn prefix(&self) -> &str {
         &self.prefix
     }
 
     fn visit(&self, visitor: &mut dyn FnMut(&Entry<'_>) -> Result<bool>) -> Result<()> {
-        let full_path = self.entry_path();
-        let metadata = Metadata::new().with_compression_method("bzip2");
-        let entry = Entry::new(&full_path, &self.prefix, &self.data).with_metadata(&metadata);
+        let content = self.content.whole()?;
+        let metadata = Self::metadata();
+        let entry = Entry::new(&self.path, &self.prefix, &content).with_metadata(&metadata);
         visitor(&entry)?;
         Ok(())
+    }
+
+    fn open_streamed(&self, _depth: u32) -> Option<Streamed<'_>> {
+        let (len, archive) = self.content.archive()?;
+        Some(Streamed {
+            len,
+            metadata: Self::metadata(),
+            archive,
+        })
     }
 
     fn info(&self) -> ContainerInfo {
@@ -115,12 +136,17 @@ mod tests {
         \x4f\x1e\x1e\x2e\xe4\x8a\x70\xa1\x21\x08\xa5\x21\x28";
     const BZ_EMPTY: &[u8] = b"\x42\x5a\x68\x39\x17\x72\x45\x38\x50\x90\x00\x00\x00\x00";
 
-    fn open(data: &[u8]) -> Result<Bzip2Container> {
-        Bzip2Container::from_bytes(data, "t.bz2".to_string(), "t".to_string(), 1)
+    fn open(data: &[u8]) -> Result<Bzip2Container<&[u8]>> {
+        Bzip2Container::from_bytes(data, "t.bz2".to_string(), "t".to_string(), false)
     }
 
     fn decode(data: &[u8]) -> Vec<u8> {
-        open(data).expect("valid bzip2 file").data
+        open(data)
+            .expect("valid bzip2 file")
+            .content
+            .whole()
+            .unwrap()
+            .into_owned()
     }
 
     fn error(data: &[u8]) -> String {

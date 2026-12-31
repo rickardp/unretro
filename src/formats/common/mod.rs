@@ -3,6 +3,7 @@
 //! - **Directory** - Filesystem directory traversal (always available)
 //! - **ZIP** - Universal archive format (`common` feature)
 //! - **GZIP** - Single-file compression (`common` feature)
+//! - **Zstandard** - Single-file compression (`common` feature)
 //! - **BZIP2** - Single-file compression (`common` feature)
 //! - **compress** - Unix `.Z` single-file compression (`common` feature)
 //! - **TAR** - Tape archive format (`common` feature)
@@ -30,6 +31,9 @@ pub mod directory;
 pub mod gzip;
 #[cfg(any(feature = "common", feature = "macintosh", feature = "dos"))]
 pub(crate) mod inflate;
+#[cfg(any(feature = "common", feature = "macintosh"))]
+#[cfg_attr(not(all(feature = "common", feature = "macintosh")), allow(dead_code))]
+pub(crate) mod input;
 #[cfg(all(
     feature = "edit",
     any(
@@ -50,6 +54,9 @@ pub(crate) mod lzma;
 pub(crate) mod lzw_encode;
 #[cfg(any(feature = "dos", feature = "macintosh"))]
 pub(crate) mod md5;
+#[cfg(feature = "common")]
+#[cfg_attr(not(any(feature = "macintosh", feature = "dos")), allow(dead_code))]
+pub(crate) mod pieces;
 #[cfg(feature = "macintosh")]
 pub(crate) mod sha;
 #[cfg(feature = "common")]
@@ -64,6 +71,8 @@ pub(crate) mod xz_decode;
 pub mod zip;
 #[cfg(any(feature = "common", feature = "macintosh", feature = "dos"))]
 pub(crate) mod zlib;
+#[cfg(feature = "common")]
+pub mod zstd;
 
 #[cfg(all(feature = "edit", any(feature = "common", feature = "xz")))]
 fn wrapper_decode_error(error: crate::Error) -> crate::Error {

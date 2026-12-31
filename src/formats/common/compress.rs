@@ -6,7 +6,9 @@ use crate::compat::{String, Vec, format, vec};
 use crate::error::{Error, Result};
 use crate::format::ContainerFormat;
 use crate::sanitize_path_component;
-use crate::{Container, ContainerInfo, Entry, Metadata};
+use crate::{Container, ContainerInfo, Entry, Metadata, Streamed};
+
+use super::pieces::{Codec, Pieces, Wrapped};
 
 #[cfg(feature = "edit")]
 pub(crate) mod edit;
@@ -218,91 +220,243 @@ fn decode_measured(data: &[u8], size: u64) -> Result<Vec<u8>> {
 }
 
 fn walk(data: &[u8], sink: &mut dyn Sink) -> Result<()> {
-    let header =
-        parse_header(data).ok_or_else(|| Error::invalid_format("Not a compress (.Z) file"))?;
-    // Maximum width 9 is read the historical way: 10-bit codes once the
-    // 512-entry table is full. Newer ncompress keeps 9-bit codes instead;
-    // such streams fail here rather than being guessed at.
-    let width_limit = header.max_width.max(MIN_WIDTH + 1);
-    let table_limit = 1u32 << header.max_width;
-    let first_free = if header.block_mode { CLEAR + 1 } else { CLEAR };
-    let total_bits = (data.len() as u64).saturating_mul(8);
-
-    let mut table: Vec<Span> = vec![Span::default(); table_limit as usize];
-
-    let mut width = MIN_WIDTH;
-    let mut free = first_free;
-    let mut previous: Option<Span> = None;
-    let mut seen_code = false;
-    let mut pos = (HEADER_LEN as u64) * 8;
-    let mut origin = pos;
-
-    // Moves to the next multiple of eight `width`-bit codes from the origin.
-    // The skipped bits hold arbitrary data.
-    let skip_group = |pos: u64, origin: u64, width: u32| {
-        let group = u64::from(width) * 8;
-        match (pos - origin) % group {
-            0 => pos,
-            used => pos.saturating_add(group - used),
-        }
-    };
-
-    loop {
-        if free >= 1 << width && width < width_limit {
-            pos = skip_group(pos, origin, width);
-            origin = pos;
-            width += 1;
-        }
-        // Left-over bits short of a whole code end the stream.
-        if pos.saturating_add(u64::from(width)) > total_bits {
-            break;
-        }
-        let code = read_code(data, pos, width);
-        pos += u64::from(width);
-
-        if header.block_mode && code == CLEAR {
-            if !seen_code {
-                return Err(malformed("stream starts with a CLEAR code"));
-            }
-            pos = skip_group(pos, origin, width);
-            origin = pos;
-            width = MIN_WIDTH;
-            free = first_free;
-            previous = None;
-            continue;
-        }
-        seen_code = true;
-
-        let Some(prev) = previous else {
-            if code >= CLEAR {
-                return Err(malformed("string code without a previous code"));
-            }
-            previous = Some(sink.literal(code as u8)?);
-            continue;
-        };
-
+    let mut codes = Codes::new(data)?;
+    let mut table: Vec<Span> = vec![Span::default(); codes.table_limit as usize];
+    let mut previous = Span::default();
+    while let Some(Step { code, entry }) = codes.next(data)? {
         let current = if code < CLEAR {
             sink.literal(code as u8)?
-        } else if code < free {
-            sink.string(table[code as usize], false)?
-        } else if code == free && free < table_limit {
+        } else if entry == Some(code) {
             // KwKwK: the entry this very step creates.
-            sink.string(prev, true)?
+            sink.string(previous, true)?
         } else {
-            return Err(malformed("code beyond the string table"));
+            sink.string(table[code as usize], false)?
         };
-
-        if free < table_limit {
-            // The byte after `prev` in the output is the first of `current`.
-            table[free as usize] = Span {
-                start: prev.start,
-                len: prev.len + 1,
+        if let Some(entry) = entry {
+            // The byte after `previous` in the output is the first of `current`.
+            table[entry as usize] = Span {
+                start: previous.start,
+                len: previous.len + 1,
             };
-            free += 1;
         }
-        previous = Some(current);
+        previous = current;
     }
     Ok(())
+}
+
+struct Step {
+    // A literal, an existing table entry or `entry` itself.
+    code: u32,
+    // The table entry that this code completes: the string of the previous
+    // code and the first byte of this one.
+    entry: Option<u32>,
+}
+
+// Reads the codes of a file other than CLEAR.
+#[derive(Clone)]
+struct Codes {
+    block_mode: bool,
+    width_limit: u32,
+    table_limit: u32,
+    width: u32,
+    free: u32,
+    // Whether there is a previous code since the start or the last CLEAR.
+    follows: bool,
+    seen_code: bool,
+    pos: u64,
+    // Where the codes of the current width began.
+    origin: u64,
+}
+
+impl Codes {
+    fn new(data: &[u8]) -> Result<Self> {
+        let header =
+            parse_header(data).ok_or_else(|| Error::invalid_format("Not a compress (.Z) file"))?;
+        let pos = (HEADER_LEN as u64) * 8;
+        let mut codes = Self {
+            block_mode: header.block_mode,
+            // Maximum width 9 is read the historical way: 10-bit codes once the
+            // 512-entry table is full. Newer ncompress keeps 9-bit codes instead;
+            // such streams fail here rather than being guessed at.
+            width_limit: header.max_width.max(MIN_WIDTH + 1),
+            table_limit: 1 << header.max_width,
+            width: MIN_WIDTH,
+            free: 0,
+            follows: false,
+            seen_code: false,
+            pos,
+            origin: pos,
+        };
+        codes.clear();
+        Ok(codes)
+    }
+
+    fn clear(&mut self) {
+        self.width = MIN_WIDTH;
+        self.free = CLEAR + u32::from(self.block_mode);
+        self.follows = false;
+    }
+
+    // Moves to the next multiple of eight codes from the origin. The skipped
+    // bits hold arbitrary data.
+    fn skip_group(&mut self) {
+        let group = u64::from(self.width) * 8;
+        let used = (self.pos - self.origin) % group;
+        if used != 0 {
+            self.pos = self.pos.saturating_add(group - used);
+        }
+        self.origin = self.pos;
+    }
+
+    fn next(&mut self, data: &[u8]) -> Result<Option<Step>> {
+        let total_bits = (data.len() as u64).saturating_mul(8);
+        loop {
+            if self.free >= 1 << self.width && self.width < self.width_limit {
+                self.skip_group();
+                self.width += 1;
+            }
+            // Left-over bits short of a whole code end the stream.
+            if self.pos.saturating_add(u64::from(self.width)) > total_bits {
+                return Ok(None);
+            }
+            let code = read_code(data, self.pos, self.width);
+            self.pos += u64::from(self.width);
+
+            if self.block_mode && code == CLEAR {
+                if !self.seen_code {
+                    return Err(malformed("stream starts with a CLEAR code"));
+                }
+                self.skip_group();
+                self.clear();
+                continue;
+            }
+            self.seen_code = true;
+
+            if !self.follows {
+                if code >= CLEAR {
+                    return Err(malformed("string code without a previous code"));
+                }
+                self.follows = true;
+                return Ok(Some(Step { code, entry: None }));
+            }
+            let entry = (self.free < self.table_limit).then_some(self.free);
+            if code >= CLEAR && code >= self.free && entry != Some(code) {
+                return Err(malformed("code beyond the string table"));
+            }
+            self.free += u32::from(entry.is_some());
+            return Ok(Some(Step { code, entry }));
+        }
+    }
+}
+
+// What a piece has at least, unless it is the last one.
+const PIECE: usize = 64 * 1024;
+
+pub(crate) struct Lzw;
+
+impl Codec for Lzw {
+    type Mark = Strings;
+    type Pieces<'a> = StringPieces<'a>;
+
+    // A mark takes up to 200 KiB.
+    const SPACING: u64 = 16 * 1024 * 1024;
+    const MARKS: usize = 64;
+
+    fn decode(data: &[u8]) -> Result<Vec<u8>> {
+        decode(data, crate::MAX_DECOMPRESSED_SIZE)
+    }
+}
+
+// The state of decoding without reference to the output. Entries are chains
+// of codes that lead to a literal.
+#[derive(Clone)]
+pub(crate) struct Strings {
+    codes: Codes,
+    previous: u32,
+    // Of the string of the previous code.
+    first_byte: u8,
+    prefixes: Vec<u16>,
+    last_bytes: Vec<u8>,
+}
+
+impl Strings {
+    fn new(data: &[u8]) -> Result<Self> {
+        let codes = Codes::new(data)?;
+        let size = codes.table_limit as usize;
+        Ok(Self {
+            codes,
+            previous: 0,
+            first_byte: 0,
+            prefixes: vec![0; size],
+            last_bytes: vec![0; size],
+        })
+    }
+
+    // Appends the string of the next code; false at the end.
+    fn step(&mut self, data: &[u8], out: &mut Vec<u8>) -> Result<bool> {
+        let Some(Step { code, entry }) = self.codes.next(data)? else {
+            return Ok(false);
+        };
+        if let Some(entry) = entry {
+            self.prefixes[entry as usize] = self.previous as u16;
+            // Right if the code is this very entry.
+            self.last_bytes[entry as usize] = self.first_byte;
+        }
+        self.previous = code;
+
+        let start = out.len();
+        let mut at = code;
+        while at >= CLEAR {
+            out.push(self.last_bytes[at as usize]);
+            at = u32::from(self.prefixes[at as usize]);
+        }
+        out.push(at as u8);
+        out[start..].reverse();
+        self.first_byte = at as u8;
+        if let Some(entry) = entry {
+            self.last_bytes[entry as usize] = self.first_byte;
+        }
+        Ok(true)
+    }
+}
+
+pub(crate) struct StringPieces<'a> {
+    data: &'a [u8],
+    strings: Option<Strings>,
+    piece: Vec<u8>,
+}
+
+impl<'a> Pieces<'a> for StringPieces<'a> {
+    type Mark = Strings;
+
+    fn start(data: &'a [u8]) -> Self {
+        Self {
+            data,
+            strings: None,
+            piece: Vec::new(),
+        }
+    }
+
+    fn resume(data: &'a [u8], mark: &Strings) -> Result<Self> {
+        Ok(Self {
+            strings: Some(mark.clone()),
+            ..Self::start(data)
+        })
+    }
+
+    fn next(&mut self) -> Result<Option<&[u8]>> {
+        let strings = match &mut self.strings {
+            Some(strings) => strings,
+            none => none.insert(Strings::new(self.data)?),
+        };
+        self.piece.clear();
+        while self.piece.len() < PIECE && strings.step(self.data, &mut self.piece)? {}
+        Ok(Some(&self.piece[..]).filter(|piece| !piece.is_empty()))
+    }
+
+    fn mark(&self) -> Option<Strings> {
+        self.strings.clone()
+    }
 }
 
 // NeXT Installer packages on floppies cut the stream over the disks, as
@@ -336,15 +490,16 @@ pub fn volume_position(name: &str, data: &[u8], has_file: &dyn Fn(&str) -> bool)
 /// Container for `compress`-compressed files.
 ///
 /// `compress` wraps a single file, so this yields at most one entry.
-pub struct CompressContainer {
+pub struct CompressContainer<D> {
     prefix: String,
-    // Derived from the outer name minus `.Z`.
-    inner_name: String,
-    data: Vec<u8>,
+    // Named like the file without `.Z`.
+    path: String,
+    content: Wrapped<Lzw, D>,
 }
 
-impl CompressContainer {
-    /// Open a `compress` file from bytes.
+impl<D: AsRef<[u8]> + Send + Sync> CompressContainer<D> {
+    /// Open a `compress` file from bytes. With `in_pieces`, a large archive in
+    /// the file is not held in memory.
     ///
     /// # Errors
     ///
@@ -352,19 +507,26 @@ impl CompressContainer {
     /// corrupt, or if the output would exceed
     /// [`MAX_DECOMPRESSED_SIZE`](crate::MAX_DECOMPRESSED_SIZE).
     pub fn from_bytes(
-        data: &[u8],
+        data: D,
         prefix: String,
         inner_name: String,
-        _depth: u32,
+        in_pieces: bool,
     ) -> Result<Self> {
-        let decompressed = decode(data, crate::MAX_DECOMPRESSED_SIZE)?;
+        let path = format!("{prefix}/{}", sanitize_path_component(&inner_name));
         Ok(Self {
+            content: Wrapped::open(data, &path, in_pieces)?,
             prefix,
-            inner_name,
-            data: decompressed,
+            path,
         })
     }
 
+    fn metadata() -> Metadata {
+        Metadata::new().with_compression_method("lzw")
+    }
+}
+
+#[cfg(feature = "dos")]
+impl CompressContainer<Vec<u8>> {
     /// Open the file whose first part is `data`, called `name`; also returns
     /// the names of the other parts. `sibling` is asked for them by name, in
     /// the same directory as `name`. Parts that do not continue `data` are
@@ -373,12 +535,10 @@ impl CompressContainer {
     /// # Errors
     ///
     /// Fails as [`from_bytes`](Self::from_bytes) does.
-    #[cfg(feature = "dos")]
     pub fn from_parts(
         data: &[u8],
         prefix: String,
         inner_name: String,
-        depth: u32,
         name: &str,
         sibling: &dyn Fn(&str) -> Option<Vec<u8>>,
     ) -> Result<(Self, Vec<String>)> {
@@ -398,31 +558,35 @@ impl CompressContainer {
             }
         }
         if !names.is_empty() {
-            if let Ok(whole) = Self::from_bytes(&joined, prefix.clone(), inner_name.clone(), depth)
-            {
+            if let Ok(whole) = Self::from_bytes(joined, prefix.clone(), inner_name.clone(), false) {
                 return Ok((whole, names));
             }
         }
-        let alone = Self::from_bytes(data, prefix, inner_name, depth)?;
+        let alone = Self::from_bytes(data.to_vec(), prefix, inner_name, false)?;
         Ok((alone, Vec::new()))
     }
 }
 
-impl Container for CompressContainer {
+impl<D: AsRef<[u8]> + Send + Sync> Container for CompressContainer<D> {
     fn prefix(&self) -> &str {
         &self.prefix
     }
 
     fn visit(&self, visitor: &mut dyn FnMut(&Entry<'_>) -> Result<bool>) -> Result<()> {
-        let path = format!(
-            "{}/{}",
-            self.prefix,
-            sanitize_path_component(&self.inner_name)
-        );
-        let metadata = Metadata::new().with_compression_method("lzw");
-        let entry = Entry::new(&path, &self.prefix, &self.data).with_metadata(&metadata);
+        let content = self.content.whole()?;
+        let metadata = Self::metadata();
+        let entry = Entry::new(&self.path, &self.prefix, &content).with_metadata(&metadata);
         visitor(&entry)?;
         Ok(())
+    }
+
+    fn open_streamed(&self, _depth: u32) -> Option<Streamed<'_>> {
+        let (len, archive) = self.content.archive()?;
+        Some(Streamed {
+            len,
+            metadata: Self::metadata(),
+            archive,
+        })
     }
 
     fn info(&self) -> ContainerInfo {
@@ -456,23 +620,24 @@ mod tests {
     fn joins_only_parts_that_continue_the_stream() {
         let whole = asc_file(0x90, &[]);
         let open = |second: &[u8]| {
-            CompressContainer::from_parts(
-                &whole[..100],
-                "p".into(),
-                "a".into(),
-                1,
-                "a.Z.1",
-                &|name| (name == "a.Z.2").then(|| second.to_vec()),
-            )
+            CompressContainer::from_parts(&whole[..100], "p".into(), "a".into(), "a.Z.1", &|name| {
+                (name == "a.Z.2").then(|| second.to_vec())
+            })
             .unwrap()
         };
         let (joined, names) = open(&whole[100..]);
-        assert_eq!(joined.data, decode(&whole, NO_LIMIT).unwrap());
+        assert_eq!(
+            *joined.content.whole().unwrap(),
+            decode(&whole, NO_LIMIT).unwrap()
+        );
         assert_eq!(names, ["a.Z.2"]);
         // A complete file, and bytes that do not decode.
         for other in [&whole[..], &[0xff; 40]] {
             let (alone, names) = open(other);
-            assert_eq!(alone.data, decode(&whole[..100], NO_LIMIT).unwrap());
+            assert_eq!(
+                *alone.content.whole().unwrap(),
+                decode(&whole[..100], NO_LIMIT).unwrap()
+            );
             assert!(names.is_empty());
         }
 
@@ -776,7 +941,7 @@ mod tests {
         for result in [
             output_size(&file, crate::MAX_DECOMPRESSED_SIZE).map(|_| ()),
             decode(&file, crate::MAX_DECOMPRESSED_SIZE).map(|_| ()),
-            CompressContainer::from_bytes(&file, String::new(), String::new(), 0).map(|_| ()),
+            CompressContainer::from_bytes(&file, String::new(), String::new(), false).map(|_| ()),
         ] {
             let error = result.unwrap_err();
             assert!(matches!(error, Error::DecompressionError { .. }), "{error}");

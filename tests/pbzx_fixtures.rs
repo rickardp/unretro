@@ -39,6 +39,49 @@ fn a_payload_opens_down_to_its_files() {
     }
 }
 
+// The same files whether or not the payload is delivered as an entry as well.
+#[test]
+fn a_payload_is_the_same_as_a_whole_and_in_pieces() {
+    const BLOCKS: &[u8] = include_bytes!("../testdata/pbzx/blocks.pbzx");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Payload");
+    for data in [PAYLOAD, BLOCKS] {
+        std::fs::write(&path, data).unwrap();
+        for depth in 0..4 {
+            let visit = |types, filter: Option<&str>| {
+                let mut files = Vec::new();
+                let mut loader = Loader::from_bytes(data.to_vec(), "Payload").with_max_depth(depth);
+                if let Some(filter) = filter {
+                    let path = path.to_str().unwrap();
+                    loader =
+                        Loader::from_virtual_path(format!("{path}/{filter}")).with_max_depth(depth);
+                }
+                let report = loader
+                    .visit_with_report(types, |e| {
+                        if e.container_format.is_none() {
+                            files.push((e.path.to_owned(), e.data.to_vec()));
+                        }
+                        Ok(VisitAction::Continue)
+                    })
+                    .unwrap();
+                files.sort();
+                (files, report.empty_directories, report.diagnostics)
+            };
+            for filter in [None, Some("elsewhere")] {
+                let whole = visit(EntryType::All, filter);
+                assert_eq!(
+                    visit(EntryType::Leaves, filter),
+                    whole,
+                    "{depth} {filter:?}"
+                );
+                if data == PAYLOAD {
+                    assert_eq!(whole.0.is_empty(), depth < 2 || filter.is_some());
+                }
+            }
+        }
+    }
+}
+
 #[cfg(feature = "edit")]
 #[test]
 fn a_package_with_such_a_payload_is_read_and_the_payload_kept() {

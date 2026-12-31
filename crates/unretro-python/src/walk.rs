@@ -215,6 +215,7 @@ impl Contents {
         let mut tree = Tree::new(MAX_FOLDERS);
         let report = Loader::from_virtual_path(source)
             .with_max_depth(max_depth)
+            .announcing_wrapped_archives()
             .visit_with_report(EntryType::All, |entry| {
                 let parts = components(entry.path).skip(root_parts);
                 if entry.container_format.is_none() {

@@ -2,7 +2,7 @@
 //!
 //! Formats are organized into categories:
 //!
-//! - **common** - Always included formats (`ZIP`, `GZIP`, `BZIP2`)
+//! - **common** - Always included formats (`ZIP`, `GZIP`, `BZIP2`, `Zstandard`)
 //! - **macintosh** - Classic Macintosh formats (`HFS`, `StuffIt`, `BinHex`, `MacBinary`)
 //! - **amiga** - Amiga formats (`LHA`, `ADF`)
 //! - **game** - Game-specific formats (`SCUMM`)
@@ -194,6 +194,8 @@ pub(crate) struct PathIndex {
     // By folded path; `None` where `exact` holds several spellings.
     folded: FastMap<String, Option<usize>>,
     exact: FastMap<String, usize>,
+    // Entries found by a path that earlier ones have as well.
+    repeated: FastMap<usize, ()>,
 }
 
 #[allow(dead_code)]
@@ -202,15 +204,22 @@ impl PathIndex {
         let paths: Vec<_> = paths.collect();
         let mut folded = FastMap::<String, Option<usize>>::default();
         let mut exact = FastMap::<String, usize>::default();
+        let mut repeated = FastMap::<usize, ()>::default();
         for (i, &path) in paths.iter().enumerate() {
             let slot = folded.entry(fold_path(path)).or_insert(Some(i));
             match *slot {
-                Some(old) if paths[old] == path => *slot = Some(i),
+                Some(old) if old == i => {}
+                Some(old) if paths[old] == path => {
+                    repeated.insert(i, ());
+                    *slot = Some(i);
+                }
                 old => {
                     if let Some(old) = old {
                         exact.insert(paths[old].into(), old);
                     }
-                    exact.insert(path.into(), i);
+                    if exact.insert(path.into(), i).is_some() {
+                        repeated.insert(i, ());
+                    }
                     *slot = None;
                 }
             }
@@ -226,13 +235,24 @@ impl PathIndex {
                 }
             }
         }
-        Self { folded, exact }
+        Self {
+            folded,
+            exact,
+            repeated,
+        }
     }
 
     pub(crate) fn find(&self, path: &str) -> Option<usize> {
         self.folded
             .get(&fold_path(path))?
             .or_else(|| self.exact.get(path).copied())
+    }
+
+    // Whether `path` finds an entry that no other one shares its path with.
+    #[cfg(all(feature = "dos", any(feature = "macintosh", feature = "common")))]
+    pub(crate) fn is_alone(&self, path: &str) -> bool {
+        self.find(path)
+            .is_some_and(|index| !self.repeated.contains_key(&index))
     }
 
     // Equal for the paths that find the same entry.

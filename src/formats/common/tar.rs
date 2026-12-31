@@ -1,6 +1,9 @@
-use crate::compat::{String, Vec, format};
+use core::ops::Range;
+
+use crate::compat::{Arc, Cow, String, Vec, format};
 use crate::error::{Error, Result};
 use crate::format::ContainerFormat;
+use crate::formats::common::input::{Input, Locked};
 use crate::formats::common::unix_mode::format_unix_mode;
 use crate::limits::{checked_output_size, zeroed_buffer};
 use crate::sanitize_archive_path;
@@ -10,6 +13,9 @@ use crate::{Container, ContainerInfo, Entry, Metadata, Timestamp};
 pub(crate) mod edit;
 
 const BLOCK: usize = 512;
+
+// The chunks of a sparse file are copied in pieces of this size.
+const PIECE: usize = 1024 * 1024;
 
 // Header layout shared by V7, ustar, pax and GNU archives (POSIX pax,
 // "ustar Interchange Format"; FreeBSD tar(5)).
@@ -151,13 +157,27 @@ fn body_extent(start: usize, size: u64) -> Option<(usize, usize)> {
     Some((end, end.checked_next_multiple_of(BLOCK)?))
 }
 
+enum Content {
+    Stored(Range<usize>),
+    Sparse(Sparse),
+}
+
 struct TarEntry {
     path: String,
-    data: Vec<u8>,
+    content: Content,
     metadata: Option<Metadata>,
 }
 
-pub struct TarContainer {
+/// Read-only TAR archive. Data stays in the input until it is visited.
+pub struct TarContainer<I> {
+    input: I,
+    listing: Arc<Listing>,
+    // Found by the latest visit.
+    unreadable: Locked<Skipped>,
+}
+
+// What an archive holds, and where.
+pub(crate) struct Listing {
     prefix: String,
     entries: Vec<TarEntry>,
     path_index: crate::formats::PathIndex,
@@ -179,11 +199,15 @@ impl Skipped {
     }
 
     pub(super) fn into_message(self) -> Option<String> {
-        let first = self.first?;
+        self.message()
+    }
+
+    pub(super) fn message(&self) -> Option<String> {
+        let first = self.first.as_ref()?;
         Some(if self.count > 1 {
             format!("{first} (and {} more problems)", self.count - 1)
         } else {
-            first
+            first.clone()
         })
     }
 }
@@ -365,28 +389,29 @@ fn pax_time(value: &[u8]) -> Option<Timestamp> {
 // Values from pax extended headers. An empty value deletes the keyword, so
 // it is kept to mask a global value of the same name.
 #[derive(Default)]
-struct PaxFields<'a> {
-    path: Option<&'a [u8]>,
+struct PaxFields {
+    // Shared, as a global one applies to every later member.
+    path: Option<Arc<Vec<u8>>>,
     size: Option<PaxSize>,
     mtime: Option<Option<Timestamp>>,
-    sparse_major: Option<&'a [u8]>,
-    sparse_minor: Option<&'a [u8]>,
-    sparse_name: Option<&'a [u8]>,
+    sparse_major: Option<Vec<u8>>,
+    sparse_minor: Option<Vec<u8>>,
+    sparse_name: Option<Vec<u8>>,
     // "GNU.sparse.realsize" (format 1.0) or "GNU.sparse.size" (0.0, 0.1).
-    sparse_real_size: Option<&'a [u8]>,
-    sparse_map: Option<&'a [u8]>,
+    sparse_real_size: Option<Vec<u8>>,
+    sparse_map: Option<Vec<u8>>,
     // Format 0.0 repeats an offset/numbytes pair per chunk.
-    sparse_offset: Option<&'a [u8]>,
+    sparse_offset: Option<Vec<u8>>,
     sparse_pairs: SparseMap,
     sparse_pairs_damaged: bool,
-    sparse_numblocks: Option<&'a [u8]>,
+    sparse_numblocks: Option<Vec<u8>>,
 }
 
-impl<'a> PaxFields<'a> {
-    fn apply(&mut self, body: &'a [u8]) {
+impl PaxFields {
+    fn apply(&mut self, body: &[u8]) {
         for (keyword, value) in (PaxRecords { rest: body }) {
             match keyword {
-                b"path" => self.path = Some(value),
+                b"path" => self.path = Some(Arc::new(value.to_vec())),
                 b"mtime" => self.mtime = Some(pax_time(value)),
                 b"size" => {
                     self.size = Some(if value.is_empty() {
@@ -397,19 +422,20 @@ impl<'a> PaxFields<'a> {
                 }
                 // Links are not exposed, so their target is not needed.
                 b"linkpath" => {}
-                b"GNU.sparse.major" => self.sparse_major = Some(value),
-                b"GNU.sparse.minor" => self.sparse_minor = Some(value),
-                b"GNU.sparse.name" => self.sparse_name = Some(value),
+                b"GNU.sparse.major" => self.sparse_major = Some(value.to_vec()),
+                b"GNU.sparse.minor" => self.sparse_minor = Some(value.to_vec()),
+                b"GNU.sparse.name" => self.sparse_name = Some(value.to_vec()),
                 b"GNU.sparse.realsize" | b"GNU.sparse.size" => {
-                    self.sparse_real_size = Some(value);
+                    self.sparse_real_size = Some(value.to_vec());
                 }
-                b"GNU.sparse.map" => self.sparse_map = Some(value),
-                b"GNU.sparse.numblocks" => self.sparse_numblocks = Some(value),
+                b"GNU.sparse.map" => self.sparse_map = Some(value.to_vec()),
+                b"GNU.sparse.numblocks" => self.sparse_numblocks = Some(value.to_vec()),
                 b"GNU.sparse.offset" => {
-                    self.sparse_pairs_damaged |= self.sparse_offset.replace(value).is_some();
+                    self.sparse_pairs_damaged |=
+                        self.sparse_offset.replace(value.to_vec()).is_some();
                 }
                 b"GNU.sparse.numbytes" => {
-                    let offset = self.sparse_offset.take().and_then(parse_decimal);
+                    let offset = self.sparse_offset.take().and_then(|it| parse_decimal(&it));
                     match (offset, parse_decimal(value)) {
                         (Some(offset), Some(len)) => self.sparse_pairs.push((offset, len)),
                         _ => self.sparse_pairs_damaged = true,
@@ -421,17 +447,20 @@ impl<'a> PaxFields<'a> {
     }
 }
 
-fn effective<'a>(local: Option<&'a [u8]>, global: Option<&'a [u8]>) -> Option<&'a [u8]> {
-    local.or(global).filter(|value| !value.is_empty())
+fn effective<'a>(local: Option<&'a Vec<u8>>, global: Option<&'a Vec<u8>>) -> Option<&'a [u8]> {
+    local
+        .or(global)
+        .map(Vec::as_slice)
+        .filter(|value| !value.is_empty())
 }
 
 // A sparse member: `data` holds the chunks back to back in map order.
 // Per-chunk padding, as tar(5) words it, is not what python3 tarfile and
 // bsdtar read.
-struct Sparse<'a> {
+struct Sparse {
     map: SparseMap,
     real_size: u64,
-    data: &'a [u8],
+    data: Range<usize>,
 }
 
 fn bad_sparse_map() -> Error {
@@ -444,27 +473,28 @@ fn entry_problem(name: &str, problem: &Error) -> Error {
 
 // GNU tar manual, "PAX Format, Versions 0.0 and 0.1" and "Version 1.0".
 // None when the member is not sparse.
-fn pax_sparse<'a>(fields: &mut PaxFields<'a>, stored: &'a [u8]) -> Option<Result<Sparse<'a>>> {
-    let version = (
-        fields.sparse_major.and_then(parse_decimal),
-        fields.sparse_minor.and_then(parse_decimal),
-    );
-    let layout = if version == (Some(1), Some(0)) {
-        sparse_map_in_data(stored)
-    } else if let Some(list) = fields.sparse_map {
+fn pax_sparse(
+    fields: &PaxFields,
+    pairs: SparseMap,
+    stored: Range<usize>,
+    in_data: Option<Option<(SparseMap, usize)>>,
+) -> Option<Result<Sparse>> {
+    let layout = if let Some(found) = in_data {
+        found.map(|(map, start)| (map, start..stored.end))
+    } else if let Some(list) = &fields.sparse_map {
         sparse_map_from_list(list).map(|map| (map, stored))
     } else if fields.sparse_numblocks.is_some() {
-        let map = core::mem::take(&mut fields.sparse_pairs);
-        (!fields.sparse_pairs_damaged && fields.sparse_offset.is_none()).then_some((map, stored))
+        (!fields.sparse_pairs_damaged && fields.sparse_offset.is_none()).then_some((pairs, stored))
     } else {
         return None;
     };
     let layout = layout.filter(|(map, _)| {
         fields
             .sparse_numblocks
+            .as_ref()
             .is_none_or(|count| parse_decimal(count) == Some(map.len() as u64))
     });
-    let real_size = fields.sparse_real_size.and_then(parse_decimal);
+    let real_size = fields.sparse_real_size.as_deref().and_then(parse_decimal);
     Some(match (layout, real_size) {
         (Some((map, data)), Some(real_size)) => Ok(Sparse {
             map,
@@ -477,13 +507,32 @@ fn pax_sparse<'a>(fields: &mut PaxFields<'a>, stored: &'a [u8]) -> Option<Result
 
 // Format 1.0: newline-terminated decimal numbers ahead of the file data, a
 // count followed by that many offset/size pairs, padded to a block boundary.
-fn sparse_map_in_data(stored: &[u8]) -> Option<(SparseMap, &[u8])> {
-    let mut pos = 0usize;
+// Returns where the data begins as well.
+fn sparse_map_in_data<I: Input>(input: &I, stored: &Range<usize>) -> Option<(SparseMap, usize)> {
+    let mut block: Cow<'_, [u8]> = Cow::Borrowed(&[]);
+    let mut rest = 0;
+    let mut next = stored.start;
     let mut number = || {
-        let rest = stored.get(pos..)?;
-        let len = rest.iter().position(|&b| b == b'\n')?;
-        pos = pos.checked_add(len)?.checked_add(1)?;
-        parse_decimal(rest.get(..len)?)
+        let mut value = None;
+        loop {
+            if rest == 0 {
+                block = input
+                    .read_up_to(next..next.checked_add(BLOCK)?.min(stored.end))
+                    .ok()?;
+                rest = block.len();
+                next += rest;
+            }
+            let byte = *block.get(block.len().checked_sub(rest).filter(|_| rest != 0)?)?;
+            rest -= 1;
+            match byte {
+                b'\n' => return value,
+                b'0'..=b'9' => {
+                    let digit = u64::from(byte - b'0');
+                    value = Some(value.unwrap_or(0u64).checked_mul(10)?.checked_add(digit)?);
+                }
+                _ => return None,
+            }
+        }
     };
     let count = number()?;
     // The count only bounds the loop: every pair has to be present in the
@@ -493,8 +542,8 @@ fn sparse_map_in_data(stored: &[u8]) -> Option<(SparseMap, &[u8])> {
         let offset = number()?;
         map.push((offset, number()?));
     }
-    let data = stored.get(pos.checked_next_multiple_of(BLOCK)?..)?;
-    Some((map, data))
+    // The map takes up whole blocks.
+    ((next - stored.start) % BLOCK == 0).then_some((map, next))
 }
 
 // Format 0.1: "offset,size[,offset,size...]".
@@ -526,9 +575,9 @@ fn collect_sparse_slots(block: &[u8], at: usize, slots: usize, map: &mut Option<
 
 // Holes are zero-filled, so the output is larger than the stored data; the
 // cumulative budget is what keeps a tiny archive from claiming gigabytes.
-fn expand_sparse(sparse: &Sparse<'_>, budget: &mut u64) -> Result<Vec<u8>> {
-    const WHAT: &str = "sparse file";
-    let total = checked_output_size(sparse.real_size, WHAT)?;
+// `spent` is what earlier files have taken of it.
+fn check_sparse(sparse: &Sparse, budget: u64, spent: &mut u64) -> Result<()> {
+    checked_output_size(sparse.real_size, SPARSE)?;
     let mut previous_end = 0;
     let mut packed = 0u64;
     for &(offset, len) in &sparse.map {
@@ -541,16 +590,29 @@ fn expand_sparse(sparse: &Sparse<'_>, budget: &mut u64) -> Result<Vec<u8>> {
     if packed != sparse.data.len() as u64 {
         return Err(bad_sparse_map());
     }
-    *budget = budget.checked_sub(sparse.real_size).ok_or_else(|| {
-        Error::decompression("sparse output exceeds the size budget for this archive")
-    })?;
-    let mut out = zeroed_buffer(total, WHAT)?;
-    let mut source = sparse.data;
+    *spent = spent
+        .checked_add(sparse.real_size)
+        .filter(|&spent| spent <= budget)
+        .ok_or_else(|| {
+            Error::decompression("sparse output exceeds the size budget for this archive")
+        })?;
+    Ok(())
+}
+
+const SPARSE: &str = "sparse file";
+
+// `sparse` has passed `check_sparse`, so all ranges fit.
+fn expand_sparse<'a>(
+    sparse: &Sparse,
+    read: impl Fn(Range<usize>) -> Result<Cow<'a, [u8]>>,
+) -> Result<Vec<u8>> {
+    let mut out = zeroed_buffer(checked_output_size(sparse.real_size, SPARSE)?, SPARSE)?;
+    let mut source = sparse.data.start;
     for &(offset, len) in &sparse.map {
-        // Both ranges fit by the validation above.
-        let (chunk, rest) = source.split_at(len as usize);
-        out[offset as usize..(offset + len) as usize].copy_from_slice(chunk);
-        source = rest;
+        for piece in out[offset as usize..(offset + len) as usize].chunks_mut(PIECE) {
+            piece.copy_from_slice(&read(source..source + piece.len())?);
+            source += piece.len();
+        }
     }
     Ok(out)
 }
@@ -562,8 +624,8 @@ enum Flow {
     Damaged(Error),
 }
 
-struct Reader<'a> {
-    data: &'a [u8],
+struct Reader<'a, I> {
+    input: &'a I,
     pos: usize,
     // Set by the first header.
     layout: Option<Layout>,
@@ -571,17 +633,19 @@ struct Reader<'a> {
     // Complete members of any kind read so far.
     members: usize,
     pax_seen: bool,
-    global: PaxFields<'a>,
+    global: PaxFields,
     // Extension records waiting for the member they describe.
-    local: PaxFields<'a>,
-    long_name: Option<&'a [u8]>,
-    sparse_budget: u64,
-    // Bytes of entry paths still allowed. Every name comes from archive
-    // bytes of its own except a global pax path, which each member reuses.
-    name_budget: usize,
-    // The same for `directories` and `unlisted` together. None once it has
-    // run out, and which folders are empty is not known.
-    folder_budget: Option<usize>,
+    local: PaxFields,
+    long_name: Option<Vec<u8>>,
+    // Bytes that sparse files expand to.
+    sparse_bytes: u64,
+    // Bytes of entry paths, of which there may be as many as in the archive.
+    // Every name comes from archive bytes of its own except a global pax path,
+    // which each member reuses.
+    name_bytes: usize,
+    // The same for `directories` and `unlisted` together. None once there are
+    // too many, and which folders are empty is not known.
+    folder_bytes: Option<usize>,
     entries: Vec<TarEntry>,
     directories: Vec<String>,
     // Members that are not listed but do occupy their folder.
@@ -589,10 +653,10 @@ struct Reader<'a> {
     skipped: Skipped,
 }
 
-impl<'a> Reader<'a> {
-    fn new(data: &'a [u8]) -> Self {
+impl<'a, I: Input> Reader<'a, I> {
+    fn new(input: &'a I) -> Self {
         Self {
-            data,
+            input,
             pos: 0,
             layout: None,
             after_zero_block: false,
@@ -601,11 +665,9 @@ impl<'a> Reader<'a> {
             global: PaxFields::default(),
             local: PaxFields::default(),
             long_name: None,
-            sparse_budget: (data.len() as u64)
-                .saturating_mul(SPARSE_EXPANSION)
-                .clamp(SPARSE_FLOOR, crate::MAX_DECOMPRESSED_SIZE),
-            name_budget: data.len(),
-            folder_budget: Some(data.len()),
+            sparse_bytes: 0,
+            name_bytes: 0,
+            folder_bytes: Some(0),
             entries: Vec::new(),
             directories: Vec::new(),
             unlisted: Vec::new(),
@@ -614,11 +676,11 @@ impl<'a> Reader<'a> {
     }
 
     fn note_for_folders(&mut self, raw_path: &[u8], directory: bool) {
-        let Some(budget) = self.folder_budget else {
+        let Some(bytes) = self.folder_bytes else {
             return;
         };
-        self.folder_budget = budget.checked_sub(raw_path.len());
-        if self.folder_budget.is_none() {
+        self.folder_bytes = self.with_path(bytes, raw_path);
+        if self.folder_bytes.is_none() {
             self.directories = Vec::new();
             self.unlisted = Vec::new();
             return;
@@ -631,22 +693,24 @@ impl<'a> Reader<'a> {
         }
     }
 
-    // Member data of `size` bytes at `start` and the offset of the block
-    // after its padding. The padding of the last member may be missing.
-    fn body(&self, start: usize, size: u64) -> Option<(&'a [u8], usize)> {
-        let (end, next) = body_extent(start, size)?;
-        Some((self.data.get(start..end)?, next))
+    // The bytes of paths with this one, unless that is too many.
+    fn with_path(&self, bytes: usize, path: &[u8]) -> Option<usize> {
+        bytes
+            .checked_add(path.len())
+            .filter(|&bytes| bytes <= self.input.len())
     }
 
     fn next_member(&mut self) -> Result<Flow> {
-        let Some(block) = block_at(self.data, self.pos) else {
-            let rest = self.data.get(self.pos..).unwrap_or(&[]);
-            return Ok(if rest.iter().any(|&b| b != 0) {
+        let input = self.input;
+        let block = input.read_up_to(self.pos..self.pos.saturating_add(BLOCK))?;
+        if block.len() < BLOCK {
+            return Ok(if block.iter().any(|&b| b != 0) {
                 Flow::Damaged(malformed("truncated header block"))
             } else {
                 Flow::End
             });
-        };
+        }
+        let block = &*block;
         let header_end = self.pos.saturating_add(BLOCK);
 
         // Two zero blocks end the archive; a single one is passed over.
@@ -678,14 +742,19 @@ impl<'a> Reader<'a> {
             let Some(size) = header_size.filter(|&size| size <= MAX_EXTENSION_SIZE) else {
                 return Ok(Flow::Damaged(malformed("oversized extension record")));
             };
-            let Some((body, next)) = self.body(header_end, size) else {
+            let extent = body_extent(header_end, size);
+            let body = match &extent {
+                Some((end, _)) => input.read_up_to(header_end..*end)?,
+                None => Cow::Borrowed(&[][..]),
+            };
+            let Some((_, next)) = extent.filter(|_| body.len() as u64 == size) else {
                 return Ok(Flow::Damaged(malformed("truncated extension record")));
             };
             match typeflag {
-                b'g' => self.global.apply(body),
+                b'g' => self.global.apply(&body),
                 // Solaris writes pax records under 'X'.
-                b'x' | b'X' => self.local.apply(body),
-                b'L' => self.long_name = Some(until_nul(body)),
+                b'x' | b'X' => self.local.apply(&body),
+                b'L' => self.long_name = Some(until_nul(&body).to_vec()),
                 // 'K' is the long target of a link, and links are skipped.
                 _ => {}
             }
@@ -696,6 +765,7 @@ impl<'a> Reader<'a> {
         }
 
         let mut local = core::mem::take(&mut self.local);
+        let sparse_pairs = core::mem::take(&mut local.sparse_pairs);
         let long_name = self.long_name.take();
 
         let size = if has_member_data(typeflag, self.pax_seen) {
@@ -723,10 +793,11 @@ impl<'a> Reader<'a> {
             collect_sparse_slots(block, GNU_SPARSE_MAP, GNU_SPARSE_SLOTS, &mut gnu_map);
             let mut extended = block.get(GNU_SPARSE_EXTENDED).is_some_and(|&b| b != 0);
             while extended {
-                let Some(extension) = block_at(self.data, data_start) else {
+                let extension = input.read_up_to(data_start..data_start.saturating_add(BLOCK))?;
+                if extension.len() < BLOCK {
                     return Ok(Flow::Damaged(malformed("truncated sparse header")));
-                };
-                collect_sparse_slots(extension, 0, GNU_SPARSE_EXT_SLOTS, &mut gnu_map);
+                }
+                collect_sparse_slots(&extension, 0, GNU_SPARSE_EXT_SLOTS, &mut gnu_map);
                 extended = extension
                     .get(GNU_SPARSE_EXT_EXTENDED)
                     .is_some_and(|&b| b != 0);
@@ -734,12 +805,13 @@ impl<'a> Reader<'a> {
             }
         }
 
+        let global_path = self.global.path.clone();
         // Borrowed until the member is known to be listed: a global path can
         // be as long as the record limit and applies to every member.
         let header_name;
-        let raw_path = match effective(local.sparse_name, None)
-            .or_else(|| effective(local.path, self.global.path))
-            .or(long_name)
+        let raw_path = match effective(local.sparse_name.as_ref(), None)
+            .or_else(|| effective(local.path.as_deref(), global_path.as_deref()))
+            .or(long_name.as_deref())
         {
             Some(path) => path,
             None => {
@@ -751,12 +823,27 @@ impl<'a> Reader<'a> {
             }
         };
 
-        let Some((stored, next)) = self.body(data_start, size) else {
+        // Read before the end of the data is looked for, which lies after it.
+        let extent = body_extent(data_start, size);
+        let version = |field: &Option<Vec<u8>>| field.as_deref().and_then(parse_decimal);
+        let map_in_data = (typeflag != b'S'
+            && version(&local.sparse_major) == Some(1)
+            && version(&local.sparse_minor) == Some(0))
+        .then(|| sparse_map_in_data(input, &(data_start..extent?.0)));
+
+        // The padding of the last member may be missing.
+        let found = match extent {
+            // Nothing is there past the end, but nothing is missing either.
+            Some((end, _)) => size == 0 || input.reaches(end)?,
+            None => false,
+        };
+        let Some((end, next)) = extent.filter(|_| found) else {
             return Ok(Flow::Damaged(entry_error(
                 &String::from_utf8_lossy(raw_path),
                 "data is truncated",
             )));
         };
+        let stored = data_start..end;
         self.pos = next;
         self.members += 1;
 
@@ -778,14 +865,14 @@ impl<'a> Reader<'a> {
             return Ok(Flow::Continue);
         }
 
-        let Some(name_budget) = self.name_budget.checked_sub(raw_path.len()) else {
+        let Some(name_bytes) = self.with_path(self.name_bytes, raw_path) else {
             self.skipped.note(&Error::decompression(
                 "TAR entry names exceed the size budget for this archive",
             ));
             self.note_for_folders(raw_path, false);
             return Ok(Flow::Continue);
         };
-        self.name_budget = name_budget;
+        self.name_bytes = name_bytes;
         let path = String::from_utf8_lossy(raw_path).into_owned();
 
         let max_size = crate::MAX_DECOMPRESSED_SIZE;
@@ -802,18 +889,24 @@ impl<'a> Reader<'a> {
                 (Some(map), Some(real_size)) => Ok(Sparse {
                     map,
                     real_size,
-                    data: stored,
+                    data: stored.clone(),
                 }),
                 _ => Err(bad_sparse_map()),
             })
         } else {
-            pax_sparse(&mut local, stored)
+            pax_sparse(&local, sparse_pairs, stored.clone(), map_in_data)
         };
-        let file_data = match sparse {
-            None => stored.to_vec(),
+        let content = match sparse {
+            None => Content::Stored(stored),
             Some(sparse) => {
-                match sparse.and_then(|sparse| expand_sparse(&sparse, &mut self.sparse_budget)) {
-                    Ok(expanded) => expanded,
+                let budget = (input.len() as u64)
+                    .saturating_mul(SPARSE_EXPANSION)
+                    .clamp(SPARSE_FLOOR, crate::MAX_DECOMPRESSED_SIZE);
+                let checked = sparse.and_then(|sparse| {
+                    check_sparse(&sparse, budget, &mut self.sparse_bytes).map(|()| sparse)
+                });
+                match checked {
+                    Ok(sparse) => Content::Sparse(sparse),
                     Err(problem) => {
                         self.skipped.note(&entry_problem(&path, &problem));
                         self.note_for_folders(raw_path, false);
@@ -839,16 +932,17 @@ impl<'a> Reader<'a> {
 
         self.entries.push(TarEntry {
             path,
-            data: file_data,
+            content,
             metadata,
         });
         Ok(Flow::Continue)
     }
 }
 
-impl TarContainer {
-    pub fn from_bytes(data: &[u8], prefix: String, _depth: u32) -> Result<Self> {
-        let mut reader = Reader::new(data);
+impl Listing {
+    // Reads forward only.
+    pub(crate) fn read<I: Input>(input: &I, prefix: String) -> Result<Self> {
+        let mut reader = Reader::new(input);
         loop {
             match reader.next_member()? {
                 Flow::Continue => {}
@@ -861,7 +955,7 @@ impl TarContainer {
                     }
                     reader.skipped.note(&problem);
                     // What follows may lie in any folder.
-                    reader.folder_budget = None;
+                    reader.folder_bytes = None;
                     break;
                 }
             }
@@ -870,19 +964,21 @@ impl TarContainer {
             mut entries,
             directories,
             unlisted,
-            folder_budget,
+            folder_bytes,
             skipped,
             ..
         } = reader;
 
-        // Sort for consistent ordering
-        entries.sort_by(|a, b| a.path.cmp(&b.path));
+        // Sort for consistent ordering, unless going back means decoding again.
+        if input.as_slice().is_some() {
+            entries.sort_by(|a, b| a.path.cmp(&b.path));
+        }
 
         let path_index =
             crate::formats::PathIndex::new(entries.iter().map(|entry| entry.path.as_str()));
 
         let mut skipped = skipped.into_message();
-        let empty_directories = if folder_budget.is_some() {
+        let empty_directories = if folder_bytes.is_some() {
             crate::formats::empty_directories(
                 &directories,
                 entries
@@ -908,53 +1004,142 @@ impl TarContainer {
         })
     }
 
-    fn entry_path(&self, entry_path: &str) -> String {
-        format!("{}/{}", self.prefix, sanitize_archive_path(entry_path))
+    fn entry(&self, path: &str) -> Option<&TarEntry> {
+        self.path_index.find(path).map(|index| &self.entries[index])
     }
 }
 
-impl Container for TarContainer {
+impl TarEntry {
+    #[cfg(feature = "dos")]
+    const fn size(&self) -> u64 {
+        match &self.content {
+            Content::Stored(data) => (data.end - data.start) as u64,
+            Content::Sparse(sparse) => sparse.real_size,
+        }
+    }
+
+    fn read<'a>(
+        &self,
+        read: impl Fn(Range<usize>) -> Result<Cow<'a, [u8]>>,
+    ) -> Result<Cow<'a, [u8]>> {
+        match &self.content {
+            Content::Stored(data) if data.is_empty() => Ok(Cow::Borrowed(&[])),
+            Content::Stored(data) => read(data.clone()),
+            Content::Sparse(sparse) => expand_sparse(sparse, read).map(Cow::Owned),
+        }
+    }
+}
+
+impl<I: Input> TarContainer<I> {
+    pub fn from_bytes(input: I, prefix: String, _depth: u32) -> Result<Self> {
+        let listing = Listing::read(&input, prefix)?;
+        Ok(Self::with_listing(input, Arc::new(listing)))
+    }
+
+    // `listing` has been read from the same content.
+    pub(crate) fn with_listing(input: I, listing: Arc<Listing>) -> Self {
+        Self {
+            input,
+            listing,
+            unreadable: Locked::default(),
+        }
+    }
+
+    fn note(&self, path: &str, problem: &Error) {
+        let problem = entry_problem(path, problem);
+        self.unreadable.with(|unreadable| unreadable.note(&problem));
+    }
+}
+
+impl<I: Input> Container for TarContainer<I> {
     fn prefix(&self) -> &str {
-        &self.prefix
+        &self.listing.prefix
     }
 
     fn visit(&self, visitor: &mut dyn FnMut(&Entry<'_>) -> Result<bool>) -> Result<()> {
-        for entry in &self.entries {
-            let full_path = self.entry_path(&entry.path);
-            let e = entry.metadata.as_ref().map_or_else(
-                || Entry::new(&full_path, &self.prefix, &entry.data),
-                |meta| Entry::new(&full_path, &self.prefix, &entry.data).with_metadata(meta),
-            );
-            visitor(&e)?;
+        self.unreadable
+            .with(|unreadable| *unreadable = Skipped::default());
+        let prefix = &self.listing.prefix;
+        for entry in &self.listing.entries {
+            let data = match entry.read(|range| self.input.read(range)) {
+                Ok(data) => data,
+                Err(problem) => {
+                    self.note(&entry.path, &problem);
+                    continue;
+                }
+            };
+            let path = format!("{prefix}/{}", sanitize_archive_path(&entry.path));
+            let mut visited = Entry::new(&path, prefix, &data);
+            visited.metadata = entry.metadata.as_ref();
+            visitor(&visited)?;
         }
         Ok(())
     }
 
     fn empty_directories(&self) -> &[String] {
-        &self.empty_directories
+        &self.listing.empty_directories
     }
 
     fn skipped_entries(&self) -> Option<String> {
-        self.skipped.clone()
+        let unreadable = self.unreadable.with(|unreadable| unreadable.message());
+        match (self.listing.skipped.clone(), unreadable) {
+            (Some(skipped), Some(unreadable)) => Some(format!("{skipped}; {unreadable}")),
+            (skipped, unreadable) => skipped.or(unreadable),
+        }
     }
 
     fn info(&self) -> ContainerInfo {
         ContainerInfo {
-            path: self.prefix.clone(),
+            path: self.listing.prefix.clone(),
             format: ContainerFormat::Tar,
-            entry_count: Some(self.entries.len()),
+            entry_count: Some(self.listing.entries.len()),
         }
     }
 
+    // Sparse files are not there as a whole.
     fn get_file(&self, path: &str) -> Option<&[u8]> {
-        self.path_index
-            .find(path)
-            .map(|index| self.entries[index].data.as_slice())
+        match &self.listing.entry(path)?.content {
+            Content::Stored(data) if data.is_empty() => Some(&[]),
+            Content::Stored(data) => self.input.as_slice()?.get(data.clone()),
+            Content::Sparse(_) => None,
+        }
+    }
+
+    #[cfg(any(feature = "macintosh", feature = "dos"))]
+    fn read_file(&self, path: &str) -> Option<Cow<'_, [u8]>> {
+        let entry = self.listing.entry(path)?;
+        entry
+            .read(|range| self.input.lookup(range))
+            .map_err(|problem| self.note(path, &problem))
+            .ok()
+    }
+
+    #[cfg(any(feature = "macintosh", feature = "dos"))]
+    fn has_file(&self, path: &str) -> bool {
+        self.listing.entry(path).is_some()
+    }
+
+    #[cfg(feature = "dos")]
+    fn read_cue_file(&self, sheet: &str, name: &str, limit: u64) -> Option<Cow<'_, [u8]>> {
+        let path = match sheet.rsplit_once('/') {
+            Some((directory, _)) => format!("{directory}/{name}"),
+            None => name.into(),
+        };
+        (self.listing.entry(&path)?.size() <= limit).then(|| self.read_file(&path))?
+    }
+
+    #[cfg(feature = "dos")]
+    fn replay_matches(&self, path: &str, data: &[u8]) -> bool {
+        match self.get_file(path) {
+            Some(stored) if !data.is_empty() => core::ptr::eq(stored, data),
+            // Such data has no place, so the name must be that of one file.
+            _ => self.listing.path_index.is_alone(path),
+        }
     }
 
     #[cfg(any(feature = "macintosh", feature = "dos"))]
     fn sibling_key(&self, path: &str) -> String {
-        self.path_index.key(path)
+        self.listing.path_index.key(path)
     }
 }
 
@@ -991,8 +1176,8 @@ mod tests {
     fn extracts_entry() {
         let archive = tar_archive("hello.txt", b"hello tar", 9);
         let container = TarContainer::from_bytes(&archive, "a.tar".into(), 0).unwrap();
-        assert_eq!(container.entries.len(), 1);
-        assert_eq!(container.entries[0].data, b"hello tar");
+        assert_eq!(container.listing.entries.len(), 1);
+        assert_eq!(listing(&container)[0].1, b"hello tar");
     }
 
     #[test]
@@ -1000,7 +1185,7 @@ mod tests {
         let data: Vec<u8> = (0..PREALLOC_LIMIT + 4096).map(|i| i as u8).collect();
         let archive = tar_archive("big.bin", &data, data.len() as u64);
         let container = TarContainer::from_bytes(&archive, "a.tar".into(), 0).unwrap();
-        assert_eq!(container.entries[0].data, data);
+        assert_eq!(listing(&container)[0].1, data);
     }
 
     // Header as NeXT's Installer wrote it: space-padded octal, 225-byte names.
@@ -1069,7 +1254,7 @@ mod tests {
         let mut data = next_member("./a", 0, "", b"a");
         data.extend(tar_archive("b", b"b", 1));
         let tar = TarContainer::from_bytes(&data, "a.tar".into(), 0).unwrap();
-        assert_eq!(tar.entries.len(), 1);
+        assert_eq!(tar.listing.entries.len(), 1);
         assert!(tar.skipped_entries().unwrap().contains("checksum"));
 
         let data = next_member("./a", b'S', "", b"a");
@@ -1082,9 +1267,8 @@ mod tests {
         let archive = tar_archive("bomb.bin", b"tiny", 0o77_777_777_777);
         match TarContainer::from_bytes(&archive, "a.tar".into(), 0) {
             Ok(container) => {
-                for entry in &container.entries {
-                    assert!(entry.data.len() <= archive.len());
-                    assert!(entry.data.capacity() <= PREALLOC_LIMIT);
+                for (_, data) in listing(&container) {
+                    assert!(data.len() <= archive.len());
                 }
             }
             Err(err) => assert!(
@@ -1164,15 +1348,23 @@ mod tests {
         out
     }
 
-    fn open(data: &[u8]) -> TarContainer {
-        TarContainer::from_bytes(data, "a.tar".into(), 0).unwrap()
+    fn open(data: &[u8]) -> TarContainer<Vec<u8>> {
+        TarContainer::from_bytes(data.to_vec(), "a.tar".into(), 0).unwrap()
     }
 
-    fn listing(container: &TarContainer) -> Vec<(&str, &[u8])> {
+    fn listing<I: Input>(container: &TarContainer<I>) -> Vec<(&str, &[u8])> {
         container
+            .listing
             .entries
             .iter()
-            .map(|e| (e.path.as_str(), e.data.as_slice()))
+            .map(|e| {
+                let data = match e.read(|range| container.input.read(range)).unwrap() {
+                    Cow::Borrowed(data) => data,
+                    // Sparse files are not stored as a whole.
+                    Cow::Owned(data) => &*data.leak(),
+                };
+                (e.path.as_str(), data)
+            })
             .collect()
     }
 
@@ -1600,7 +1792,7 @@ mod tests {
             listing(&container),
             [("old/a.txt", b"seventh field".as_slice())]
         );
-        let mode = container.entries[0].metadata.as_ref().unwrap();
+        let mode = container.listing.entries[0].metadata.as_ref().unwrap();
         assert_eq!(mode.mode.as_deref(), Some("-rwxr-xr-x"));
         assert_eq!(container.skipped_entries(), None);
     }
@@ -1625,7 +1817,10 @@ mod tests {
         header[345..500].copy_from_slice(prefix.as_bytes());
         seal(&mut header);
         let container = open(&archive(&[header.to_vec()]));
-        assert_eq!(container.entries[0].path, format!("{prefix}/{name}"));
+        assert_eq!(
+            container.listing.entries[0].path,
+            format!("{prefix}/{name}")
+        );
     }
 
     #[test]
@@ -1636,7 +1831,7 @@ mod tests {
         header[345..356].copy_from_slice(b"14000000000");
         seal(&mut header);
         let container = open(&archive(&[header.to_vec()]));
-        assert_eq!(container.entries[0].path, "name.txt");
+        assert_eq!(container.listing.entries[0].path, "name.txt");
     }
 
     #[test]
@@ -1648,7 +1843,10 @@ mod tests {
         header[508..512].copy_from_slice(b"tar\0");
         seal(&mut header);
         let container = open(&archive(&[header.to_vec()]));
-        assert_eq!(container.entries[0].path, format!("{prefix}/name.txt"));
+        assert_eq!(
+            container.listing.entries[0].path,
+            format!("{prefix}/name.txt")
+        );
     }
 
     #[test]
@@ -1657,7 +1855,7 @@ mod tests {
         header[3] = 0xe9;
         seal(&mut header);
         let container = open(&archive(&[header.to_vec()]));
-        assert_eq!(container.entries[0].path, "caf\u{fffd}");
+        assert_eq!(container.listing.entries[0].path, "caf\u{fffd}");
     }
 
     #[test]
@@ -1668,7 +1866,7 @@ mod tests {
         let signed: i32 = header.iter().map(|&b| i32::from(b as i8)).sum();
         header[148..155].copy_from_slice(format!("{signed:06o}\0").as_bytes());
         assert!(checksum_matches(&header, CHECKSUM.0));
-        assert_eq!(open(&archive(&[header.to_vec()])).entries.len(), 1);
+        assert_eq!(open(&archive(&[header.to_vec()])).listing.entries.len(), 1);
     }
 
     #[test]
@@ -1744,7 +1942,7 @@ mod tests {
             pax(b'x', &[("path", b"first"), ("path", b"second")]),
             member("header", b'0', b""),
         ]);
-        assert_eq!(open(&data).entries[0].path, "second");
+        assert_eq!(open(&data).listing.entries[0].path, "second");
     }
 
     #[test]
@@ -1916,7 +2114,7 @@ mod tests {
         // Cut inside the second header.
         data.truncate(1024 + 100);
         let container = open(&data);
-        assert_eq!(container.entries.len(), 1);
+        assert_eq!(container.listing.entries.len(), 1);
         assert!(container.skipped_entries().is_some());
     }
 
@@ -1961,14 +2159,14 @@ mod tests {
         let mut data = member("a.txt", b'0', b"a");
         data.extend_from_slice(&[0u8; 512]);
         data.extend(archive(&[member("b.txt", b'0', b"b")]));
-        assert_eq!(open(&data).entries.len(), 2);
+        assert_eq!(open(&data).listing.entries.len(), 2);
     }
 
     #[test]
     fn empty_archives() {
-        assert!(open(&[]).entries.is_empty());
-        assert!(open(&[0u8; 1024]).entries.is_empty());
-        assert!(open(&[0u8; 10240]).entries.is_empty());
+        assert!(open(&[]).listing.entries.is_empty());
+        assert!(open(&[0u8; 1024]).listing.entries.is_empty());
+        assert!(open(&[0u8; 10240]).listing.entries.is_empty());
         assert!(TarContainer::from_bytes(&[1u8; 100], "a.tar".into(), 0).is_err());
     }
 
@@ -1985,10 +2183,10 @@ mod tests {
             .map(|(i, data)| member(&format!("file{i}"), b'0', data))
             .collect();
         let container = open(&archive(&members));
-        assert_eq!(container.entries.len(), sizes.len());
+        assert_eq!(container.listing.entries.len(), sizes.len());
         for (i, data) in contents.iter().enumerate() {
-            assert_eq!(container.entries[i].path, format!("file{i}"));
-            assert_eq!(&container.entries[i].data, data, "size {}", data.len());
+            assert_eq!(container.listing.entries[i].path, format!("file{i}"));
+            assert_eq!(listing(&container)[i].1, data, "size {}", data.len());
         }
         assert_eq!(container.skipped_entries(), None);
     }
@@ -2032,7 +2230,7 @@ mod tests {
         header[100..108].copy_from_slice(b"rwxrwxr\0");
         seal(&mut header);
         let container = open(&archive(&[header.to_vec()]));
-        let metadata = container.entries[0].metadata.as_ref();
+        let metadata = container.listing.entries[0].metadata.as_ref();
         assert!(metadata.is_none_or(|metadata| metadata.mode.is_none()));
     }
 
@@ -2048,7 +2246,7 @@ mod tests {
         members.push(pax(b'x', &[("mtime", b"1794487049.426751149")]));
         members.push(extended.to_vec());
         let container = open(&archive(&members));
-        let modified = |index: usize| container.entries[index].metadata.as_ref()?.modified;
+        let modified = |index: usize| container.listing.entries[index].metadata.as_ref()?.modified;
         assert_eq!(modified(0), Some(Timestamp::utc(0o7_346_545_000)));
         assert_eq!(modified(1), Some(Timestamp::utc(1_794_487_049)));
 
@@ -2067,7 +2265,8 @@ mod tests {
         members.extend((0..1024).map(|i| member(&format!("file-{i}"), b'0', b"")));
         let blob = archive(&members);
         PAX_TIME_PARSES.with(|calls| calls.set(0));
-        let entries = open(&blob).entries;
+        let container = open(&blob);
+        let entries = &container.listing.entries;
         assert_eq!(entries.len(), 1024);
         assert!(entries.iter().all(|entry| {
             entry
@@ -2091,7 +2290,8 @@ mod tests {
             member("c", b'0', b""),
             member("d", b'0', b""),
         ]);
-        let entries = open(&blob).entries;
+        let container = open(&blob);
+        let entries = &container.listing.entries;
         let modified = |i: usize| entries[i].metadata.as_ref().unwrap().modified;
         assert_eq!(modified(0), Some(Timestamp::utc(-7)));
         assert_eq!(modified(1), modified(2));
@@ -2401,20 +2601,23 @@ mod tests {
             (vec![(0, 1)], b"ab"),
             (vec![(6, 1)], b"a"),
         ] {
-            let mut budget = 6;
+            let mut spent = 0;
             let invalid = Sparse {
                 map,
                 real_size: 6,
-                data: stored,
+                data: 0..stored.len(),
             };
-            assert!(expand_sparse(&invalid, &mut budget).is_err());
+            assert!(check_sparse(&invalid, 6, &mut spent).is_err());
             let valid = Sparse {
                 map: vec![(2, 1), (6, 0)],
                 real_size: 6,
-                data: b"x",
+                data: 0..1,
             };
-            assert_eq!(expand_sparse(&valid, &mut budget).unwrap(), b"\0\0x\0\0\0");
-            assert_eq!(budget, 0);
+            check_sparse(&valid, 6, &mut spent).unwrap();
+            assert_eq!(spent, 6);
+            let data = expand_sparse(&valid, |range| b"x".read(range)).unwrap();
+            assert_eq!(data, b"\0\0x\0\0\0");
+            assert!(check_sparse(&valid, 6, &mut spent).is_err());
         }
     }
 
@@ -2442,11 +2645,11 @@ mod tests {
         ]);
         assert_eq!(data.len(), 6144);
         let container = open(&data);
-        assert_eq!(container.entries.len(), 2);
-        assert_eq!(container.entries[0].path, "one.bin");
-        assert_eq!(container.entries[0].data.len(), 768 * 1024 * 1024);
-        assert_eq!(&container.entries[0].data[..5], b"data\0");
-        assert_eq!(container.entries[1].path, "z.txt");
+        assert_eq!(container.listing.entries.len(), 2);
+        assert_eq!(container.listing.entries[0].path, "one.bin");
+        assert_eq!(listing(&container)[0].1.len(), 768 * 1024 * 1024);
+        assert_eq!(&listing(&container)[0].1[..5], b"data\0");
+        assert_eq!(container.listing.entries[1].path, "z.txt");
         let message = container.skipped_entries().unwrap();
         assert!(message.contains("'two.bin'"), "{message}");
         assert!(message.contains("budget"), "{message}");
@@ -2459,9 +2662,9 @@ mod tests {
         members.extend((0..300).map(|i| member(&format!("f{i}"), b'0', b"")));
         let data = archive(&members);
         let container = open(&data);
-        let held: usize = container.entries.iter().map(|e| e.path.len()).sum();
+        let held: usize = container.listing.entries.iter().map(|e| e.path.len()).sum();
         assert!(held <= data.len(), "{held} path bytes from {}", data.len());
-        assert_eq!(container.entries.len(), data.len() / long.len());
+        assert_eq!(container.listing.entries.len(), data.len() / long.len());
         let message = container.skipped_entries().unwrap();
         assert!(message.contains("names exceed"), "{message}");
         assert!(message.len() < 200, "{message}");
@@ -2470,7 +2673,7 @@ mod tests {
         let mut members = vec![pax(b'g', &[("path", b"same")])];
         members.extend((0..300).map(|i| member(&format!("f{i}"), b'0', b"")));
         let container = open(&archive(&members));
-        assert_eq!(container.entries.len(), 300);
+        assert_eq!(container.listing.entries.len(), 300);
         assert_eq!(container.skipped_entries(), None);
     }
 
@@ -2481,7 +2684,7 @@ mod tests {
         let mut members = vec![pax(b'g', &[("path", &long)])];
         members.extend((0..300).map(|i| member(&format!("d{i}"), b'5', b"")));
         let container = open(&archive(&members));
-        assert!(container.entries.is_empty());
+        assert!(container.listing.entries.is_empty());
         assert!(container.empty_directories().is_empty());
         let message = container.skipped_entries().unwrap();
         assert!(message.contains("folder names exceed"), "{message}");
@@ -2498,7 +2701,7 @@ mod tests {
                     member("hollow/", b'5', b""),
                     member(name, typeflag, b""),
                 ]));
-                assert!(container.entries.is_empty());
+                assert!(container.listing.entries.is_empty());
                 assert_eq!(container.empty_directories(), ["hollow"], "{name}");
                 assert_eq!(container.skipped_entries(), None);
             }
@@ -2522,7 +2725,7 @@ mod tests {
         ));
         members.push(member("dir/sparse", b'0', b"ab"));
         let container = open(&archive(&members));
-        assert!(container.entries.is_empty());
+        assert!(container.listing.entries.is_empty());
         assert_eq!(container.empty_directories(), ["hollow"]);
         let message = container.skipped_entries().unwrap();
         assert!(!message.contains("empty folders"), "{message}");
@@ -2619,11 +2822,11 @@ mod tests {
         ]);
         let container = open(&data);
         assert_eq!(container.skipped_entries(), None);
-        let sparse = &container.entries[1];
-        assert_eq!(sparse.path, "sparse.bin");
-        assert_eq!(sparse.data.len(), real_size);
+        let (path, data) = listing(&container)[1];
+        assert_eq!(path, "sparse.bin");
+        assert_eq!(data.len(), real_size);
         for (at, run) in runs {
-            assert_eq!(&sparse.data[at..at + run.len()], run);
+            assert_eq!(&data[at..at + run.len()], run);
         }
     }
 
@@ -2639,12 +2842,12 @@ mod tests {
         let data = blank(b"16777216");
         assert_eq!(data.len(), 2560);
         let container = open(&data);
-        assert_eq!(container.entries[0].data.len(), 16 * 1024 * 1024);
+        assert_eq!(listing(&container)[0].1.len(), 16 * 1024 * 1024);
         assert_eq!(container.skipped_entries(), None);
 
         // One byte over the floor.
         let container = open(&blank(b"1073741825"));
-        assert!(container.entries.is_empty());
+        assert!(container.listing.entries.is_empty());
         let message = container.skipped_entries().unwrap();
         assert_eq!(
             message,
@@ -2688,7 +2891,7 @@ mod tests {
                 ("empty", b"".as_slice()),
             ]
         );
-        let mode = container.entries[1].metadata.as_ref().unwrap();
+        let mode = container.listing.entries[1].metadata.as_ref().unwrap();
         assert_eq!(mode.mode.as_deref(), Some("-rw-r-----"));
         assert_eq!(container.skipped_entries(), None);
     }
@@ -2738,7 +2941,7 @@ mod tests {
                 ("sub/a.txt", b"bsdtar a\n".as_slice()),
             ]
         );
-        let mode = container.entries[0].metadata.as_ref().unwrap();
+        let mode = container.listing.entries[0].metadata.as_ref().unwrap();
         assert_eq!(mode.mode.as_deref(), Some("-rw-r--r--"));
     }
 
@@ -2758,13 +2961,13 @@ mod tests {
     fn bsdtar_pax_sparse_archive() {
         let container = open(&BSD_PAX_SPARSE.bytes());
         assert_eq!(container.skipped_entries(), None);
-        assert_eq!(container.entries.len(), 2);
-        let sparse = &container.entries[0];
-        assert_eq!(sparse.path, "sparse.bin");
-        assert_eq!(sparse.data.len(), 4 << 20);
-        assert_eq!(&sparse.data[1 << 20..(1 << 20) + 2], b"AB");
-        assert_eq!(&sparse.data[3 << 20..(3 << 20) + 2], b"CD");
-        assert_eq!(sparse.data.iter().filter(|&&b| b != 0).count(), 4);
-        assert_eq!(container.entries[1].path, "sub/a.txt");
+        assert_eq!(container.listing.entries.len(), 2);
+        let (path, data) = listing(&container)[0];
+        assert_eq!(path, "sparse.bin");
+        assert_eq!(data.len(), 4 << 20);
+        assert_eq!(&data[1 << 20..(1 << 20) + 2], b"AB");
+        assert_eq!(&data[3 << 20..(3 << 20) + 2], b"CD");
+        assert_eq!(data.iter().filter(|&&b| b != 0).count(), 4);
+        assert_eq!(container.listing.entries[1].path, "sub/a.txt");
     }
 }

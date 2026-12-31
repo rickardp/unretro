@@ -152,6 +152,31 @@ fn edits_are_staged_written_and_leave_other_records_alone() {
     }
 }
 
+// Of the names of the linked file.
+fn link_counts(archive: &[u8]) -> Vec<usize> {
+    let names = ["docs/first\0", "docs/second\0", "docs/third\0"];
+    let found = names.iter().filter_map(|name| {
+        archive
+            .windows(name.len())
+            .position(|window| window == name.as_bytes())
+    });
+    found
+        .map(|at| {
+            let digits = |from: usize, len: usize, radix| {
+                let digits = std::str::from_utf8(&archive[from..from + len]).unwrap();
+                usize::from_str_radix(digits, radix).unwrap()
+            };
+            if archive.starts_with(b"070701") {
+                digits(at - 110 + 38, 8, 16)
+            } else if archive.starts_with(b"070707") {
+                digits(at - 76 + 36, 6, 8)
+            } else {
+                usize::from(archive[at - 26 + 12])
+            }
+        })
+        .collect()
+}
+
 #[test]
 fn data_shared_by_links_outlives_any_of_them() {
     let names = ["docs/first", "docs/second", "docs/third"];
@@ -170,6 +195,8 @@ fn data_shared_by_links_outlives_any_of_them() {
             }
             let out = tx.commit_bytes().unwrap();
             assert_eq!(read(&out), expected, "{mask}");
+            let left = names.iter().filter(|name| expected.contains_key(**name));
+            assert_eq!(link_counts(&out), vec![left.clone().count(); left.count()]);
             // Another edit starts from what is left.
             let mut tx = edit(&out);
             if let Some(name) = names.iter().find(|name| expected.contains_key(**name)) {
@@ -197,6 +224,41 @@ fn data_shared_by_links_outlives_any_of_them() {
         tx.replace(names[1], b"x").unwrap();
         assert_eq!(read(&tx.commit_bytes().unwrap())[names[1]], b"x");
     }
+    // A count that is too low does not cut off the names left.
+    let short = |name, data| newc("070701", name, 0o100_644, 7, 2, data);
+    let source = [short("a", b""), short("b", b""), short("c", b"data"), end()].concat();
+    let mut tx = edit(&source);
+    tx.delete("a").unwrap();
+    let files = read(&tx.commit_bytes().unwrap());
+    assert_eq!(
+        (&files["b"][..], &files["c"][..]),
+        (&b"data"[..], &b"data"[..])
+    );
+    // More names than a count can hold.
+    let mut source = Vec::new();
+    for i in 0..0o1_000_002 {
+        let name = format!("{i}\0");
+        let head = format!(
+            "070707{0:06o}{0:06o}{1:06o}{0:06o}{0:06o}{2:06o}{0:06o}{0:011o}{3:06o}{0:011o}",
+            0,
+            0o100_644,
+            2,
+            name.len()
+        );
+        source.extend(head.as_bytes());
+        source.extend(name.as_bytes());
+    }
+    source.extend(
+        format!(
+            "070707{:035}1{:06}{:011}{:06o}{:011}TRAILER!!!\0",
+            0, 0, 0, 11, 0
+        )
+        .as_bytes(),
+    );
+    let mut tx = edit(&source);
+    tx.delete("0").unwrap();
+    let out = tx.commit_bytes().unwrap();
+    assert_eq!(&out[36..42], b"777777");
     // The data may come first.
     let link = |name, data| newc("070701", name, 0o100_644, 7, 2, data);
     let source = [link("a", b"data"), link("b", b""), end()].concat();

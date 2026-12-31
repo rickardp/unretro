@@ -3,6 +3,8 @@
 #[cfg(feature = "edit")]
 pub(crate) mod edit;
 
+#[cfg(feature = "common")]
+use crate::Streamed;
 use crate::compat::{String, Vec, format};
 use crate::error::{Error, Result};
 use crate::format::ContainerFormat;
@@ -10,6 +12,8 @@ use crate::sanitize_path_component;
 use crate::{Container, ContainerInfo, Entry, Metadata};
 
 use super::lzma::{LzmaProps, lzma_alone_decode};
+#[cfg(feature = "common")]
+use super::pieces::Wrapped;
 use super::xz_decode::xz_decode;
 
 const MAGIC: [u8; 6] = [0xFD, b'7', b'z', b'X', b'Z', 0x00];
@@ -30,70 +34,214 @@ pub fn is_lzma_file(data: &[u8]) -> bool {
     data.len() >= 18 && LzmaProps::from_byte(data[0]).is_ok() && data[13] == 0
 }
 
+// A file with neither format's signature is reported as a bad xz file.
+fn is_legacy(data: &[u8]) -> bool {
+    !is_xz_file(data) && is_lzma_file(data)
+}
+
+fn legacy_trailing_data() -> Error {
+    Error::decompression("lzma: data after the end of the stream")
+}
+
+fn decode(data: &[u8]) -> Result<Vec<u8>> {
+    if !is_legacy(data) {
+        return Ok(xz_decode(data, 0, crate::MAX_DECOMPRESSED_SIZE)?.data);
+    }
+    let decoded = lzma_alone_decode(data, crate::MAX_DECOMPRESSED_SIZE)?;
+    if decoded.consumed != data.len() {
+        return Err(legacy_trailing_data());
+    }
+    Ok(decoded.data)
+}
+
+#[cfg(feature = "common")]
+pub(crate) use in_pieces::Xz;
+
+#[cfg(feature = "common")]
+mod in_pieces {
+    use super::super::lzma::{LzmaStream, lzma_parse_props};
+    use super::super::pieces::{Codec, Pieces};
+    use super::super::xz_decode::pieces::{StreamMark, Streams};
+    use super::{Error, Result, Vec, is_legacy, legacy_trailing_data};
+    use crate::compat::Box;
+
+    pub(crate) struct Xz;
+
+    impl Codec for Xz {
+        type Mark = StreamMark;
+        type Pieces<'a> = Either<'a>;
+
+        // Only the start of a block is a place to resume from.
+        const SPACING: u64 = 1024 * 1024;
+        const MARKS: usize = 16 * 1024;
+
+        fn decode(data: &[u8]) -> Result<Vec<u8>> {
+            super::decode(data)
+        }
+    }
+
+    pub(crate) enum Either<'a> {
+        Xz(Streams<'a>),
+        Legacy(Legacy<'a>),
+    }
+
+    impl<'a> Pieces<'a> for Either<'a> {
+        type Mark = StreamMark;
+
+        fn start(data: &'a [u8]) -> Self {
+            if is_legacy(data) {
+                Self::Legacy(Legacy {
+                    data,
+                    stream: None,
+                    piece: Vec::new(),
+                })
+            } else {
+                Self::Xz(Streams::start(data))
+            }
+        }
+
+        fn resume(data: &'a [u8], mark: &StreamMark) -> Result<Self> {
+            Streams::resume(data, mark).map(Self::Xz)
+        }
+
+        fn next(&mut self) -> Result<Option<&[u8]>> {
+            match self {
+                Self::Xz(streams) => streams.next(),
+                Self::Legacy(legacy) => legacy.next(),
+            }
+        }
+
+        fn mark(&self) -> Option<StreamMark> {
+            match self {
+                Self::Xz(streams) => streams.mark(),
+                // Would take a copy of the dictionary.
+                Self::Legacy(_) => None,
+            }
+        }
+    }
+
+    // A `.lzma` file.
+    pub(crate) struct Legacy<'a> {
+        // What is not decoded yet, with the header at the start.
+        data: &'a [u8],
+        stream: Option<Box<LzmaStream>>,
+        piece: Vec<u8>,
+    }
+
+    impl Legacy<'_> {
+        fn next(&mut self) -> Result<Option<&[u8]>> {
+            let stream = if let Some(stream) = &mut self.stream {
+                stream
+            } else {
+                let (props, dict_size) = lzma_parse_props(self.data)?;
+                let header = self.data.split_at_checked(5);
+                let Some((size, rest)) = header.and_then(|(_, rest)| rest.split_first_chunk())
+                else {
+                    return Err(Error::decompression("lzma: header is truncated"));
+                };
+                self.data = rest;
+                let size = Some(u64::from_le_bytes(*size)).filter(|&size| size != u64::MAX);
+                let stream = LzmaStream::new(props, u64::from(dict_size), size)?;
+                self.stream
+                    .insert(Box::new(stream.with_strict_distances(dict_size)))
+            };
+            if stream.ended() {
+                return if self.data.is_empty() {
+                    Ok(None)
+                } else {
+                    Err(legacy_trailing_data())
+                };
+            }
+            self.piece.clear();
+            let used = stream.next(self.data, true, &mut self.piece)?;
+            self.data = &self.data[used..];
+            Ok(Some(&self.piece))
+        }
+    }
+}
+
+// Archives are read in pieces only by the readers of `common`.
+#[cfg(not(feature = "common"))]
+struct Wrapped<C, D>(Vec<u8>, core::marker::PhantomData<fn(C, D)>);
+
+#[cfg(not(feature = "common"))]
+struct Xz;
+
+#[cfg(not(feature = "common"))]
+impl<D: AsRef<[u8]>> Wrapped<Xz, D> {
+    fn open(data: D, _path: &str, _in_pieces: bool) -> Result<Self> {
+        decode(data.as_ref()).map(|content| Self(content, core::marker::PhantomData))
+    }
+
+    fn whole(&self) -> Result<crate::compat::Cow<'_, [u8]>> {
+        Ok(crate::compat::Cow::Borrowed(&self.0))
+    }
+}
+
 /// Container for xz-compressed and legacy `.lzma` files.
 ///
 /// Both wrap a single file, so this yields at most one entry.
-pub struct XzContainer {
+pub struct XzContainer<D> {
     /// Display path prefix.
     prefix: String,
-    /// Inner filename (derived from outer name minus .xz).
-    inner_name: String,
-    /// Decompressed data.
-    data: Vec<u8>,
+    /// Path of the entry, named like the file without .xz.
+    path: String,
+    content: Wrapped<Xz, D>,
     method: &'static str,
 }
 
-impl XzContainer {
+impl<D: AsRef<[u8]> + Send + Sync> XzContainer<D> {
     /// Open an xz file, or a legacy `.lzma` file when the xz magic is absent.
     ///
     /// Concatenated xz streams are decoded as one file. Bytes after the last
-    /// stream other than xz stream padding are an error.
+    /// stream other than xz stream padding are an error. With `in_pieces` and
+    /// the `common` feature, a large archive in the file is not held in memory.
     pub fn from_bytes(
-        data: &[u8],
+        data: D,
         prefix: String,
         inner_name: String,
-        _depth: u32,
+        in_pieces: bool,
     ) -> Result<Self> {
-        let (decompressed, method) = if is_xz_file(data) || !is_lzma_file(data) {
-            let decoded = xz_decode(data, 0, crate::MAX_DECOMPRESSED_SIZE)?;
-            (decoded.data, "lzma2")
+        let path = format!("{prefix}/{}", sanitize_path_component(&inner_name));
+        let method = if is_legacy(data.as_ref()) {
+            "lzma"
         } else {
-            let decoded = lzma_alone_decode(data, crate::MAX_DECOMPRESSED_SIZE)?;
-            if decoded.consumed != data.len() {
-                return Err(Error::decompression(
-                    "lzma: data after the end of the stream",
-                ));
-            }
-            (decoded.data, "lzma")
+            "lzma2"
         };
         Ok(Self {
+            content: Wrapped::open(data, &path, in_pieces)?,
             prefix,
-            inner_name,
-            data: decompressed,
+            path,
             method,
         })
     }
 
-    fn entry_path(&self) -> String {
-        format!(
-            "{}/{}",
-            self.prefix,
-            sanitize_path_component(&self.inner_name)
-        )
+    fn metadata(&self) -> Metadata {
+        Metadata::new().with_compression_method(self.method)
     }
 }
 
-impl Container for XzContainer {
+impl<D: AsRef<[u8]> + Send + Sync> Container for XzContainer<D> {
     fn prefix(&self) -> &str {
         &self.prefix
     }
 
     fn visit(&self, visitor: &mut dyn FnMut(&Entry<'_>) -> Result<bool>) -> Result<()> {
-        let full_path = self.entry_path();
-        let metadata = Metadata::new().with_compression_method(self.method);
-        let entry = Entry::new(&full_path, &self.prefix, &self.data).with_metadata(&metadata);
+        let content = self.content.whole()?;
+        let metadata = self.metadata();
+        let entry = Entry::new(&self.path, &self.prefix, &content).with_metadata(&metadata);
         visitor(&entry)?;
         Ok(())
+    }
+
+    #[cfg(feature = "common")]
+    fn open_streamed(&self, _depth: u32) -> Option<Streamed<'_>> {
+        let (len, archive) = self.content.archive()?;
+        Some(Streamed {
+            len,
+            metadata: self.metadata(),
+            archive,
+        })
     }
 
     fn info(&self) -> ContainerInfo {
@@ -157,12 +305,17 @@ mod tests {
         \x73\x7a\x46\x2a\x63\x74\xd8\x00\x01\x62\x6c\x7d\x91\x49\x33\x1f\xb6\xf3\x7d\x01\x00\
         \x00\x00\x00\x04\x59\x5a";
 
-    fn open(data: &[u8]) -> Result<XzContainer> {
-        XzContainer::from_bytes(data, "t.xz".to_string(), "t".to_string(), 1)
+    fn open(data: &[u8]) -> Result<XzContainer<&[u8]>> {
+        XzContainer::from_bytes(data, "t.xz".to_string(), "t".to_string(), false)
     }
 
     fn decode(data: &[u8]) -> Vec<u8> {
-        open(data).expect("valid xz file").data
+        open(data)
+            .expect("valid xz file")
+            .content
+            .whole()
+            .unwrap()
+            .into_owned()
     }
 
     fn error(data: &[u8]) -> String {
@@ -302,7 +455,7 @@ mod tests {
         assert!(is_lzma_file(LZMA_TEXT));
         assert!(!is_xz_file(LZMA_TEXT));
         let container = open(LZMA_TEXT).unwrap();
-        assert_eq!(container.data, TEXT);
+        assert_eq!(*container.content.whole().unwrap(), *TEXT);
         assert_eq!(container.method, "lzma");
         assert_eq!(open(XZ_TEXT).unwrap().method, "lzma2");
 

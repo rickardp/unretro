@@ -18,7 +18,7 @@ use crate::formats::macintosh::resource_fork;
 use crate::limits::{NESTING_FLOOR, NESTING_RATIO};
 use crate::limits::{NestingBudget, NestingCharge};
 use crate::source::{MmapStrategy, Source};
-use crate::{Container, ContainerInfo, DEFAULT_MAX_DEPTH, Entry, EntryType};
+use crate::{Container, ContainerInfo, DEFAULT_MAX_DEPTH, Entry, EntryType, Streamed};
 
 #[cfg(feature = "common")]
 use crate::formats::common::bzip2_container::{Bzip2Container, is_bzip2_file};
@@ -38,6 +38,8 @@ use crate::formats::common::tar::{TarContainer, could_be_legacy_tar, is_tar_arch
 use crate::formats::common::xz::{XzContainer, is_lzma_file, is_xz_file};
 #[cfg(feature = "common")]
 use crate::formats::common::zip::{ZipContainer, is_embedded_zip_archive, is_zip_archive};
+#[cfg(feature = "common")]
+use crate::formats::common::zstd::{ZstdContainer, is_zstd_file};
 
 #[cfg(feature = "amiga")]
 use crate::formats::amiga::adf::{AdfContainer, is_adf_image};
@@ -167,6 +169,19 @@ struct LoaderOptions {
     /// Use numeric identifiers instead of names
     #[cfg(any(feature = "macintosh", feature = "dos", feature = "next"))]
     numeric_identifiers: bool,
+    wrapped: WrappedArchives,
+}
+
+// How the visitor gets an archive that is the content of a compressed file.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum WrappedArchives {
+    // As an entry with all of its data.
+    #[default]
+    Whole,
+    // As an entry without data, if it can be read in pieces.
+    Announced,
+    // Not at all in that case.
+    Omitted,
 }
 
 /// Diagnostic code describing a traversal issue.
@@ -492,6 +507,7 @@ pub struct Loader {
     path_filter: PathFilter,
     numeric_identifiers: bool,
     mmap_strategy: MmapStrategy,
+    wrapped: WrappedArchives,
     empty_directory_limit: usize,
 }
 
@@ -567,6 +583,7 @@ impl Loader {
             path_filter: PathFilter::None,
             numeric_identifiers: false,
             mmap_strategy: MmapStrategy::Auto,
+            wrapped: WrappedArchives::Whole,
             empty_directory_limit: MAX_EMPTY_DIRECTORY_BYTES,
         }
     }
@@ -631,6 +648,7 @@ impl Loader {
             path_filter: PathFilter::None,
             numeric_identifiers: false,
             mmap_strategy: MmapStrategy::Never, // N/A for bytes, but consistent
+            wrapped: WrappedArchives::Whole,
             empty_directory_limit: MAX_EMPTY_DIRECTORY_BYTES,
         }
     }
@@ -657,6 +675,32 @@ impl Loader {
     pub const fn with_numeric_identifiers(mut self, numeric: bool) -> Self {
         self.numeric_identifiers = numeric;
         self
+    }
+
+    // For the CLI: archives that would have to be decoded as a whole only to
+    // be passed to the visitor are not passed to it, but what they hold is.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn omitting_wrapped_archives(mut self) -> Self {
+        self.wrapped = WrappedArchives::Omitted;
+        self
+    }
+
+    // For listings and the Python bindings: the same, but they are passed on
+    // without their data. `Entry::size` still tells how much that is.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn announcing_wrapped_archives(mut self) -> Self {
+        self.wrapped = WrappedArchives::Announced;
+        self
+    }
+
+    fn options(&self) -> LoaderOptions {
+        LoaderOptions {
+            #[cfg(any(feature = "macintosh", feature = "dos", feature = "next"))]
+            numeric_identifiers: self.numeric_identifiers,
+            wrapped: self.wrapped,
+        }
     }
 
     /// Set a path prefix filter (internal use only).
@@ -726,13 +770,12 @@ impl Loader {
     /// as a `DirectoryContainer`. Otherwise, uses `Source` to load/mmap
     /// the file and detects the container format.
     ///
-    /// Returns both the source (which owns the data) and the container.
-    /// The container borrows from the source, so both must be kept alive.
-    fn open_container(&self) -> Result<(Option<Source>, Box<dyn Container>)> {
-        let options = LoaderOptions {
-            #[cfg(any(feature = "macintosh", feature = "dos", feature = "next"))]
-            numeric_identifiers: self.numeric_identifiers,
-        };
+    /// Returns both the source and the container, or only the container if it
+    /// has taken the source over or there is none.
+    fn open_container(
+        &self,
+        options: LoaderOptions,
+    ) -> Result<(Option<Source>, Box<dyn Container + '_>)> {
         match &self.source {
             #[cfg(feature = "std")]
             LoaderSource::Path(path) => {
@@ -910,7 +953,19 @@ impl Loader {
                         return Ok((None, Box::new(container)));
                     }
 
-                    let container = open_container_internal(
+                    if reads_in_place(format) {
+                        let container = open_in_place(
+                            source,
+                            &path_str,
+                            &path_str,
+                            self.max_depth,
+                            options,
+                            format,
+                        )?;
+                        return Ok((None, container));
+                    }
+
+                    let container = open_detached(
                         source.as_slice(),
                         &path_str,
                         &path_str,
@@ -961,15 +1016,15 @@ impl Loader {
     where
         F: FnMut(&Entry<'_>) -> Result<VisitAction>,
     {
-        let options = LoaderOptions {
-            #[cfg(any(feature = "macintosh", feature = "dos", feature = "next"))]
-            numeric_identifiers: self.numeric_identifiers,
-        };
+        let mut options = self.options();
+        if entry_types == EntryType::Leaves {
+            options.wrapped = WrappedArchives::Omitted;
+        }
         let root_path = self.source_name();
         let mut report = VisitReport::new(root_path.clone());
         report.empty_directory_budget = Some(self.empty_directory_limit);
 
-        match self.open_container() {
+        match self.open_container(options) {
             Ok((source, container)) => {
                 let info = container.info();
                 report.root_container_path = Some(info.path);
@@ -980,15 +1035,12 @@ impl Loader {
                 let mut nesting = match (&source, &self.source) {
                     (Some(source), _) => Some(source.as_slice().len()),
                     (None, LoaderSource::Bytes { data, .. }) => Some(data.len()),
-                    // This container owns the file's bytes.
-                    #[cfg(all(feature = "std", feature = "dos"))]
-                    (None, LoaderSource::Path(path)) if info.format == ContainerFormat::FreeArc => {
-                        fs::metadata(path)
-                            .ok()
-                            .map(|file| usize::try_from(file.len()).unwrap_or(usize::MAX))
-                    }
+                    // The container owns the file's bytes, if it is a file.
                     #[cfg(feature = "std")]
-                    (None, LoaderSource::Path(_)) => None,
+                    (None, LoaderSource::Path(path)) => fs::metadata(path)
+                        .ok()
+                        .filter(|file| !file.is_dir())
+                        .map(|file| usize::try_from(file.len()).unwrap_or(usize::MAX)),
                 }
                 .map(NestingBudget::for_input);
 
@@ -1079,7 +1131,7 @@ impl Loader {
     ///
     /// Returns an error if the file cannot be read or the format is not supported.
     pub fn info(&self) -> Result<ContainerInfo> {
-        let (_source, container) = self.open_container()?;
+        let (_source, container) = self.open_container(self.options())?;
         Ok(container.info())
     }
 }
@@ -1186,6 +1238,51 @@ where
     F: FnMut(&Entry<'_>) -> Result<VisitAction>,
 {
     let prefix = container.prefix().to_string();
+    // The visitor is not given the data, so it need not exist as a whole.
+    if depth > 1 && options.wrapped != WrappedArchives::Whole {
+        let streamed = container
+            .open_streamed(depth - 1)
+            .filter(|it| match path_filter {
+                PathFilter::Prefix(filter) => path_matches_prefix(it.archive.prefix(), filter),
+                PathFilter::None => true,
+            });
+        if let Some(streamed) = streamed {
+            let Streamed {
+                len,
+                metadata,
+                archive: inner,
+            } = streamed;
+            if let Some(budget) = nesting.as_deref_mut() {
+                budget.spend(len);
+            }
+            let path = inner.prefix().to_string();
+            if options.wrapped == WrappedArchives::Announced {
+                report.record_visited_entry(true);
+                let mut entry = Entry::new(&path, &prefix, &[])
+                    .with_metadata(&metadata)
+                    .with_container_format(inner.info().format);
+                entry.omitted = Some(len);
+                if visitor(&entry)? != VisitAction::Continue {
+                    return Ok(());
+                }
+            }
+            let mut own = None;
+            if !admit_nested(nesting.as_deref_mut(), &mut own, len, true, &path, report) {
+                return Ok(());
+            }
+            return visit_nested(
+                Ok(inner),
+                &path,
+                path_filter,
+                depth - 1,
+                options,
+                entry_types,
+                visitor,
+                report,
+                nesting.or(own.as_mut()),
+            );
+        }
+    }
     let mut visitor_error: Option<Error> = None;
 
     #[cfg(feature = "dos")]
@@ -1800,7 +1897,7 @@ fn admit_nested(
 // Open failures become diagnostics; only visitor errors propagate.
 #[allow(clippy::too_many_arguments)]
 fn visit_nested<F>(
-    open_result: Result<Box<dyn Container>>,
+    open_result: Result<Box<dyn Container + '_>>,
     path: &str,
     path_filter: &PathFilter,
     depth: u32,
@@ -1907,7 +2004,7 @@ pub(crate) fn decompressed_name(path: &str) -> String {
     let stem = path_file_stem(path).unwrap_or("unknown");
     match path_extension(path) {
         Some(ext)
-            if ["tgz", "txz", "tlz", "tbz2", "tbz", "tb2", "taz"]
+            if ["tgz", "tzst", "txz", "tlz", "tbz2", "tbz", "tb2", "taz"]
                 .iter()
                 .any(|short| ext.eq_ignore_ascii_case(short)) =>
         {
@@ -1925,13 +2022,134 @@ fn path_extension(path: &str) -> Option<&str> {
     if ext.is_empty() { None } else { Some(ext) }
 }
 
-fn open_container_internal(
-    data: &[u8],
+fn open_container_internal<'a>(
+    data: &'a [u8],
     path: &str,
     prefix: &str,
     depth: u32,
     options: LoaderOptions,
     pre_detected_format: Option<ContainerFormat>,
+) -> Result<Box<dyn Container + 'a>> {
+    let format = pre_detected_format.or_else(|| detect_format(path, Some(data)));
+    if reads_in_place(format) {
+        open_in_place(data, path, prefix, depth, options, format)
+    } else {
+        open_detached(data, path, prefix, depth, options, format)
+    }
+}
+
+// Whether a container of this format leaves its data where it is and decodes
+// it while it is visited.
+const fn reads_in_place(format: Option<ContainerFormat>) -> bool {
+    match format {
+        #[cfg(feature = "common")]
+        Some(
+            ContainerFormat::Cpio
+            | ContainerFormat::Tar
+            | ContainerFormat::Gzip
+            | ContainerFormat::Bzip2
+            | ContainerFormat::Zstd
+            | ContainerFormat::Compress,
+        ) => true,
+        #[cfg(feature = "xz")]
+        Some(ContainerFormat::Xz) => true,
+        #[cfg(feature = "macintosh")]
+        Some(ContainerFormat::Pbzx | ContainerFormat::Xar) => true,
+        _ => false,
+    }
+}
+
+#[cfg_attr(
+    not(all(feature = "macintosh", feature = "common")),
+    allow(unused_variables)
+)]
+fn open_in_place<'a, D: AsRef<[u8]> + Send + Sync + 'a>(
+    data: D,
+    path: &str,
+    prefix: &str,
+    depth: u32,
+    options: LoaderOptions,
+    format: Option<ContainerFormat>,
+) -> Result<Box<dyn Container + 'a>> {
+    if depth == 0 {
+        return Err(Error::MaxDepthExceeded);
+    }
+    // Archives below the last level are entries like any other.
+    #[cfg(any(feature = "common", feature = "xz"))]
+    let in_pieces = depth > 1 && options.wrapped != WrappedArchives::Whole;
+    match format {
+        #[cfg(feature = "common")]
+        Some(ContainerFormat::Tar) => Ok(Box::new(TarContainer::from_bytes(
+            data,
+            prefix.to_string(),
+            depth,
+        )?)),
+        #[cfg(feature = "common")]
+        Some(ContainerFormat::Gzip) => Ok(Box::new(GzipContainer::from_bytes(
+            data,
+            prefix.to_string(),
+            decompressed_name(path),
+            in_pieces,
+        )?)),
+        #[cfg(feature = "common")]
+        Some(ContainerFormat::Bzip2) => Ok(Box::new(Bzip2Container::from_bytes(
+            data,
+            prefix.to_string(),
+            decompressed_name(path),
+            in_pieces,
+        )?)),
+        #[cfg(feature = "common")]
+        Some(ContainerFormat::Zstd) => Ok(Box::new(ZstdContainer::from_bytes(
+            data,
+            prefix.to_string(),
+            decompressed_name(path),
+            in_pieces,
+        )?)),
+        #[cfg(feature = "common")]
+        Some(ContainerFormat::Compress) => Ok(Box::new(CompressContainer::from_bytes(
+            data,
+            prefix.to_string(),
+            decompressed_name(path),
+            in_pieces,
+        )?)),
+        #[cfg(feature = "xz")]
+        Some(ContainerFormat::Xz) => Ok(Box::new(XzContainer::from_bytes(
+            data,
+            prefix.to_string(),
+            decompressed_name(path),
+            in_pieces,
+        )?)),
+        #[cfg(feature = "common")]
+        Some(ContainerFormat::Cpio) => Ok(Box::new(CpioContainer::from_bytes(
+            data,
+            prefix.to_string(),
+            depth,
+        )?)),
+        #[cfg(feature = "macintosh")]
+        Some(ContainerFormat::Pbzx) => Ok(Box::new(PbzxContainer::from_bytes(
+            data,
+            prefix.to_string(),
+            decompressed_name(path),
+            depth,
+        )?)),
+        #[cfg(feature = "macintosh")]
+        Some(ContainerFormat::Xar) => Ok(Box::new(XarContainer::from_bytes(
+            data,
+            prefix.to_string(),
+            depth,
+        )?)),
+        _ => Err(Error::unsupported("this format is not read in place")),
+    }
+}
+
+// For all other formats: the container has what it needs of `data`.
+fn open_detached(
+    data: &[u8],
+    path: &str,
+    prefix: &str,
+    depth: u32,
+    options: LoaderOptions,
+    format: Option<ContainerFormat>,
 ) -> Result<Box<dyn Container>> {
     if depth == 0 {
         return Err(Error::MaxDepthExceeded);
@@ -1941,7 +2159,6 @@ fn open_container_internal(
     let _ = options;
     #[cfg(not(any(
         feature = "common",
-        feature = "xz",
         feature = "amiga",
         feature = "macintosh",
         feature = "game",
@@ -1950,11 +2167,7 @@ fn open_container_internal(
         feature = "beos",
         feature = "lisa"
     )))]
-    let _ = prefix;
-
-    let format = pre_detected_format
-        .map(Some)
-        .unwrap_or_else(|| detect_format(path, Some(data)));
+    let _ = (data, prefix);
 
     // A volume in 2056- or 2336-byte sectors is opened from its user data.
     #[cfg(any(feature = "macintosh", feature = "dos"))]
@@ -1987,71 +2200,6 @@ fn open_container_internal(
             prefix.to_string(),
             depth,
         )?)),
-        #[cfg(feature = "common")]
-        Some(ContainerFormat::Tar) => Ok(Box::new(TarContainer::from_bytes(
-            data,
-            prefix.to_string(),
-            depth,
-        )?)),
-        #[cfg(feature = "common")]
-        Some(ContainerFormat::Cpio) => Ok(Box::new(CpioContainer::from_bytes(
-            data,
-            prefix.to_string(),
-            depth,
-        )?)),
-        #[cfg(feature = "macintosh")]
-        Some(ContainerFormat::Pbzx) => Ok(Box::new(PbzxContainer::from_bytes(
-            data,
-            prefix.to_string(),
-            decompressed_name(path),
-            depth,
-        )?)),
-        #[cfg(feature = "macintosh")]
-        Some(ContainerFormat::Xar) => Ok(Box::new(XarContainer::from_bytes(
-            data,
-            prefix.to_string(),
-            depth,
-        )?)),
-        #[cfg(feature = "common")]
-        Some(ContainerFormat::Gzip) => {
-            let inner_name = decompressed_name(path);
-            Ok(Box::new(GzipContainer::from_bytes(
-                data,
-                prefix.to_string(),
-                inner_name,
-                depth,
-            )?))
-        }
-        #[cfg(feature = "common")]
-        Some(ContainerFormat::Bzip2) => {
-            let inner_name = decompressed_name(path);
-            Ok(Box::new(Bzip2Container::from_bytes(
-                data,
-                prefix.to_string(),
-                inner_name,
-                depth,
-            )?))
-        }
-        #[cfg(feature = "common")]
-        Some(ContainerFormat::Compress) => {
-            let inner_name = decompressed_name(path);
-            Ok(Box::new(CompressContainer::from_bytes(
-                data,
-                prefix.to_string(),
-                inner_name,
-                depth,
-            )?))
-        }
-        #[cfg(feature = "xz")]
-        Some(ContainerFormat::Xz) => {
-            let inner_name = decompressed_name(path);
-            Ok(Box::new(XzContainer::from_bytes(
-                data,
-                prefix.to_string(),
-                inner_name,
-                depth,
-            )?))
-        }
         #[cfg(feature = "macintosh")]
         Some(ContainerFormat::Hfs) => Ok(with_iso_side(
             open_mac_disk(data, prefix.to_string(), depth, options, |_| None)?,
@@ -2306,15 +2454,15 @@ fn open_mac_installer(
 // `get_sibling` is used only when feature `macintosh` is enabled, so allow
 // `unused_variables` here instead of duplicating the fn body under cfg gates.
 #[allow(unused_variables)]
-fn open_container_internal_with_siblings<F>(
-    data: &[u8],
+fn open_container_internal_with_siblings<'a, F>(
+    data: &'a [u8],
     path: &str,
     prefix: &str,
     depth: u32,
     options: LoaderOptions,
     get_sibling: F,
     pre_detected_format: Option<ContainerFormat>,
-) -> Result<Box<dyn Container>>
+) -> Result<Box<dyn Container + 'a>>
 where
     F: Fn(&str) -> Option<Vec<u8>>,
 {
@@ -2622,12 +2770,13 @@ fn open_file_set(
             (Box::new(opened), consumed)
         }
         #[cfg(feature = "common")]
-        Some(ContainerFormat::Compress) => {
+        Some(ContainerFormat::Compress)
+            if compress::part_name(last_path_component(path)).is_some() =>
+        {
             let (opened, parts) = CompressContainer::from_parts(
                 data,
                 prefix,
                 decompressed_name(path),
-                depth,
                 last_path_component(path),
                 &|name| named(name, |_| true),
             )?;
@@ -2815,7 +2964,7 @@ fn open_xa_framed(
         return None;
     }
     let cooked = crate::formats::cd_sector::cook_xa(data, sector_size)?;
-    Some(open_container_internal(
+    Some(open_detached(
         &cooked,
         path,
         prefix,
@@ -2935,6 +3084,8 @@ pub fn detect_format(path: &str, data: Option<&[u8]>) -> Option<ContainerFormat>
             ContainerFormat::Gzip => try_format!(is_gzip_file, ContainerFormat::Gzip),
             #[cfg(feature = "common")]
             ContainerFormat::Bzip2 => try_format!(is_bzip2_file, ContainerFormat::Bzip2),
+            #[cfg(feature = "common")]
+            ContainerFormat::Zstd => try_format!(is_zstd_file, ContainerFormat::Zstd),
             #[cfg(feature = "common")]
             ContainerFormat::Compress => try_format!(is_compress_file, ContainerFormat::Compress),
             #[cfg(feature = "common")]
@@ -3064,6 +3215,10 @@ pub fn detect_format(path: &str, data: Option<&[u8]>) -> Option<ContainerFormat>
     #[cfg(feature = "common")]
     if is_bzip2_file(data) {
         return Some(ContainerFormat::Bzip2);
+    }
+    #[cfg(feature = "common")]
+    if is_zstd_file(data) {
+        return Some(ContainerFormat::Zstd);
     }
     #[cfg(feature = "common")]
     if is_compress_file(data) {

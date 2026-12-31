@@ -777,51 +777,55 @@ pub(crate) fn lzma_decode(
 
 // Input a single symbol can take, rounded up: under 60 coded bits of at most a
 // byte each.
-#[cfg(feature = "dos")]
+#[cfg(any(feature = "dos", all(feature = "common", feature = "xz")))]
+#[cfg_attr(not(feature = "dos"), allow(dead_code))]
 pub(crate) const MAX_SYMBOL_INPUT: usize = 64;
 // Output a call of `LzmaStream::next` aims for.
-#[cfg(feature = "dos")]
+#[cfg(any(feature = "dos", all(feature = "common", feature = "xz")))]
 const STREAM_STEP: usize = 1 << 20;
 
 // Decodes one raw LZMA stream piece by piece, keeping no more output than its
 // dictionary needs.
-#[cfg(feature = "dos")]
+#[cfg(any(feature = "dos", all(feature = "common", feature = "xz")))]
 pub(crate) struct LzmaStream {
     decoder: Decoder,
     // Range and code, once the start bytes have been read.
     coder: Option<(u32, u32)>,
     window: Vec<u8>,
-    // Bytes of `window` that have to stay when it is moved.
-    keep: usize,
-    // Bytes it grows beyond that before it is moved.
-    slack: usize,
+    size: (usize, usize),
+    // Farthest distance to accept.
+    dict_size: u32,
     // Output still to come, if known.
     left: Option<u64>,
     ended: bool,
 }
 
-#[cfg(feature = "dos")]
+#[cfg(any(feature = "dos", all(feature = "common", feature = "xz")))]
 impl LzmaStream {
     // With `known_size` an end marker is optional, otherwise required.
     pub(crate) fn new(props: LzmaProps, dict_size: u64, known_size: Option<u64>) -> Result<Self> {
         let mut decoder = Decoder::new();
         decoder.configure(props)?;
-        // Below the end marker's distance, and with room for the slack.
-        let most = (u32::MAX as usize - 1).min(usize::MAX / 8);
-        let keep = usize::try_from(dict_size)
-            .unwrap_or(usize::MAX)
-            .clamp(STREAM_STEP, most);
+        let size = window_size(dict_size);
         Ok(Self {
             decoder,
             coder: None,
             window: Vec::new(),
-            keep,
-            slack: (keep / 4).max(4 * STREAM_STEP),
+            size,
+            dict_size: size.0 as u32,
             left: known_size,
             ended: false,
         })
     }
 
+    // Rejects distances beyond the declared dictionary, as `lzma_decode` does.
+    #[cfg(all(feature = "common", feature = "xz"))]
+    pub(crate) fn with_strict_distances(mut self, dict_size: u32) -> Self {
+        self.dict_size = dict_size.max(MIN_DICT_SIZE).min(self.dict_size);
+        self
+    }
+
+    #[cfg(feature = "dos")]
     pub(crate) const fn started(&self) -> bool {
         self.coder.is_some()
     }
@@ -849,7 +853,7 @@ impl LzmaStream {
             None if input.len() < 5 && !last => return Ok(0),
             None => RangeDecoder::new(input)?,
         };
-        self.make_room()?;
+        make_room(&mut self.window, self.size, &mut 0, self.left)?;
 
         let from = self.window.len();
         let stop = self.left.map_or(usize::MAX, |left| {
@@ -857,7 +861,7 @@ impl LzmaStream {
         });
         let bounds = Bounds {
             dict_start: 0,
-            dict_size: self.keep as u32,
+            dict_size: self.dict_size,
             stop,
             sized: self.left.is_some(),
             marker: if self.left.is_some() {
@@ -889,30 +893,51 @@ impl LzmaStream {
         self.ended = result? != Ended::Paused;
         Ok(rc.pos)
     }
+}
 
-    // Moves the dictionary to the front of a full window.
-    fn make_room(&mut self) -> Result<()> {
-        let len = self.window.len();
-        if len >= self.keep + self.slack {
+#[cfg(any(feature = "dos", all(feature = "common", feature = "xz")))]
+// Bytes a window keeps for a dictionary, and how many it grows beyond that.
+fn window_size(dict_size: u64) -> (usize, usize) {
+    // Below the end marker's distance, and with room for the slack.
+    let most = (u32::MAX as usize - 1).min(usize::MAX / 8);
+    let keep = usize::try_from(dict_size)
+        .unwrap_or(usize::MAX)
+        .clamp(STREAM_STEP, most);
+    (keep, (keep / 4).max(4 * STREAM_STEP))
+}
+
+#[cfg(any(feature = "dos", all(feature = "common", feature = "xz")))]
+// Moves the last `keep` bytes to the front of a full window, whose dictionary
+// starts at `dict_start`. `left` is the output still to come, if known.
+fn make_room(
+    window: &mut Vec<u8>,
+    (keep, slack): (usize, usize),
+    dict_start: &mut usize,
+    left: Option<u64>,
+) -> Result<()> {
+    let len = window.len();
+    if len >= keep + slack {
+        let mut from = len - keep;
+        if from > *dict_start {
             // Contexts depend on the position modulo at most 16.
-            let from = (len - self.keep) & !(POS_STATES - 1);
-            self.window.copy_within(from.., 0);
-            self.window.truncate(len - from);
+            from -= (from - *dict_start) % POS_STATES;
         }
-        // Growing by doubling could otherwise take twice the memory.
-        let most = self.keep + self.slack + STREAM_STEP + SCRATCH_STEP + MATCH_MAX;
-        let len = self.window.len();
-        if len > most / 2 && self.window.capacity() < most {
-            let left = self
-                .left
-                .and_then(|left| usize::try_from(left).ok())
-                .unwrap_or(usize::MAX);
-            self.window
-                .try_reserve_exact((most - len).min(left))
-                .map_err(|_| out_of_memory())?;
-        }
-        Ok(())
+        window.copy_within(from.., 0);
+        window.truncate(len - from);
+        *dict_start = dict_start.saturating_sub(from);
     }
+    // Growing by doubling could otherwise take twice the memory.
+    let most = keep + slack + STREAM_STEP + SCRATCH_STEP + MATCH_MAX;
+    let len = window.len();
+    if len > most / 2 && window.capacity() < most {
+        let left = left
+            .and_then(|left| usize::try_from(left).ok())
+            .unwrap_or(usize::MAX);
+        window
+            .try_reserve_exact((most - len).min(left))
+            .map_err(|_| out_of_memory())?;
+    }
+    Ok(())
 }
 
 // Decodes a legacy `.lzma` file: the 5-byte properties, a 64-bit
@@ -981,25 +1006,66 @@ pub(crate) fn lzma2_decode(
     max_output: u64,
 ) -> Result<usize> {
     let limit = usize::try_from(max_output).unwrap_or(usize::MAX);
-    let mut pos = 0usize;
-    let mut dict_start = out.len();
-    let mut need_dict_reset = true;
-    let mut need_props = true;
-    let mut decoder = Decoder::new();
+    let mut chunks = Lzma2::new(dict_size, out.len());
+    while chunks.next(input, out, limit)? {}
+    Ok(chunks.pos)
+}
 
-    loop {
+// The chunks of an LZMA2 stream one after the other.
+pub(crate) struct Lzma2 {
+    decoder: Decoder,
+    pos: usize,
+    dict_start: usize,
+    dict_size: u32,
+    need_dict_reset: bool,
+    need_props: bool,
+}
+
+impl Lzma2 {
+    // `start` is the length of the output so far.
+    pub(crate) fn new(dict_size: u32, start: usize) -> Self {
+        Self {
+            decoder: Decoder::new(),
+            pos: 0,
+            dict_start: start,
+            dict_size,
+            need_dict_reset: true,
+            need_props: true,
+        }
+    }
+
+    // Bytes of the input that are used.
+    #[cfg(all(feature = "common", feature = "xz"))]
+    pub(crate) const fn consumed(&self) -> usize {
+        self.pos
+    }
+
+    // Drops output that no later chunk needs, now and then.
+    #[cfg(all(feature = "common", feature = "xz"))]
+    pub(crate) fn make_room(&mut self, out: &mut Vec<u8>) -> Result<()> {
+        let size = window_size(u64::from(self.dict_size));
+        make_room(out, size, &mut self.dict_start, None)
+    }
+
+    // Appends a chunk of at most 2 MiB to `out`; false at the end marker.
+    // `input` is the whole stream each time.
+    pub(crate) fn next(&mut self, input: &[u8], out: &mut Vec<u8>, limit: usize) -> Result<bool> {
+        let mut pos = self.pos;
         let Some(&control) = input.get(pos) else {
             return Err(malformed("lzma2: missing end marker"));
         };
         pos += 1;
         match control {
-            0 => return Ok(pos),
+            0 => {
+                self.pos = pos;
+                return Ok(false);
+            }
             1 | 2 => {
                 if control == 1 {
-                    dict_start = out.len();
-                    need_dict_reset = false;
-                    need_props = true;
-                } else if need_dict_reset {
+                    self.dict_start = out.len();
+                    self.need_dict_reset = false;
+                    self.need_props = true;
+                } else if self.need_dict_reset {
                     return Err(malformed(
                         "lzma2: first chunk does not reset the dictionary",
                     ));
@@ -1021,9 +1087,9 @@ pub(crate) fn lzma2_decode(
 
                 let reset = (control >> 5) & 3;
                 if reset == 3 {
-                    dict_start = out.len();
-                    need_dict_reset = false;
-                } else if need_dict_reset {
+                    self.dict_start = out.len();
+                    self.need_dict_reset = false;
+                } else if self.need_dict_reset {
                     return Err(malformed(
                         "lzma2: first chunk does not reset the dictionary",
                     ));
@@ -1038,12 +1104,12 @@ pub(crate) fn lzma2_decode(
                     if props.lc + props.lp > LZMA2_MAX_LC_LP {
                         return Err(malformed("lzma2: lc + lp exceeds 4"));
                     }
-                    decoder.configure(props)?;
-                    need_props = false;
-                } else if need_props {
+                    self.decoder.configure(props)?;
+                    self.need_props = false;
+                } else if self.need_props {
                     return Err(malformed("lzma2: chunk needs new properties"));
                 } else if reset == 1 {
-                    decoder.reset_state();
+                    self.decoder.reset_state();
                 }
 
                 let chunk = take(input, pos, packed)?;
@@ -1051,14 +1117,14 @@ pub(crate) fn lzma2_decode(
                     return Err(malformed("lzma2: output exceeds the size limit"));
                 }
                 let bounds = Bounds {
-                    dict_start,
-                    dict_size,
+                    dict_start: self.dict_start,
+                    dict_size: self.dict_size,
                     stop: out.len() + unpacked,
                     sized: true,
                     marker: Marker::Forbidden,
                 };
                 let mut rc = RangeDecoder::new(chunk)?;
-                decoder.run(&mut rc, out, bounds)?;
+                self.decoder.run(&mut rc, out, bounds)?;
                 if rc.pos != chunk.len() || rc.code != 0 {
                     return Err(malformed(
                         "lzma2: chunk does not end at its declared compressed size",
@@ -1067,6 +1133,8 @@ pub(crate) fn lzma2_decode(
                 pos += packed;
             }
         }
+        self.pos = pos;
+        Ok(true)
     }
 }
 
@@ -1426,7 +1494,8 @@ mod tests {
         let (props, _) = lzma_parse_props(input)?;
         let input = &input[13..];
         let mut stream = LzmaStream::new(props, 0, size)?;
-        (stream.keep, stream.slack) = (keep, 4096);
+        stream.size = (keep, 4096);
+        stream.dict_size = keep as u32;
         let mut out = Vec::new();
         let (mut from, mut to) = (0, 0);
         while !stream.ended() {

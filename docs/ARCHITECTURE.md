@@ -69,6 +69,24 @@ Important internals:
 - Root file opening reuses its detected format. StuffIt installer detection checks the
   framing of each nonempty fork without inflating it. XA probes use sector views.
   Opening materializes the disc only after the selected format matches the view.
+- TAR, cpio, gzip, bzip2, Zstandard, xz, compress, xar and pbzx readers are generic over the bytes they read: they own the root source or
+  borrow the entry of the container above, and decode files while visiting. The `Input` trait
+  (`formats/common/input.rs`) lets the TAR and cpio readers work on content that is decoded in pieces.
+  `Container::open_streamed` opens the archive in a pbzx, gzip, bzip2, Zstandard, xz, `.lzma` or `.Z` file that way. The
+  loader uses it when the visitor is not to receive that archive as an entry, or only its name,
+  size and metadata (`Loader::announcing_wrapped_archives`, for listings and Python's `walk`).
+- `formats/common/pieces.rs` does this for all of those but pbzx. A first pass (`Scan`) verifies the
+  file, lists the archive and notes places to restart from; `Content` then decodes from the
+  nearest one. The archive's `Listing` holds offsets only, so it outlives the first pass. A
+  format needs a `Codec` and its `Pieces`. Archives of up to 16 MiB are held whole instead.
+- An xz file restarts only at a block (`xz_decode/pieces.rs`) and a `.lzma` file only at its
+  start, as anything else would take a copy of the dictionary. `compress.rs` decodes pieces
+  from chains of codes, since its other table refers to the output. Without `common`, `xz`
+  holds the content.
+- Zstandard (`formats/common/zstd.rs`) decodes one block at a time. Only frame boundaries
+  provide restart points, since later blocks can reuse earlier tables and match history.
+  The native writer streams the transaction payload in blocks of at most 128 KiB, using
+  predefined FSE tables, raw blocks or run-length encoding.
 - ARJ and RAR readers identify the volumes they consumed. Directory and archive traversal
   use those identities to suppress duplicates. A later volume remains available if an
   earlier reader failed, was skipped, or stopped before reaching it.
@@ -154,7 +172,7 @@ What the features add:
 - `common` alone: ZIP, GZIP, BZIP2, TAR and cpio, with native readers (`formats/common/zip.rs`,
   `gzip.rs`, `bzip2_container.rs`, `tar.rs`, `cpio.rs`) over native inflate and bzip2 decoders
   (`formats/common/inflate.rs`, `bzip2.rs`) that have no dependencies and build for
-  `no_std` + `alloc`. Unix `compress` files (`formats/common/compress.rs`) likewise.
+  `no_std` + `alloc`. Unix `compress` and Zstandard files likewise.
 - `common` or `macintosh`: the inflate decoder, the zlib wrapper
   (`formats/common/zlib.rs`) and the bzip2 decoder, which UDIF disk images use for
   zlib- and bzip2-compressed blocks.
@@ -190,7 +208,7 @@ Design intent:
 
 `src/formats/` is grouped by domain:
 
-- `common/`: directory, zip, gzip, bzip2, tar, cpio, xz, compress
+- `common/`: directory, zip, gzip, bzip2, Zstandard, tar, cpio, xz, compress
   - `compress.rs` reads Unix `compress` (`.Z`) files: header check and LZW decoder in
     one file, with the output measured before it is allocated. Written only from the
     prose specification in `docs/compress/` (clean-room; see its README).
@@ -365,7 +383,7 @@ When adding formats, preserve core contracts:
 
 File attributes are a second pass. The backend first serializes the archive as usual, then `set_attributes` reparses those bytes and patches the date, mode, DOS attribute and Finder fields and their checksums, so added, replaced and untouched members share one path. Such a commit holds the encoded archive in memory, within the output limit. A compressed HFS image is patched before it is encoded instead, so that it is decoded and encoded once. A backend’s `check_attributes` returns the fields it cannot store. The transaction puts leftover Mac fields, and forks of formats without them, in an AppleDouble member that it stages like any other file, and rejects the rest. `src/edit/companions.rs` finds that member by the rules of the readers’ `PathIndex`.
 
-Single-file compression wrappers share the same member indexing and transaction machinery. Wrappers derive their payload names with the traversal naming rules. Concatenated BZIP2 and XZ streams share a logical file. Their writers divide the edited bytes among the original streams and retain each stream’s encoding settings. XZ and ZIP method 95 share a block writer that reads the original filter chains and rebuilds the block checks, index and footer.
+Single-file compression wrappers share the same member indexing and transaction machinery. Wrappers derive their payload names with the traversal naming rules. Concatenated BZIP2, Zstandard and XZ streams share a logical file. Their writers divide the edited bytes among the original streams and retain each stream’s encoding settings. XZ and ZIP method 95 share a block writer that reads the original filter chains and rebuilds the block checks, index and footer.
 
 TAR and cpio retain unchanged records, xar patches its table of contents and cuts replaced data out of its heap, ZIP copies unchanged local records, streams Deflate replacements with a data descriptor, and adjusts central-directory offsets, and PAK retains original name fields. The shared Linux publisher syncs the completed root before linking and renaming it. [Publication decision](adrs/002-linux-archive-replacement.md)
 

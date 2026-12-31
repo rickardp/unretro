@@ -21,6 +21,9 @@ pub enum ContainerFormat {
     /// `Bzip2`-compressed single file.
     #[cfg(feature = "common")]
     Bzip2,
+    /// Zstandard-compressed single file.
+    #[cfg(feature = "common")]
+    Zstd,
     /// `TAR` archive format.
     #[cfg(feature = "common")]
     Tar,
@@ -200,6 +203,8 @@ impl ContainerFormat {
             #[cfg(feature = "common")]
             Self::Bzip2 => "Bzip2 Compressed",
             #[cfg(feature = "common")]
+            Self::Zstd => "Zstandard Compressed",
+            #[cfg(feature = "common")]
             Self::Tar => "TAR Archive",
             #[cfg(feature = "common")]
             Self::Cpio => "cpio Archive",
@@ -329,6 +334,8 @@ impl ContainerFormat {
             #[cfg(feature = "common")]
             "bz2" | "bzip2" => Some(Self::Bzip2),
             #[cfg(feature = "common")]
+            "zst" | "zstd" | "tzst" => Some(Self::Zstd),
+            #[cfg(feature = "common")]
             "tar" => Some(Self::Tar),
             #[cfg(feature = "common")]
             "cpio" => Some(Self::Cpio),
@@ -399,7 +406,7 @@ impl ContainerFormat {
 
     /// Returns `true` if this format is a multi-file container (archive, disk image, etc.).
     ///
-    /// Single-file wrappers like `Gzip`, `Bzip2`, `Compress`, `XZ`, `MacBinary`, and `BinHex` return `false`
+    /// Single-file wrappers like `Gzip`, `Bzip2`, `Zstd`, `Compress`, `XZ`, `MacBinary`, and `BinHex` return `false`
     /// since they encode a single file rather than a directory structure.
     #[must_use]
     pub const fn is_multi_file(&self) -> bool {
@@ -408,7 +415,7 @@ impl ContainerFormat {
             #[cfg(feature = "common")]
             Self::Zip => true,
             #[cfg(feature = "common")]
-            Self::Gzip | Self::Bzip2 | Self::Compress => false,
+            Self::Gzip | Self::Bzip2 | Self::Zstd | Self::Compress => false,
             #[cfg(feature = "common")]
             Self::Tar | Self::Cpio => true,
             #[cfg(feature = "xz")]

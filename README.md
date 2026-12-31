@@ -11,6 +11,7 @@ Rust and Python transactions also edit existing archives:
 - Replacements retain the original compression method on supported entries.
 - Linux publishes a changed file or flat directory atomically; elsewhere, `commit_bytes()` returns the edited file.
 
+Rust and Python can replace a Zstandard payload or edit the archive inside it.
 The CLI only lists and extracts. See [writable formats and limits](docs/USAGE.md#editing-archives).
 
 ## Documentation Map
@@ -75,7 +76,7 @@ with `std` and the format features you need.
 
 | Feature | Formats |
 |---|---|
-| `common` | ZIP, GZIP, BZIP2, TAR, cpio, Unix compress (`.Z`) |
+| `common` | ZIP, GZIP, BZIP2, [Zstandard](docs/USAGE.md#zstandard-files) (`.zst`, `.tar.zst`, `.tzst`), TAR, cpio, Unix compress (`.Z`) |
 | `xz` | XZ, legacy LZMA (`.lzma`) |
 | `macintosh` | HFS (incl. MFS, HFS Plus, HFSX), Apple Partition Map, StuffIt, CompactPro, BinHex, MacBinary, AppleSingle, AppleDouble, Resource Fork, xar (`.xar`, installer `.pkg` with gzip, bzip2 or pbzx payloads), Installer VISE, Apple Installer tomes |
 | `amiga` | LHA/LZH (also self-extracting), ADF (OFS/FFS disk images) |
@@ -87,7 +88,7 @@ with `std` and the format features you need.
 | `full` / `all` | `common` + `xz` + `macintosh` + `amiga` + `game` + `dos` + `next` + `beos` + `lisa` |
 
 Feature flags are described in [Cargo.toml](Cargo.toml). ZIP (stored, deflate, bzip2, LZMA
-and XZ entries), GZIP, BZIP2, TAR and cpio are decoded natively and are available wherever `common`
+and XZ entries), GZIP, BZIP2, Zstandard, TAR and cpio are decoded natively and are available wherever `common`
 is enabled, including `no_std` and `wasm32` builds. XZ files (`.xz`, `.tar.xz`, `.txz`) and
 legacy LZMA files (`.lzma`, `.tar.lzma`, `.tlz`) are decoded natively wherever `xz` is
 enabled, likewise including `no_std` and `wasm32`; `.xz` files that use a BCJ filter for

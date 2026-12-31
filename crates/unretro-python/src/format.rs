@@ -113,6 +113,8 @@ pub enum PyContainerFormat {
     Xar = 50,
     /// pbzx payload of a macOS installer package.
     Pbzx = 51,
+    /// Zstandard-compressed single file.
+    Zstd = 55,
     /// Unknown format.
     Unknown = 99,
 }
@@ -150,6 +152,7 @@ impl PyContainerFormat {
             Self::Iso9660 => "ISO 9660 Disc Image",
             Self::Adf => "Amiga Disk Image",
             Self::Bzip2 => "Bzip2 Compressed",
+            Self::Zstd => "Zstandard Compressed",
             Self::Arj => "ARJ Archive",
             Self::Compress => "Unix Compress",
             Self::NextDisklabel => "NeXT Disk Image",
@@ -229,6 +232,7 @@ impl PyContainerFormat {
             | Self::MsCompress
             | Self::Compress
             | Self::Bzip2
+            | Self::Zstd
             | Self::Xz
             | Self::Pbzx
             | Self::BinHex
@@ -274,6 +278,7 @@ impl From<ContainerFormat> for PyContainerFormat {
             ContainerFormat::Iso9660 => Self::Iso9660,
             ContainerFormat::Adf => Self::Adf,
             ContainerFormat::Bzip2 => Self::Bzip2,
+            ContainerFormat::Zstd => Self::Zstd,
             ContainerFormat::Arj => Self::Arj,
             ContainerFormat::Compress => Self::Compress,
             ContainerFormat::NextDisklabel => Self::NextDisklabel,

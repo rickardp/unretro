@@ -33,6 +33,7 @@ class ContainerFormat:
     Iso9660: ContainerFormat
     Adf: ContainerFormat
     Bzip2: ContainerFormat
+    Zstd: ContainerFormat
     Arj: ContainerFormat
     Compress: ContainerFormat
     NextDisklabel: ContainerFormat

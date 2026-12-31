@@ -2,9 +2,12 @@
 //! portable ASCII (`odc`), new ASCII (`newc`) and new ASCII with checksums
 //! (`crc`), as described in FreeBSD cpio(5).
 
-use crate::compat::{FastMap, String, Vec, format};
+use core::ops::Range;
+
+use crate::compat::{Arc, Cow, FastMap, String, Vec, format};
 use crate::error::{Error, Result};
 use crate::format::ContainerFormat;
+use crate::formats::common::input::{Input, Locked};
 use crate::formats::common::tar::Skipped;
 use crate::formats::common::unix_mode::format_unix_mode;
 use crate::limits::OutputBudget;
@@ -22,6 +25,11 @@ const MAX_NAME_SIZE: u64 = 1024 * 1024;
 // Names of one file share its data, so listing them all can yield far more
 // than the archive holds.
 const LINK_RATIO: u64 = 1000;
+
+const MAX_HEADER_LEN: usize = 110;
+
+// Data that is only looked at is read in pieces of this size.
+const PIECE: usize = 64 * 1024;
 
 const TYPE_MASK: u32 = 0o170_000;
 const TYPE_DIRECTORY: u32 = 0o040_000;
@@ -72,7 +80,7 @@ impl Variant {
         match self {
             Self::BinaryLe | Self::BinaryBe => 26,
             Self::Odc => 76,
-            Self::Newc | Self::Crc => 110,
+            Self::Newc | Self::Crc => MAX_HEADER_LEN,
         }
     }
 
@@ -198,61 +206,126 @@ impl Header {
     }
 }
 
-// The name with its terminator, and the offset of the data.
-fn name_at<'a>(data: &'a [u8], pos: usize, header: &Header) -> Option<(&'a [u8], usize)> {
+// Where the name with its terminator lies, and the offset of the data.
+fn name_at(pos: usize, header: &Header) -> Option<(Range<usize>, usize)> {
     if header.name_size == 0 || header.name_size > MAX_NAME_SIZE {
         return None;
     }
     let len = header.variant.header_len();
     let padded = (len + header.name_size as usize).next_multiple_of(header.variant.alignment());
     let start = pos.checked_add(len)?;
-    let name = data.get(start..start.checked_add(header.name_size as usize)?)?;
-    Some((name, pos.checked_add(padded)?))
+    let end = start.checked_add(header.name_size as usize)?;
+    Some((start..end, pos.checked_add(padded)?))
 }
 
 struct Record<'a> {
     header: Header,
-    name: &'a [u8],
-    data: core::ops::Range<usize>,
+    name: Cow<'a, [u8]>,
+    data: Range<usize>,
     // May lie past the end of the input if only padding is missing.
     next: usize,
 }
 
 impl Record<'_> {
     fn is_trailer(&self) -> bool {
-        self.name == TRAILER
+        *self.name == *TRAILER
     }
 }
 
-fn record_at(data: &[u8], pos: usize) -> Result<Record<'_>> {
-    let header = data
-        .get(pos..)
-        .and_then(Header::parse)
+// A header with its name, and where they and the data begin.
+struct Head<'a> {
+    pos: usize,
+    header: Header,
+    // With the terminator.
+    name: Cow<'a, [u8]>,
+    data: usize,
+}
+
+fn head_at<I: Input + ?Sized>(input: &I, pos: usize) -> Result<Head<'_>> {
+    let raw = input.read_up_to(pos..pos.saturating_add(MAX_HEADER_LEN))?;
+    let header = Header::parse(&raw)
         .ok_or_else(|| malformed(format_args!("invalid header at offset {pos}")))?;
-    let (name, start) = name_at(data, pos, &header)
-        .ok_or_else(|| malformed(format_args!("invalid name at offset {pos}")))?;
-    let name = until_nul(name);
-    let end = usize::try_from(header.size)
-        .ok()
-        .and_then(|size| start.checked_add(size))
-        .filter(|&end| header.size == 0 || end <= data.len());
-    let next = end.and_then(|end| {
-        let size = end - start;
-        start.checked_add(size.checked_next_multiple_of(header.variant.alignment())?)
-    });
-    let (Some(end), Some(next)) = (end, next) else {
-        return Err(entry_error(
-            &String::from_utf8_lossy(name),
-            "data is truncated",
-        ));
-    };
-    Ok(Record {
+    let invalid = || malformed(format_args!("invalid name at offset {pos}"));
+    let (range, data) = name_at(pos, &header).ok_or_else(invalid)?;
+    let len = range.len();
+    let name = input.read_up_to(range)?;
+    if name.len() != len {
+        return Err(invalid());
+    }
+    Ok(Head {
+        pos,
         header,
         name,
-        // The padding of the name may be missing too.
-        data: start.min(data.len())..end.min(data.len()),
-        next,
+        data,
     })
+}
+
+impl<'a> Head<'a> {
+    // Whether it looks like the first one of an archive. The binary magic is
+    // only two bytes.
+    fn is_plausible(&self) -> bool {
+        self.name.split_last().is_some_and(|(&end, name)| {
+            let name = until_nul(name);
+            end == 0 && !name.is_empty() && !name.iter().any(|&b| b < 0x20 || b == 0x7f)
+        }) && matches!(self.header.mode >> 12, 0..=2 | 4 | 6 | 8..=10 | 12)
+    }
+
+    fn data_end(&self) -> Option<usize> {
+        self.data
+            .checked_add(usize::try_from(self.header.size).ok()?)
+    }
+
+    fn record<I: Input + ?Sized>(self, input: &I) -> Result<Record<'a>> {
+        let Self {
+            pos,
+            header,
+            name,
+            data: start,
+        } = &self;
+        let name_end = pos + header.variant.header_len() + name.len();
+        let data = if header.size == 0 {
+            // The padding of the name may be missing.
+            let start = if input.reaches(*start)? {
+                *start
+            } else {
+                name_end
+            };
+            Some(start..start)
+        } else {
+            match self.data_end() {
+                Some(end) if input.reaches(end)? => Some(*start..end),
+                _ => None,
+            }
+        };
+        let next = usize::try_from(header.size)
+            .ok()
+            .and_then(|size| size.checked_next_multiple_of(header.variant.alignment()))
+            .and_then(|size| start.checked_add(size));
+        let name = match self.name {
+            Cow::Borrowed(name) => Cow::Borrowed(until_nul(name)),
+            Cow::Owned(mut name) => {
+                name.truncate(until_nul(&name).len());
+                Cow::Owned(name)
+            }
+        };
+        let (Some(data), Some(next)) = (data, next) else {
+            return Err(entry_error(
+                &String::from_utf8_lossy(&name),
+                "data is truncated",
+            ));
+        };
+        Ok(Record {
+            header: self.header,
+            name,
+            data,
+            next,
+        })
+    }
+}
+
+#[cfg(feature = "edit")]
+fn record_at<I: Input + ?Sized>(input: &I, pos: usize) -> Result<Record<'_>> {
+    head_at(input, pos)?.record(input)
 }
 
 fn until_nul(bytes: &[u8]) -> &[u8] {
@@ -263,6 +336,38 @@ fn until_nul(bytes: &[u8]) -> &[u8] {
 fn byte_sum(data: &[u8]) -> u32 {
     data.iter()
         .fold(0, |sum, &byte| sum.wrapping_add(u32::from(byte)))
+}
+
+// Of as much of `range` as there is.
+fn checksum(input: &impl Input, mut range: Range<usize>) -> Result<u32> {
+    let mut sum = 0u32;
+    while !range.is_empty() {
+        let piece =
+            input.read_up_to(range.start..range.end.min(range.start.saturating_add(PIECE)))?;
+        if piece.is_empty() {
+            break;
+        }
+        sum = sum.wrapping_add(byte_sum(&piece));
+        range.start += piece.len();
+    }
+    Ok(sum)
+}
+
+fn first_nonzero(input: &impl Input, from: usize) -> Result<Option<usize>> {
+    let mut at = from;
+    // Archives may follow one another closely.
+    let mut len = PIECE / 16;
+    loop {
+        let piece = input.read_up_to(at..at.saturating_add(len))?;
+        if piece.is_empty() {
+            return Ok(None);
+        }
+        if let Some(found) = piece.iter().position(|&b| b != 0) {
+            return Ok(Some(at + found));
+        }
+        at += piece.len();
+        len = (len * 2).min(PIECE);
+    }
 }
 
 fn malformed(what: impl core::fmt::Display) -> Error {
@@ -276,55 +381,55 @@ fn entry_error(name: &str, what: impl core::fmt::Display) -> Error {
 /// Whether `data` starts with a cpio header and a well-formed name.
 #[must_use]
 pub fn is_cpio_archive(data: &[u8]) -> bool {
-    let Some(header) = Header::parse(data) else {
-        return false;
-    };
-    // The binary magic is two bytes, so the name has to look like one.
-    name_at(data, 0, &header).is_some_and(|(name, _)| {
-        name.split_last().is_some_and(|(&end, name)| {
-            let name = until_nul(name);
-            end == 0 && !name.is_empty() && !name.iter().any(|&b| b < 0x20 || b == 0x7f)
-        })
-    }) && matches!(header.mode >> 12, 0..=2 | 4 | 6 | 8..=10 | 12)
+    head_at(&data, 0).is_ok_and(|head| head.is_plausible())
 }
 
 struct CpioEntry {
     path: String,
-    // Index into the contents. `None` until the data of a link is found.
-    content: Option<usize>,
+    // `None` until the data of a link is found.
+    content: Option<Range<usize>>,
     metadata: Metadata,
 }
 
-pub struct CpioContainer {
+// What an archive holds, and where.
+pub(crate) struct Listing {
     prefix: String,
     entries: Vec<CpioEntry>,
-    contents: Vec<Vec<u8>>,
     path_index: crate::formats::PathIndex,
     empty_directories: Vec<String>,
     skipped: Option<String>,
 }
 
-struct Reader<'a> {
-    data: &'a [u8],
+/// Read-only cpio archive. Data stays in the input until it is visited.
+pub struct CpioContainer<I> {
+    input: I,
+    listing: Arc<Listing>,
+    // Found by the latest visit.
+    unreadable: Locked<Skipped>,
+}
+
+struct Reader<'a, I> {
+    input: &'a I,
     entries: Vec<CpioEntry>,
-    contents: Vec<Vec<u8>>,
     directories: Vec<String>,
     // Members that are not listed but do occupy their folder.
     unlisted: Vec<String>,
     skipped: Skipped,
-    link_budget: OutputBudget,
+    // Bytes that links have yielded again.
+    linked_bytes: usize,
     // Entries of the current archive that wait for the data of a file.
     links: Vec<(usize, FileId)>,
     // `None` if the data cannot be used.
-    linked: FastMap<FileId, Option<usize>>,
+    linked: FastMap<FileId, Option<Range<usize>>>,
 }
 
-impl Reader<'_> {
-    fn member(&mut self, record: Record<'_>) {
+impl<I: Input> Reader<'_, I> {
+    // `sum` is the checksum of the data in archives that have them.
+    fn member(&mut self, record: Record<'_>, sum: Option<Result<u32>>) {
         let Record {
             header, name, data, ..
         } = record;
-        let path = String::from_utf8_lossy(name).into_owned();
+        let path = String::from_utf8_lossy(&name).into_owned();
         if header.is_directory() {
             self.directories.push(path);
             return;
@@ -334,13 +439,16 @@ impl Reader<'_> {
             self.unlisted.push(path);
             return;
         }
-        let data = &self.data[data];
+        let mut damage = None;
         let problem = if path.is_empty() || path.ends_with('/') {
             Some("the name is not that of a file")
         } else if header.size > crate::MAX_DECOMPRESSED_SIZE {
             Some("the file is too large")
-        } else if header.variant == Variant::Crc && header.size != 0 {
-            (byte_sum(data) != header.check).then_some("checksum mismatch")
+        } else if let Some(sum) = sum {
+            match sum {
+                Ok(sum) => (sum != header.check).then_some("checksum mismatch"),
+                Err(error) => Some(damage.insert(error).message().unwrap_or("unreadable")),
+            }
         } else {
             None
         };
@@ -357,11 +465,10 @@ impl Reader<'_> {
             self.links.push((self.entries.len(), header.id));
             None
         } else {
-            self.contents.push(data.to_vec());
-            Some(self.contents.len() - 1)
+            Some(data)
         };
         if shared {
-            self.linked.insert(header.id, content);
+            self.linked.insert(header.id, content.clone());
         }
         let modified = i64::try_from(header.mtime).ok().map(Timestamp::utc);
         self.entries.push(CpioEntry {
@@ -375,20 +482,19 @@ impl Reader<'_> {
 
     // Writers put the data of a file with its first or its last name.
     fn resolve_links(&mut self, complete: bool) {
-        let mut empty = None;
         for (index, id) in core::mem::take(&mut self.links) {
             let found = match self.linked.get(&id) {
                 Some(Some(content)) => {
-                    let size = self.contents[*content].len();
-                    self.link_budget
-                        .charge(size, "cpio hard links")
-                        .map(|()| *content)
+                    let bytes = self.linked_bytes.saturating_add(content.len());
+                    OutputBudget::for_input(self.input.len(), LINK_RATIO)
+                        .charge(bytes, "cpio hard links")
+                        .map(|()| {
+                            self.linked_bytes = bytes;
+                            content.clone()
+                        })
                 }
                 Some(None) => Err(Error::decompression("the data of this link is damaged")),
-                None if complete => Ok(*empty.get_or_insert_with(|| {
-                    self.contents.push(Vec::new());
-                    self.contents.len() - 1
-                })),
+                None if complete => Ok(0..0),
                 None => Err(Error::decompression("the data of this link is missing")),
             };
             match found {
@@ -405,27 +511,35 @@ impl Reader<'_> {
     }
 }
 
-impl CpioContainer {
-    pub fn from_bytes(data: &[u8], prefix: String, _depth: u32) -> Result<Self> {
+impl Listing {
+    // Reads forward only, but for a few bytes.
+    pub(crate) fn read<I: Input>(input: &I, prefix: String) -> Result<Self> {
         let mut reader = Reader {
-            data,
+            input,
             entries: Vec::new(),
-            contents: Vec::new(),
             directories: Vec::new(),
             unlisted: Vec::new(),
             skipped: Skipped::default(),
-            link_budget: OutputBudget::for_input(data.len(), LINK_RATIO),
+            linked_bytes: 0,
             links: Vec::new(),
             linked: FastMap::default(),
         };
         let mut pos = 0;
         let mut damaged = false;
         loop {
-            let record = match record_at(data, pos) {
+            let record = head_at(input, pos).and_then(|head| {
+                let sum = (head.header.variant == Variant::Crc
+                    && head.header.is_regular()
+                    && head.header.size != 0)
+                    .then(|| checksum(input, head.data..head.data_end().unwrap_or(usize::MAX)));
+                Ok((head.record(input)?, sum))
+            });
+            let (record, sum) = match record {
                 Ok(record) => record,
                 Err(problem) if pos == 0 => return Err(problem),
                 Err(problem) => {
-                    let problem = if pos >= data.len() {
+                    let more = input.reaches(pos.saturating_add(1)).unwrap_or(true);
+                    let problem = if !more {
                         malformed("the end record is missing")
                     } else {
                         problem
@@ -438,36 +552,50 @@ impl CpioContainer {
             };
             pos = record.next;
             if !record.is_trailer() {
-                reader.member(record);
+                reader.member(record, sum);
                 continue;
             }
             reader.resolve_links(true);
             // An initramfs may hold several archives, one after another.
-            let rest = data.get(pos..).unwrap_or_default();
-            let Some(zeros) = rest.iter().position(|&b| b != 0) else {
-                break;
-            };
-            if !is_cpio_archive(&rest[zeros..]) {
-                reader.skipped.note(&malformed(format_args!(
-                    "the {} bytes from offset {} on are not part of it",
-                    rest.len() - zeros,
-                    pos + zeros
-                )));
-                break;
+            let next = first_nonzero(input, pos).and_then(|next| {
+                let Some(next) = next else {
+                    return Ok(None);
+                };
+                if head_at(input, next).is_ok_and(|head| head.is_plausible()) {
+                    return Ok(Some(next));
+                }
+                // Finds out how much there is.
+                input.reaches(usize::MAX)?;
+                Err(malformed(format_args!(
+                    "the {} bytes from offset {next} on are not part of it",
+                    input.len() - next
+                )))
+            });
+            match next {
+                Ok(Some(next)) => pos = next,
+                Ok(None) => break,
+                Err(problem) => {
+                    reader.skipped.note(&problem);
+                    break;
+                }
             }
-            pos += zeros;
         }
 
         let Reader {
             mut entries,
-            contents,
             directories,
             unlisted,
             skipped,
             ..
         } = reader;
         entries.retain(|entry| entry.content.is_some());
-        entries.sort_by(|a, b| a.path.cmp(&b.path));
+        if input.as_slice().is_some() {
+            entries.sort_by(|a, b| a.path.cmp(&b.path));
+        } else {
+            // By where the data lies, as going back means decoding again.
+            let place = |entry: &CpioEntry| entry.content.as_ref().map(|data| data.start);
+            entries.sort_by(|a, b| place(a).cmp(&place(b)).then_with(|| a.path.cmp(&b.path)));
+        }
         let path_index =
             crate::formats::PathIndex::new(entries.iter().map(|entry| entry.path.as_str()));
         // What follows damage may lie in any folder.
@@ -493,58 +621,136 @@ impl CpioContainer {
         Ok(Self {
             prefix,
             entries,
-            contents,
             path_index,
             empty_directories,
             skipped,
         })
     }
 
-    fn data(&self, entry: &CpioEntry) -> &[u8] {
-        entry.content.map_or(&[], |i| self.contents[i].as_slice())
+    fn content(&self, path: &str) -> Option<Range<usize>> {
+        let index = self.path_index.find(path)?;
+        self.entries[index].content.clone()
     }
 }
 
-impl Container for CpioContainer {
+impl<I: Input> CpioContainer<I> {
+    pub fn from_bytes(input: I, prefix: String, _depth: u32) -> Result<Self> {
+        let listing = Listing::read(&input, prefix)?;
+        Ok(Self::with_listing(input, Arc::new(listing)))
+    }
+
+    // `listing` has been read from the same content.
+    pub(crate) fn with_listing(input: I, listing: Arc<Listing>) -> Self {
+        Self {
+            input,
+            listing,
+            unreadable: Locked::default(),
+        }
+    }
+}
+
+impl<I: Input> Container for CpioContainer<I> {
     fn prefix(&self) -> &str {
-        &self.prefix
+        &self.listing.prefix
     }
 
     fn visit(&self, visitor: &mut dyn FnMut(&Entry<'_>) -> Result<bool>) -> Result<()> {
-        for entry in &self.entries {
-            let path = format!("{}/{}", self.prefix, sanitize_archive_path(&entry.path));
+        self.unreadable
+            .with(|unreadable| *unreadable = Skipped::default());
+        // The names of one file follow one another when it has to be decoded.
+        let mut last = (0..0, Ok(Cow::Borrowed(&[][..])));
+        for entry in &self.listing.entries {
+            let content = entry.content.clone().unwrap_or_default();
+            if last.0 != content {
+                // Freed first, so that only one file is held at a time.
+                last.1 = Ok(Cow::Borrowed(&[]));
+                last = (content.clone(), self.input.read(content));
+            }
+            let data = match &last.1 {
+                Ok(data) => data,
+                Err(problem) => {
+                    let reason = problem.message().unwrap_or("unreadable");
+                    let problem = entry_error(&entry.path, reason);
+                    self.unreadable.with(|unreadable| unreadable.note(&problem));
+                    continue;
+                }
+            };
+            let path = format!(
+                "{}/{}",
+                self.listing.prefix,
+                sanitize_archive_path(&entry.path)
+            );
             let entry =
-                Entry::new(&path, &self.prefix, self.data(entry)).with_metadata(&entry.metadata);
+                Entry::new(&path, &self.listing.prefix, data).with_metadata(&entry.metadata);
             visitor(&entry)?;
         }
         Ok(())
     }
 
     fn empty_directories(&self) -> &[String] {
-        &self.empty_directories
+        &self.listing.empty_directories
     }
 
     fn skipped_entries(&self) -> Option<String> {
-        self.skipped.clone()
+        let unreadable = self.unreadable.with(|unreadable| unreadable.message());
+        match (self.listing.skipped.clone(), unreadable) {
+            (Some(skipped), Some(unreadable)) => Some(format!("{skipped}; {unreadable}")),
+            (skipped, unreadable) => skipped.or(unreadable),
+        }
     }
 
     fn info(&self) -> ContainerInfo {
         ContainerInfo {
-            path: self.prefix.clone(),
+            path: self.listing.prefix.clone(),
             format: ContainerFormat::Cpio,
-            entry_count: Some(self.entries.len()),
+            entry_count: Some(self.listing.entries.len()),
         }
     }
 
     fn get_file(&self, path: &str) -> Option<&[u8]> {
-        self.path_index
-            .find(path)
-            .map(|index| self.data(&self.entries[index]))
+        self.input.as_slice()?.get(self.listing.content(path)?)
+    }
+
+    #[cfg(any(feature = "macintosh", feature = "dos"))]
+    fn read_file(&self, path: &str) -> Option<Cow<'_, [u8]>> {
+        match self.input.lookup(self.listing.content(path)?) {
+            Ok(data) => Some(data),
+            Err(problem) => {
+                let reason = problem.message().unwrap_or("unreadable");
+                let problem = entry_error(path, reason);
+                self.unreadable.with(|unreadable| unreadable.note(&problem));
+                None
+            }
+        }
+    }
+
+    #[cfg(any(feature = "macintosh", feature = "dos"))]
+    fn has_file(&self, path: &str) -> bool {
+        self.listing.path_index.find(path).is_some()
+    }
+
+    #[cfg(feature = "dos")]
+    fn read_cue_file(&self, sheet: &str, name: &str, limit: u64) -> Option<Cow<'_, [u8]>> {
+        let path = match sheet.rsplit_once('/') {
+            Some((directory, _)) => format!("{directory}/{name}"),
+            None => name.into(),
+        };
+        let content = self.listing.content(&path)?;
+        (content.len() as u64 <= limit).then(|| self.read_file(&path))?
+    }
+
+    #[cfg(feature = "dos")]
+    fn replay_matches(&self, path: &str, data: &[u8]) -> bool {
+        match self.get_file(path) {
+            Some(stored) => core::ptr::eq(stored, data),
+            // Decoded data has no place, so the name must be that of one file.
+            None => self.listing.path_index.is_alone(path),
+        }
     }
 
     #[cfg(any(feature = "macintosh", feature = "dos"))]
     fn sibling_key(&self, path: &str) -> String {
-        self.path_index.key(path)
+        self.listing.path_index.key(path)
     }
 }
 

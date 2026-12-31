@@ -639,7 +639,8 @@ impl ArchiveEditor for XarEditor {
         if blob.size() > decoded_left {
             return Err(limit_error("xar file size"));
         }
-        blob.decode(&bytes[self.heap..]).map(MemberData::Owned)
+        let data = blob.decode(&bytes[self.heap..])?;
+        Ok(MemberData::Owned(data.into_owned()))
     }
 
     fn validate_add(&self, path: &str) -> Result<()> {
@@ -769,7 +770,7 @@ impl ArchiveEditor for XarEditor {
                 || attributes.finder_flags.is_some()
             {
                 let mut info = match file.attribute(FINDER_INFO) {
-                    Some(blob) => blob.decode(heap)?,
+                    Some(blob) => blob.decode(heap)?.into_owned(),
                     None => vec![0; FINDER_INFO_LEN],
                 };
                 FINDER_FIELDS.patch_finder(&mut info, &attributes);

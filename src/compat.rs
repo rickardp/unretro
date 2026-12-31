@@ -9,6 +9,7 @@ pub use alloc::{
     borrow::{Cow, ToOwned},
     boxed::Box,
     string::{String, ToString},
+    sync::Arc,
     vec::Vec,
 };
 
@@ -18,6 +19,7 @@ pub use std::{
     borrow::{Cow, ToOwned},
     boxed::Box,
     string::{String, ToString},
+    sync::Arc,
     vec::Vec,
 };
 

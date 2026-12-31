@@ -91,6 +91,14 @@ impl OutputBudget {
         }
     }
 
+    // For output that is not retained: large inputs may exceed the maximum.
+    pub(crate) fn for_stream(input_len: usize, ratio: u64) -> Self {
+        let sustained = (input_len as u64).saturating_mul(ratio.min(NESTING_RATIO));
+        Self {
+            remaining: Self::for_input(input_len, ratio).remaining.max(sustained),
+        }
+    }
+
     #[cfg(all(feature = "edit", feature = "game"))]
     pub(crate) fn cap(&mut self, limit: u64) {
         self.remaining = self.remaining.min(limit);

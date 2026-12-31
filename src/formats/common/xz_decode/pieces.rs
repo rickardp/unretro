@@ -1,0 +1,285 @@
+// The same decoder piece by piece, holding little more than the dictionary.
+
+use super::super::crc32::crc32_update;
+use super::super::lzma::Lzma2;
+use super::super::pieces::Pieces;
+use super::{
+    BlockHeader, Check, Reader, Record, SHA256_BLOCK, SHA256_INITIAL, block_data, block_header,
+    crc64_update, end_block_data, index, lzma2_error, malformed, out_of_memory, sha256_block,
+    sha256_end, stream_flags, stream_footer, stream_header, stream_padding, truncated,
+};
+use crate::compat::{Box, Vec};
+use crate::error::Result;
+
+// Running integrity check of a block.
+enum Digest {
+    None,
+    Crc32(u32),
+    Crc64(u64),
+    Sha256 {
+        hash: [u32; 8],
+        // Less than a block.
+        tail: Vec<u8>,
+        len: u64,
+    },
+}
+
+impl Digest {
+    const fn new(check: Check) -> Self {
+        match check {
+            Check::None => Self::None,
+            Check::Crc32 => Self::Crc32(u32::MAX),
+            Check::Crc64 => Self::Crc64(u64::MAX),
+            Check::Sha256 => Self::Sha256 {
+                hash: SHA256_INITIAL,
+                tail: Vec::new(),
+                len: 0,
+            },
+        }
+    }
+
+    fn update(&mut self, mut data: &[u8]) {
+        match self {
+            Self::None => {}
+            Self::Crc32(register) => *register = crc32_update(*register, data),
+            Self::Crc64(register) => *register = crc64_update(*register, data),
+            Self::Sha256 { hash, tail, len } => {
+                *len += data.len() as u64;
+                if !tail.is_empty() {
+                    let (head, rest) = data.split_at(data.len().min(SHA256_BLOCK - tail.len()));
+                    tail.extend_from_slice(head);
+                    data = rest;
+                    if tail.len() < SHA256_BLOCK {
+                        return;
+                    }
+                    sha256_block(hash, tail);
+                    tail.clear();
+                }
+                let blocks = data.chunks_exact(SHA256_BLOCK);
+                tail.extend_from_slice(blocks.remainder());
+                for block in blocks {
+                    sha256_block(hash, block);
+                }
+            }
+        }
+    }
+
+    fn matches(&self, stored: &[u8]) -> bool {
+        match self {
+            Self::None => true,
+            Self::Crc32(register) => (!register).to_le_bytes() == *stored,
+            Self::Crc64(register) => (!register).to_le_bytes() == *stored,
+            Self::Sha256 { hash, tail, len } => sha256_end(*hash, tail, *len) == *stored,
+        }
+    }
+}
+
+struct Delta {
+    distance: usize,
+    // The latest output, at its position modulo the size.
+    history: [u8; 256],
+    pos: usize,
+}
+
+impl Delta {
+    const fn new(distance: usize) -> Self {
+        Self {
+            distance,
+            history: [0; 256],
+            pos: 0,
+        }
+    }
+
+    fn undo(&mut self, data: &mut [u8]) {
+        for byte in data {
+            let earlier = self.history[self.pos.wrapping_sub(self.distance) % 256];
+            *byte = byte.wrapping_add(earlier);
+            self.history[self.pos % 256] = *byte;
+            self.pos = self.pos.wrapping_add(1);
+        }
+    }
+}
+
+struct Stream {
+    flags: [u8; 2],
+    check: Check,
+    // Not known when decoding started within the stream. The index has been
+    // verified then.
+    records: Option<Vec<Record>>,
+}
+
+struct Block<'a> {
+    header_size: usize,
+    header: BlockHeader,
+    data: &'a [u8],
+    chunks: Lzma2,
+    // In the order in which they are undone.
+    deltas: Vec<Delta>,
+    digest: Digest,
+    produced: u64,
+}
+
+// The start of a block.
+pub(crate) struct StreamMark {
+    // Of the stream.
+    flags: [u8; 2],
+    pos: usize,
+}
+
+pub(crate) struct Streams<'a> {
+    // Of the input.
+    len: usize,
+    reader: Reader<'a>,
+    // `None` between streams.
+    stream: Option<Stream>,
+    block: Option<Box<Block<'a>>>,
+    window: Vec<u8>,
+    // Output of blocks with a Delta filter.
+    filtered: Vec<u8>,
+    first: bool,
+    ended: bool,
+}
+
+impl<'a> Streams<'a> {
+    fn open_block(&mut self, check: Check) -> Result<()> {
+        let (header_size, header) = block_header(&mut self.reader)?;
+        self.window.clear();
+        self.block = Some(Box::new(Block {
+            header_size,
+            data: block_data(&self.reader, &header)?,
+            chunks: Lzma2::new(header.chain.dict_size, 0),
+            deltas: header
+                .chain
+                .deltas()
+                .iter()
+                .rev()
+                .map(|&distance| Delta::new(distance))
+                .collect(),
+            digest: Digest::new(check),
+            produced: 0,
+            header,
+        }));
+        Ok(())
+    }
+
+    fn end_block(&mut self, block: &Block<'a>) -> Result<()> {
+        let Some(stream) = &mut self.stream else {
+            return Err(truncated());
+        };
+        let compressed = block.chunks.consumed();
+        end_block_data(&mut self.reader, &block.header, compressed, block.produced)?;
+        self.reader
+            .padding(compressed, "xz: block padding is not zero")?;
+        let check_size = stream.check.size();
+        if !block.digest.matches(self.reader.take(check_size)?) {
+            return Err(malformed("xz: integrity check mismatch"));
+        }
+        if let Some(records) = &mut stream.records {
+            records.try_reserve(1).map_err(|_| out_of_memory())?;
+            records.push(Record {
+                unpadded_size: (block.header_size + compressed + check_size) as u64,
+                uncompressed_size: block.produced,
+            });
+        }
+        Ok(())
+    }
+
+    // Reads what is between two blocks.
+    fn step(&mut self) -> Result<()> {
+        let Some(stream) = &self.stream else {
+            let (flags, check) = stream_header(&mut self.reader, self.first)?;
+            self.first = false;
+            self.stream = Some(Stream {
+                flags,
+                check,
+                records: Some(Vec::new()),
+            });
+            return Ok(());
+        };
+        // A null byte where a block header size would be starts the index.
+        if *self.reader.rest.first().ok_or_else(truncated)? != 0 {
+            return self.open_block(stream.check);
+        }
+        let index_size = index(&mut self.reader, stream.records.as_deref())?;
+        stream_footer(&mut self.reader, &stream.flags, index_size)?;
+        self.stream = None;
+        self.ended = !stream_padding(&mut self.reader.rest)?;
+        Ok(())
+    }
+}
+
+impl<'a> Pieces<'a> for Streams<'a> {
+    type Mark = StreamMark;
+
+    fn start(data: &'a [u8]) -> Self {
+        Self {
+            len: data.len(),
+            reader: Reader {
+                rest: data,
+                overrun: truncated,
+            },
+            stream: None,
+            block: None,
+            window: Vec::new(),
+            filtered: Vec::new(),
+            first: true,
+            ended: false,
+        }
+    }
+
+    fn resume(data: &'a [u8], mark: &StreamMark) -> Result<Self> {
+        let mut streams = Self::start(data);
+        streams.reader.rest = data.get(mark.pos..).ok_or_else(truncated)?;
+        streams.first = false;
+        streams.stream = Some(Stream {
+            flags: mark.flags,
+            check: stream_flags(&mark.flags)?,
+            records: None,
+        });
+        Ok(streams)
+    }
+
+    fn next(&mut self) -> Result<Option<&[u8]>> {
+        let Some(mut block) = self.block.take() else {
+            if self.ended {
+                return Ok(None);
+            }
+            self.step()?;
+            return Ok(Some(&[]));
+        };
+        block.chunks.make_room(&mut self.window)?;
+        let start = self.window.len();
+        if !block
+            .chunks
+            .next(block.data, &mut self.window, usize::MAX)
+            .map_err(|error| lzma2_error(&error))?
+        {
+            self.end_block(&block)?;
+            return Ok(Some(&[]));
+        }
+        let mut piece = &self.window[start..];
+        block.produced += piece.len() as u64;
+        if !block.deltas.is_empty() {
+            self.filtered.clear();
+            self.filtered
+                .try_reserve(piece.len())
+                .map_err(|_| out_of_memory())?;
+            self.filtered.extend_from_slice(piece);
+            for delta in &mut block.deltas {
+                delta.undo(&mut self.filtered);
+            }
+            piece = &self.filtered;
+        }
+        block.digest.update(piece);
+        self.block = Some(block);
+        Ok(Some(piece))
+    }
+
+    fn mark(&self) -> Option<StreamMark> {
+        let stream = self.stream.as_ref().filter(|_| self.block.is_none())?;
+        Some(StreamMark {
+            flags: stream.flags,
+            pos: self.len - self.reader.rest.len(),
+        })
+    }
+}

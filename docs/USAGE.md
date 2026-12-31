@@ -47,7 +47,7 @@ Loader::from_virtual_path("archive.zip/folder/file.txt").visit(EntryType::Leaves
 
 #### In-memory bytes
 
-```rust
+```rust,no_run
 use unretro::{EntryType, Loader, VisitAction};
 
 # fn main() -> Result<(), unretro::Error> {
@@ -191,7 +191,7 @@ date and time of day but not as an instant. With `local` false the value is Unix
 | BFS | i-node modification time | no |
 | Lisa FS | modification date of the file's hint entry; zero is "never" | yes |
 
-Not set for: RAR 1.3/1.4 archives, bzip2, XZ/LZMA, Unix and Microsoft compress files, BinHex,
+Not set for: RAR 1.3/1.4 archives, bzip2, Zstandard, XZ/LZMA, Unix and Microsoft compress files, BinHex,
 native resource fork entries, partitions and tracks of
 partition tables and disc images (MBR, GPT, APM, NeXT labels, CUE/BIN, NRG), El Torito
 boot images and the game formats. Rock Ridge and Joliet do not change the ISO 9660
@@ -1528,6 +1528,10 @@ and `wasm32` builds.
   the end is reported, not read.
 - Compressed archives (`.cpio.gz`, `.cpio.xz`, ...) open through the compression formats.
   A `.cpgz` file, as Finder and `ditto` write it, yields `<name>.cpio`.
+- The data stays in the archive until it is visited, so memory use does not grow with the
+  size of an archive opened by path.
+- Data yielded again for hard links is limited to 1000 times the archive size (at least 16 MiB, at
+  most 4 GiB).
 
 ## xar Archives
 
@@ -1540,14 +1544,23 @@ extensions (`.safariextz`) and `.xar` files.
 - The table of contents must match its checksum if it has one. SHA-1, SHA-256, SHA-512 and MD5
   checksums of each file are verified; a file that fails is left out with a
   `ContainerEntriesSkipped` diagnostic. Signatures are not checked.
+- Files are decoded one at a time while visiting. Stored ones, such as the payloads of
+  packages, are read in place and can be of any size; compressed ones have at most 4 GiB each.
+- Output is limited to 2048 times the archive size (at least 16 MiB, at most 4 GiB or 64 times
+  the archive size, whichever is more). A file counts with its stored size if that is larger.
 - Resource forks and Finder info appear like those of other Mac formats. Other extended
   attributes and symbolic links are not listed. A hard link has the data of its file.
 - The `Payload` of an installer package is a compressed cpio archive, which opens with the
   `common` feature. Payloads in Apple's pbzx format (`ContainerFormat::Pbzx`), as
   `pkgbuild --compression latest` writes them, are chunks of `.xz` or stored data. They are
   detected by content and yield one file, named like that of a gzip file. All chunks must
-  decode to their declared sizes, up to 4 GiB together. `pkgbuild` writes no checksums, so
-  damage inside a chunk may go unnoticed.
+  decode to their declared sizes. `pkgbuild` writes no checksums, so damage inside a chunk may
+  go unnoticed.
+- With `EntryType::Leaves`, and in the CLI and Python's `walk`, a cpio archive in a pbzx file
+  is read chunk by chunk. Memory use is then the largest file plus one or two chunks (usually 16 MiB
+  each), and only the files in a damaged chunk are left out. Its files come in the order in
+  which their data is stored. With `EntryType::All` or `Containers`, the archive is an
+  entry itself: it is decoded in full, up to 4 GiB.
 
 ### Installer Packages
 
@@ -1569,8 +1582,37 @@ or ZIP archive; a folder on disk can be opened as well.
 
 - Files are named by their path in the payload, not by where the package installs them. The
   `.bom`, `.info`, `.sizes`, `PackageInfo` and `Distribution` files are listed as they are.
-- A payload may decode to at most 4 GiB, so a `LargeSegmentedPayload` that really holds a
-  file of 8 GiB or more is not read.
+- gzip, bzip2 and pbzx payloads can be larger than 4 GiB where they are read in pieces; see
+  [below](#archives-in-compressed-files) and above. A single file has at most 4 GiB, so a
+  larger one in a `LargeSegmentedPayload` is not read.
+
+## Archives in Compressed Files
+
+A TAR or cpio archive in a gzip, bzip2, Zstandard, xz, `.lzma` or `.Z` file (`.tar.gz`,
+`.tar.xz`, `.cpio.gz`, installer payloads) is not held in memory if it is larger than 16 MiB and is not needed as an entry:
+with `EntryType::Leaves`, in the CLI and in Python's `walk`.
+
+- The file is decoded twice, once to verify and list it and once to read its files. Memory use
+  is that of the largest file in it plus up to about 40 MiB for gzip, bzip2 and `.Z`.
+  Zstandard also needs the frame window for each active decoder, and xz and `.lzma` need
+  up to about three times the dictionary (8 MiB with `xz -6`, 64 MiB with `xz -9`).
+- Files come in the order in which they are stored, not sorted by path.
+- The archive may have 4 GiB or 64 times the size of the compressed file, whichever is more.
+- With `EntryType::All` or `Containers`, the archive is an entry itself: it is decoded in full,
+  up to 4 GiB. So are archives in split `.Z.1` files in every case.
+- TAR archives that are not compressed are read in place, whatever the `EntryType`.
+
+## Zstandard Files
+
+`common` feature (`ContainerFormat::Zstd`), with `edit` for writing.
+
+- Detection uses the frame signature. The entry name drops the last extension.
+  Both `a.tar.zst` and `a.tzst` yield `a.tar`. The compression method is `zstd`.
+- Standard frames concatenate into one payload. The reader skips skippable frames,
+  verifies declared sizes and optional checksums, and rejects truncated or trailing data.
+  External dictionaries and windows over 128 MiB are unsupported.
+- Large TAR and cpio payloads use the [streaming path](#archives-in-compressed-files).
+  A backwards lookup can require decoding from the beginning of a frame.
 
 ## Bzip2 Files
 
@@ -1611,8 +1653,9 @@ or ZIP archive; a folder on disk can be opened as well.
   without an error. Bytes after the stream are decoded as further codes; left-over bits
   short of one code are ignored.
 - A file with an invalid code (a CLEAR code first, a string code with no code before it,
-  a code beyond the string table) or with more than 4 GiB of output is rejected as a
-  whole, without partial output.
+  a code beyond the string table) or with more than 4 GiB of output (see
+  [above](#archives-in-compressed-files) for archives) is rejected as a whole, without
+  partial output.
 - Not supported: the 9-bit dialect of newer ncompress (`compress -b 9`), which keeps
   9-bit codes once its 512-entry table is full. Maximum width 9 is read the historical
   way (10-bit codes from then on) and there is no fallback to the other reading, so such
@@ -1830,6 +1873,7 @@ Regular-file deletion is supported in TAR, cpio, xar, ZIP, LHA, ARJ, RAR, StuffI
 
 | Format | Editable members and lookup | Output |
 | --- | --- | --- |
+| Zstandard | Replace the sole payload or edit its nested archive. Standard frames without dictionary fields, skippable frames or unused flags. | Keeps frame count, checksum and content-size presence, and window descriptors. Single-segment frames track the replacement size up to 128 MiB. Earlier frames keep their lengths where possible and the last takes the remainder. |
 | TAR | Regular files and empty folders in V7, ustar, and supported GNU/pax archives. Case-sensitive names. | Copies untouched records verbatim. Replacement updates the size, checksum, and padding. Long new paths use pax when they exceed ustar limits. |
 | cpio | Regular files and empty folders in old binary, `odc`, `newc` and `crc` archives. Case-sensitive names. | Copies untouched records verbatim. New records use the variant of the archive. Pads to 512 bytes if the archive was padded. |
 | xar | Regular files, resource forks and empty folders in unsigned archives. Case-sensitive names. | Replacements keep zlib, bzip2, `.xz` or no compression, and the checksum type. New data is stored uncompressed. Unknown elements, other extended attributes and untouched data are kept. |
@@ -1850,7 +1894,7 @@ Regular-file deletion is supported in TAR, cpio, xar, ZIP, LHA, ARJ, RAR, StuffI
 | Nero NRG and CUE/BIN | Replace supported cooked data or audio tracks with the same byte length. | Preserves track boundaries and pregaps. Tracks stored with raw sectors or subchannel data are reported as unsupported members. For CUE, enter the sheet in the enclosing archive or flat Linux directory; the transaction applies track changes to its single sibling BIN. |
 | Quake PAK | Case-insensitive names. New paths can be up to 55 UTF-8 bytes. | Keeps original name fields and member order. |
 
-For GZIP, BZIP2 and Unix compress (`common`), or XZ and legacy LZMA (`xz`), use `replace` on the sole payload or enter it with `container`. For example, `tx.container("release.tar")?.add("notes.txt", b"updated")?` edits the TAR inside `release.tgz`. Concatenated BZIP2 and XZ streams expose one logical payload. Replacements keep the stream count, each BZIP2 stream’s block-size setting, and each XZ stream’s checksum and padding. XZ retains the original filter chains and dictionary declarations when rewriting blocks. GZIP with extra fields and concatenated GZIP members remain outside the writable subset.
+For GZIP, BZIP2, Zstandard and Unix compress (`common`), or XZ and legacy LZMA (`xz`), use `replace` on the sole payload or enter it with `container`. For example, `tx.container("release.tar")?.add("notes.txt", b"updated")?` edits the TAR inside `release.tgz`. Concatenated BZIP2, Zstandard and XZ streams expose one logical payload. Replacements keep the stream count, each BZIP2 stream’s block-size setting, and each XZ stream’s checksum and padding. XZ retains the original filter chains and dictionary declarations when rewriting blocks. GZIP with extra fields and concatenated GZIP members remain outside the writable subset.
 
 The TAR editor rejects sparse archives and unsupported global pax attributes. It copies members with set-ID bits, extended attributes, a local pax size override, or unknown payload-dependent attributes without letting their data be replaced; attributes can still be set on regular ones. A file cannot be replaced while a pax hard link to it stores its own copy of the data. The ZIP editor rejects ZIP64, split, prefixed, and aligned archives. Method 95 replacements preserve concatenated XZ streams and their per-stream settings. Encrypted, special, and set-ID members and members with unrecognized extra fields retain their original records unless explicitly deleted.
 

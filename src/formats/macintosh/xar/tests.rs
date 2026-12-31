@@ -32,12 +32,25 @@ fn archive(toc: &str, heap: &[u8]) -> Vec<u8> {
     out
 }
 
-fn try_open(data: &[u8]) -> Result<XarContainer> {
-    XarContainer::from_bytes(data, "a".to_string(), 1)
+fn try_open(data: &[u8]) -> Result<XarContainer<Vec<u8>>> {
+    XarContainer::from_bytes(data.to_vec(), "a".to_string(), 1)
 }
 
-fn paths_of(container: &XarContainer) -> Vec<&str> {
-    container.entries.iter().map(|e| e.path.as_str()).collect()
+fn files_of(container: &XarContainer<Vec<u8>>) -> Vec<(String, Vec<u8>)> {
+    let mut files = Vec::new();
+    container
+        .visit(&mut |entry| {
+            let path = entry.path.strip_prefix("a/").unwrap();
+            files.push((path.to_string(), entry.data.to_vec()));
+            Ok(true)
+        })
+        .unwrap();
+    files
+}
+
+fn paths_of(container: &XarContainer<Vec<u8>>) -> Vec<String> {
+    let files = files_of(container).into_iter();
+    files.map(|(path, _)| path).collect()
 }
 
 fn problem(data: &[u8]) -> String {
@@ -49,12 +62,12 @@ fn archives_of_the_xar_tool_are_read_in_every_encoding() {
     for data in [GZIP, BZIP2, NONE] {
         assert!(is_xar_archive(data));
         let container = try_open(data).unwrap();
-        assert_eq!(container.skipped, None);
         assert_eq!(container.empty_directories, ["hollow"]);
         assert_eq!(
             paths_of(&container),
             [
                 "App",
+                "App/..namedfork/rsrc",
                 "docs/a&b <c> \u{e9}.txt",
                 "docs/first",
                 "docs/second",
@@ -62,19 +75,24 @@ fn archives_of_the_xar_tool_are_read_in_every_encoding() {
                 "empty"
             ]
         );
+        assert_eq!(container.skipped_entries(), None);
+        let files = files_of(&container);
+        assert_eq!(files[0].1, b"app data\n");
+        assert!(ResourceFork::is_valid(&files[1].1));
+        assert_eq!(files[2].1, b"escaped\n");
+        for link in &files[3..6] {
+            assert_eq!(link.1, b"linked data ".repeat(20));
+        }
+        assert!(files[6].1.is_empty());
+        assert_eq!(container.read_file("app").as_deref(), Some(&files[0].1[..]));
         let app = &container.entries[0];
-        assert_eq!(app.data, b"app data\n");
         assert_eq!(app.metadata.type_code, Some(*b"APPL"));
         assert_eq!(app.metadata.creator_code, Some(*b"TEST"));
         assert_eq!(app.metadata.finder_flags, Some(0x2100));
         assert_eq!(app.metadata.modified, Some(Timestamp::utc(981_173_106)));
-        assert!(ResourceFork::is_valid(&app.resource_fork));
-        assert_eq!(container.entries[1].data, b"escaped\n");
         for link in &container.entries[2..5] {
-            assert_eq!(link.data, b"linked data ".repeat(20));
             assert_eq!(link.metadata.mode.as_deref(), Some("-rw-r-----"));
         }
-        assert!(container.entries[5].data.is_empty());
     }
 }
 
@@ -94,7 +112,9 @@ fn damage_is_found_by_the_checksums() {
         for at in toc_end + sum..whole.len() {
             let mut data = whole.to_vec();
             data[at] ^= 1;
-            reported += usize::from(try_open(&data).unwrap().skipped.is_some());
+            let container = try_open(&data).unwrap();
+            files_of(&container);
+            reported += usize::from(container.skipped_entries().is_some());
         }
         assert_eq!(reported, used);
         for len in 0..toc_end {
@@ -131,10 +151,16 @@ fn bad_files_do_not_hide_good_ones() {
     ]
     .concat();
     let container = try_open(&archive(&toc, b"zabc")).unwrap();
-    assert_eq!(paths_of(&container), ["good"]);
-    assert_eq!(container.entries[0].data, b"abc");
-    let skipped = container.skipped.unwrap();
-    assert!(skipped.ends_with("(and 8 more problems)"), "{skipped}");
+    // Bad data is known as such when it is read, a bad place before that.
+    assert_eq!(container.entries.len(), 4);
+    let opened = container.skipped_entries().unwrap();
+    assert!(opened.ends_with("(and 5 more problems)"), "{opened}");
+    for _ in 0..2 {
+        assert_eq!(files_of(&container), [("good".into(), b"abc".to_vec())]);
+        let skipped = container.skipped_entries().unwrap();
+        assert!(skipped.starts_with(&opened), "{skipped}");
+        assert!(skipped.ends_with("(and 2 more problems)"), "{skipped}");
+    }
 }
 
 #[test]
@@ -143,8 +169,44 @@ fn shared_heap_data_is_bounded() {
                 <size>1048576</size></data></file>";
     let data = archive(&file.repeat(5000), &vec![0; 1 << 20]);
     let container = try_open(&data).unwrap();
-    assert!(container.entries.len() < 5000);
-    assert!(container.skipped.unwrap().contains("size budget"));
+    let mut files = 0;
+    container
+        .visit(&mut |_| {
+            files += 1;
+            Ok(true)
+        })
+        .unwrap();
+    assert!(files < 5000);
+    assert!(container.skipped_entries().unwrap().contains("size budget"));
+}
+
+// Little or nothing may come out of data that takes long to read.
+#[test]
+fn work_without_output_is_bounded() {
+    let file = |name: &str, encoding: &str, len: usize, size: usize| {
+        format!(
+            "<file id=\"1\"><name>{name}</name><type>file</type><data><offset>0</offset>\
+             <length>{len}</length><size>{size}</size><encoding style=\"{encoding}\"/></data></file>"
+        )
+    };
+    let toc = file("a", "application/octet-stream", 5000, 0);
+    let toc = toc::parse(&format!(
+        "<?xml version=\"1.0\"?><xar><toc>{toc}</toc></xar>"
+    ))
+    .unwrap();
+    let blob = toc.files[0].data.as_ref().unwrap();
+    assert_eq!(blob.cost(&[0; 5000]).unwrap(), 5000);
+
+    // 900,000 for each damaged stream, out of 16 MiB.
+    let listed = |damaged: usize| {
+        let mut toc: String = (0..damaged)
+            .map(|i| file(&format!("bad{i}"), "application/x-bzip2", 4, 1))
+            .collect();
+        toc += &file("good", "application/octet-stream", 4, 4);
+        files_of(&try_open(&archive(&toc, b"BZh9")).unwrap()).len()
+    };
+    assert_eq!(listed(18), 1);
+    assert_eq!(listed(19), 0);
 }
 
 #[test]
@@ -156,7 +218,8 @@ fn unusual_names_and_markup() {
                <file id=\"3\"><type>directory</type><name>d</name>\
                <file id=\"4\"><name>x</name></file></file>";
     let container = try_open(&archive(toc, b"")).unwrap();
-    assert_eq!(paths_of(&container), ["AB&bogus;", "a\u{1}b", "d/x"]);
+    let names: Vec<_> = container.entries.iter().map(|e| e.path.as_str()).collect();
+    assert_eq!(names, ["AB&bogus;", "a\u{1}b", "d/x"]);
     let metadata = &container.entries[1].metadata;
     assert_eq!(metadata.mode.as_deref(), Some("-rw-------"));
     assert_eq!(metadata.modified, Some(Timestamp::utc(981_173_106)));

@@ -150,6 +150,10 @@ Invalid combinations raise `ValueError`:
 - `detect_format(path)` returns `ContainerFormat` or `None`.
 - `ContainerFormat.name` provides a human-readable name.
 - `ContainerFormat.is_multi_file` indicates whether format contains multiple files.
+- `ContainerFormat.Zstd` covers `.zst`, `.tar.zst` and `.tzst`. `walk` streams large TAR and
+  cpio payloads. For `a.tar.zst`, use `tx.container("a.tar")` to edit the TAR. Replacement
+  preserves frame count and checksum settings. Dictionaries, windows over 128 MiB
+  and edits to files containing skippable frames are unsupported.
 - `ContainerFormat.Bzip2` covers `.bz2` files (and `.tar.bz2`/`.tbz2`, whose payload
   opens as TAR); bzip2 entries in ZIP archives and bzip2 blocks in UDIF disk images are
   read as well.
@@ -295,7 +299,7 @@ Project metadata and test defaults are defined in `pyproject.toml`.
 
 ## Editing archives
 
-Open a transaction with `Loader.edit()`. Each `container()` call opens one nested archive. Each path is relative to its archive and can include directories. Root and nested views share the staged changes. Where an archive format has folders, `add` creates the missing ones in the path. In ZIP, TAR, cpio, xar, LHA, ARJ, RAR, StuffIt, CompactPro and FAT, `add_directory(path)` adds an empty folder and `delete(path)` also removes an empty one. For a TAR split across concatenated BZIP2 or XZ streams, open the TAR once with `container("name.tar")`. The transaction preserves the stream count when it rebuilds the wrapper.
+Open a transaction with `Loader.edit()`. Each `container()` call opens one nested archive. Each path is relative to its archive and can include directories. Root and nested views share the staged changes. Where an archive format has folders, `add` creates the missing ones in the path. In ZIP, TAR, cpio, xar, LHA, ARJ, RAR, StuffIt, CompactPro and FAT, `add_directory(path)` adds an empty folder and `delete(path)` also removes an empty one. For a TAR split across concatenated BZIP2, Zstandard or XZ streams, open the TAR once with `container("name.tar")`. The transaction preserves the stream count when it rebuilds the wrapper.
 
 ```python
 tx = unretro.Loader(path="release.zip").edit()

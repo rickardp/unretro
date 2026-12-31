@@ -20,6 +20,7 @@ pub(crate) struct CpioEditor {
     members: Vec<Member>,
     // By member that has no data of its own.
     sources: BTreeMap<usize, usize>,
+    groups: Vec<Vec<usize>>,
     trailer: Range<usize>,
 }
 
@@ -29,8 +30,8 @@ struct Member {
     header: Header,
     record: Range<usize>,
     data: Range<usize>,
-    // Another member is a name of the same file.
-    linked: bool,
+    // The names of the same file in this archive, if there are several.
+    group: Option<usize>,
     // Names without data take that of this one, though others have some too.
     has_rivals: bool,
 }
@@ -168,7 +169,7 @@ impl CpioEditor {
         let mut at = 0;
         let mut variant = None;
         let trailer = loop {
-            let record = record_at(bytes, at)?;
+            let record = record_at(&bytes, at)?;
             if record.next > bytes.len() {
                 return Err(malformed("truncated padding"));
             }
@@ -180,7 +181,7 @@ impl CpioEditor {
             if record.is_trailer() {
                 break at..record.next;
             }
-            let name = String::from_utf8_lossy(record.name);
+            let name = String::from_utf8_lossy(&record.name);
             budget.charge(1, name.len(), 0)?;
             members.push(Member {
                 lossless: matches!(name, std::borrow::Cow::Borrowed(_)),
@@ -188,7 +189,7 @@ impl CpioEditor {
                 record: at..record.next,
                 data: record.data,
                 header: record.header,
-                linked: false,
+                group: None,
                 has_rivals: false,
             });
             at = record.next;
@@ -206,11 +207,12 @@ impl CpioEditor {
             }
         }
         let mut sources = BTreeMap::new();
-        for names in files.values().filter(|names| names.len() > 1) {
+        let groups: Vec<_> = files.into_values().filter(|n| n.len() > 1).collect();
+        for (group, names) in groups.iter().enumerate() {
             let mut stored = names.iter().rev().filter(|&&i| !members[i].data.is_empty());
             let (last, rivals) = (stored.next().copied(), stored.next().is_some());
             for &i in names {
-                members[i].linked = true;
+                members[i].group = Some(group);
                 if let Some(source) = last.filter(|_| members[i].header.lacks_linked_data()) {
                     sources.insert(i, source);
                     members[source].has_rivals = rivals;
@@ -221,6 +223,7 @@ impl CpioEditor {
             variant: variant.unwrap_or(Variant::Newc),
             members,
             sources,
+            groups,
             trailer,
         })
     }
@@ -235,6 +238,29 @@ impl CpioEditor {
             return Err(entry_error(&source.name, "checksum mismatch"));
         }
         Ok(data)
+    }
+
+    // The link counts of files that lose names in `deleted`. A count that was
+    // too low before still covers all names left, or readers would take those
+    // without data for empty files.
+    fn link_counts(&self, deleted: &BTreeSet<usize>) -> BTreeMap<usize, u64> {
+        let touched: BTreeSet<usize> = deleted
+            .iter()
+            .filter_map(|&index| self.members[index].group)
+            .collect();
+        let mut counts = BTreeMap::new();
+        for group in touched {
+            let names = &self.groups[group];
+            let left = names.iter().filter(|index| !deleted.contains(index));
+            let kept = left.clone().count() as u64;
+            let gone = names.len() as u64 - kept;
+            counts.extend(left.map(|&index| {
+                let count = self.members[index].header.nlink;
+                let count = count.saturating_sub(gone).max(kept);
+                (index, count.min(self.variant.max(Field::Nlink)))
+            }));
+        }
+        counts
     }
 
     // Where the data goes when the names in `deleted` do: the last name left
@@ -309,7 +335,7 @@ impl ArchiveEditor for CpioEditor {
         if !member.header.is_regular() {
             return Err(unsupported_member(member, "expected a regular cpio file"));
         }
-        if member.linked {
+        if member.group.is_some() {
             return Err(unsupported_member(
                 member,
                 "the file has other names in this archive",
@@ -392,6 +418,7 @@ impl ArchiveEditor for CpioEditor {
     ) -> Result<()> {
         let mut out = CountingWriter::new(out);
         let heirs = self.heirs(deleted);
+        let link_counts = self.link_counts(deleted);
         for (index, member) in self.members.iter().enumerate() {
             if deleted.contains(&index) {
                 continue;
@@ -400,11 +427,15 @@ impl ArchiveEditor for CpioEditor {
                 Some(&source) => Some(Payload::Slice(&bytes[self.source_data(bytes, source)?])),
                 None => None,
             };
+            let mut prefix = bytes[member.record.start..member.data.start].to_vec();
+            if let Some(&count) = link_counts.get(&index) {
+                self.variant.put(&mut prefix, Field::Nlink, count);
+            }
             if let Some(payload) = changes.get(&index).or(inherited.as_ref()) {
-                let mut prefix = bytes[member.record.start..member.data.start].to_vec();
                 self.variant.write_record(&mut prefix, payload, &mut out)?;
             } else {
-                out.write_all(&bytes[member.record.clone()])?;
+                out.write_all(&prefix)?;
+                out.write_all(&bytes[member.data.start..member.record.end])?;
             }
         }
         for (name, data) in additions {

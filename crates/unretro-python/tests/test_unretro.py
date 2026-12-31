@@ -840,6 +840,18 @@ class TestDetectFormat:
         assert fmt is not None
         assert "Gzip" in fmt.name or "GZIP" in fmt.name
 
+    def test_zstd_read_and_edit(self, tmp_path):
+        path = tmp_path / "test.txt.zst"
+        path.write_bytes(bytes.fromhex("28b52ffd0458390000696e697469616cc82052b3"))
+        fmt = unretro.detect_format(str(path))
+        assert fmt == unretro.ContainerFormat.Zstd
+        assert not fmt.is_multi_file
+        tx = unretro.Loader(path=str(path)).edit()
+        assert tx.read("test.txt") == b"initial"
+        tx.replace("test.txt", b"updated" * 100)
+        reopened = unretro.Loader(data=tx.commit_bytes(), name=path.name)
+        assert [(e.name, e.read()) for e in reopened] == [("test.txt", b"updated" * 100)]
+
     def test_detect_bzip2(self, tmp_path):
         """Test detecting BZIP2 format from file content."""
         path = tmp_path / "test.txt.bz2"

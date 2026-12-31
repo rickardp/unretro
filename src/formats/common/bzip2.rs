@@ -257,6 +257,22 @@ impl<'a> BitReader<'a> {
         }
     }
 
+    #[cfg(feature = "common")]
+    const fn bit_position(&self) -> u64 {
+        self.pos as u64 * 8 - self.count as u64
+    }
+
+    #[cfg(feature = "common")]
+    fn seek(&mut self, bit: u64) -> Result<()> {
+        self.pos = usize::try_from(bit / 8).map_err(|_| truncated())?;
+        self.bits = 0;
+        self.count = 0;
+        match (bit % 8) as u32 {
+            0 => Ok(()),
+            bits => self.take(bits).map(|_| ()),
+        }
+    }
+
     // Stream length in bytes once the padding to a byte boundary is skipped.
     const fn consumed(&self) -> usize {
         self.pos - (self.count >> 3) as usize
@@ -448,6 +464,14 @@ impl Decoder {
     // Decodes one stream from the start of `input`; returns its length.
     fn stream(&mut self, input: &[u8], out: &mut Vec<u8>, limit: usize) -> Result<usize> {
         let mut reader = BitReader::new(input);
+        let block_max = Self::stream_header(&mut reader)?;
+        let mut combined = 0u32;
+        while self.next_block(&mut reader, block_max, &mut combined, out, limit)? {}
+        Ok(reader.consumed())
+    }
+
+    // Returns the largest size of a block.
+    fn stream_header(reader: &mut BitReader<'_>) -> Result<usize> {
         if reader.take(24)? != STREAM_MAGIC {
             return Err(malformed("bzip2: invalid stream signature"));
         }
@@ -455,30 +479,38 @@ impl Decoder {
         if !(u32::from(b'1')..=u32::from(b'9')).contains(&level) {
             return Err(malformed("bzip2: invalid block size level"));
         }
-        let block_max = (level - u32::from(b'0')) as usize * BLOCK_UNIT;
+        Ok((level - u32::from(b'0')) as usize * BLOCK_UNIT)
+    }
 
-        let mut combined = 0u32;
-        loop {
-            let magic = (u64::from(reader.take(24)?) << 24) | u64::from(reader.take(24)?);
-            let crc = reader.take(32)?;
-            match magic {
-                BLOCK_MAGIC => {
-                    let start = out.len();
-                    let randomised = reader.take(1)? != 0;
-                    self.block(&mut reader, randomised, block_max, out, limit)?;
-                    if block_crc(out.get(start..).unwrap_or(&[])) != crc {
-                        return Err(malformed("bzip2: block CRC mismatch"));
-                    }
-                    combined = combined.rotate_left(1) ^ crc;
+    // False at the end of the stream. `combined` is the checksum so far.
+    fn next_block(
+        &mut self,
+        reader: &mut BitReader<'_>,
+        block_max: usize,
+        combined: &mut u32,
+        out: &mut Vec<u8>,
+        limit: usize,
+    ) -> Result<bool> {
+        let magic = (u64::from(reader.take(24)?) << 24) | u64::from(reader.take(24)?);
+        let crc = reader.take(32)?;
+        match magic {
+            BLOCK_MAGIC => {
+                let start = out.len();
+                let randomised = reader.take(1)? != 0;
+                self.block(reader, randomised, block_max, out, limit)?;
+                if block_crc(out.get(start..).unwrap_or(&[])) != crc {
+                    return Err(malformed("bzip2: block CRC mismatch"));
                 }
-                FOOTER_MAGIC => {
-                    if crc != combined {
-                        return Err(malformed("bzip2: stream CRC mismatch"));
-                    }
-                    return Ok(reader.consumed());
-                }
-                _ => return Err(malformed("bzip2: invalid block signature")),
+                *combined = combined.rotate_left(1) ^ crc;
+                Ok(true)
             }
+            FOOTER_MAGIC => {
+                if crc != *combined {
+                    return Err(malformed("bzip2: stream CRC mismatch"));
+                }
+                Ok(false)
+            }
+            _ => Err(malformed("bzip2: invalid block signature")),
         }
     }
 
@@ -774,6 +806,86 @@ impl<'a> NsisBunzip<'a> {
             }
             _ => Err(malformed("bzip2: invalid block signature")),
         }
+    }
+}
+
+#[cfg(feature = "common")]
+fn starts_stream(data: &[u8]) -> bool {
+    matches!(data, [b'B', b'Z', b'h', b'1'..=b'9', ..])
+}
+
+#[cfg(feature = "common")]
+#[derive(Clone, Copy)]
+pub(crate) struct BlockMark {
+    bit: u64,
+    stream: Option<(usize, u32)>,
+}
+
+// The blocks of a file, decoded one after another like in `bunzip2`.
+#[cfg(feature = "common")]
+pub(crate) struct Blocks<'a> {
+    reader: BitReader<'a>,
+    decoder: Decoder,
+    // The largest size of a block and the checksum so far.
+    stream: Option<(usize, u32)>,
+    out: Vec<u8>,
+}
+
+#[cfg(feature = "common")]
+impl<'a> super::pieces::Pieces<'a> for Blocks<'a> {
+    type Mark = BlockMark;
+
+    fn start(data: &'a [u8]) -> Self {
+        Self {
+            reader: BitReader::new(data),
+            decoder: Decoder::new(),
+            stream: None,
+            out: Vec::new(),
+        }
+    }
+
+    fn resume(data: &'a [u8], mark: &BlockMark) -> Result<Self> {
+        let mut blocks = Self::start(data);
+        blocks.reader.seek(mark.bit)?;
+        blocks.stream = mark.stream;
+        Ok(blocks)
+    }
+
+    fn next(&mut self) -> Result<Option<&[u8]>> {
+        self.out.clear();
+        loop {
+            let (block_max, mut combined) = match self.stream {
+                Some(stream) => stream,
+                None => {
+                    let at = self.reader.consumed();
+                    if at != 0 && !starts_stream(&self.reader.input[at..]) {
+                        return Ok(None);
+                    }
+                    (Decoder::stream_header(&mut self.reader)?, 0)
+                }
+            };
+            let more = self.decoder.next_block(
+                &mut self.reader,
+                block_max,
+                &mut combined,
+                &mut self.out,
+                usize::MAX,
+            )?;
+            if more {
+                self.stream = Some((block_max, combined));
+                return Ok(Some(&self.out));
+            }
+            self.stream = None;
+            let end = self.reader.consumed();
+            self.reader.seek(end as u64 * 8)?;
+        }
+    }
+
+    fn mark(&self) -> Option<BlockMark> {
+        Some(BlockMark {
+            bit: self.reader.bit_position(),
+            stream: self.stream,
+        })
     }
 }
 

@@ -272,6 +272,10 @@ impl ArchiveNode {
                 crate::formats::common::compress::edit::open_limited(bytes, name, &mut budget)?,
             ),
             #[cfg(feature = "common")]
+            Some(ContainerFormat::Zstd) => Box::new(
+                crate::formats::common::zstd::edit::open_limited(bytes, name, &mut budget)?,
+            ),
+            #[cfg(feature = "common")]
             Some(ContainerFormat::Bzip2) => {
                 Box::new(crate::formats::common::bzip2_container::edit::open_limited(
                     bytes,

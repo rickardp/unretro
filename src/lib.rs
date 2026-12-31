@@ -204,6 +204,8 @@ pub struct Entry<'a> {
     /// another file in the same container (e.g., SONG resources referencing MIDI).
     get_file_fn: Option<GetFileFn<'a>>,
     root_resource_fork: bool,
+    // The size of data that was left out.
+    omitted: Option<usize>,
     #[cfg(all(feature = "std", feature = "dos"))]
     cue_directory: Option<&'a fs_access::ConfinedDir>,
 
@@ -220,7 +222,7 @@ impl fmt::Debug for Entry<'_> {
         f.debug_struct("Entry")
             .field("path", &self.path)
             .field("container_path", &self.container_path)
-            .field("data_len", &self.data.len())
+            .field("data_len", &self.size())
             .field("metadata", &self.metadata)
             .field("has_get_file_fn", &self.get_file_fn.is_some())
             .field("container_format", &self.container_format)
@@ -239,6 +241,7 @@ impl<'a> Entry<'a> {
             metadata: None,
             get_file_fn: None,
             root_resource_fork: false,
+            omitted: None,
             #[cfg(all(feature = "std", feature = "dos"))]
             cue_directory: None,
             container_format: None,
@@ -321,7 +324,10 @@ impl<'a> Entry<'a> {
     /// Get the file size (data fork only).
     #[must_use]
     pub const fn size(&self) -> u64 {
-        self.data.len() as u64
+        match self.omitted {
+            Some(size) => size as u64,
+            None => self.data.len() as u64,
+        }
     }
 
     /// Get the file name (last path component).
@@ -429,6 +435,13 @@ pub(crate) trait Container: Send + Sync {
             .is_some_and(|stored| core::ptr::eq(stored, data))
     }
 
+    /// The only entry, opened as a container without being decoded in full.
+    /// `None` if it has to be visited as an entry. Problems within it are
+    /// reported when it is visited.
+    fn open_streamed(&self, _depth: u32) -> Option<Streamed<'_>> {
+        None
+    }
+
     /// Get information about this container.
     fn info(&self) -> ContainerInfo;
 
@@ -517,6 +530,14 @@ pub(crate) trait Container: Send + Sync {
     }
 }
 
+// An archive in a compressed file, read in pieces.
+pub(crate) struct Streamed<'a> {
+    pub(crate) len: usize,
+    // Of the archive as an entry.
+    pub(crate) metadata: Metadata,
+    pub(crate) archive: compat::Box<dyn Container + 'a>,
+}
+
 /// Information about a container.
 #[derive(Debug, Clone)]
 pub struct ContainerInfo {
@@ -535,7 +556,7 @@ pub(crate) const DEFAULT_MAX_DEPTH: u32 = 32;
 
 /// Maximum allowed decompressed size (4 GiB) to prevent decompression bombs.
 ///
-/// Formats like gzip, bzip2, xz, zip, tar, and LHA can produce arbitrarily large output
+/// Formats like gzip, bzip2, Zstandard, xz, zip, tar, and LHA can produce arbitrarily large output
 /// from tiny compressed inputs. This limit bounds the maximum decompressed size
 /// for any single entry to prevent out-of-memory conditions.
 pub const MAX_DECOMPRESSED_SIZE: u64 = 4 * 1024 * 1024 * 1024;

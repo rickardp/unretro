@@ -3,14 +3,15 @@
 #[cfg(feature = "edit")]
 pub(crate) mod edit;
 
-use crate::compat::{String, Vec, format};
+use crate::compat::{Box, String, Vec, format};
 use crate::error::{Error, Result};
 use crate::format::ContainerFormat;
 use crate::sanitize_path_component;
-use crate::{Container, ContainerInfo, Entry, Metadata, Timestamp};
+use crate::{Container, ContainerInfo, Entry, Metadata, Streamed, Timestamp};
 
-use super::crc32::crc32;
-use super::inflate::inflate;
+use super::crc32::{crc32, crc32_update};
+use super::inflate::{InflateMark, Inflater, inflate};
+use super::pieces::{Codec, Pieces, Wrapped};
 
 const METHOD_DEFLATE: u8 = 8;
 
@@ -102,6 +103,152 @@ fn compressed_data_offset(member: &[u8]) -> Result<usize> {
     Ok(pos)
 }
 
+// Checks the trailer at the start of `rest` against the member's data, whose
+// length is taken modulo 2^32.
+fn check_trailer(rest: &[u8], computed_crc: u32, computed_size: u32) -> Result<()> {
+    let [c0, c1, c2, c3, s0, s1, s2, s3] = *rest
+        .first_chunk::<TRAILER_LEN>()
+        .ok_or_else(|| malformed("truncated member trailer"))?;
+    let stored_crc = u32::from_le_bytes([c0, c1, c2, c3]);
+    let stored_size = u32::from_le_bytes([s0, s1, s2, s3]);
+    if stored_crc != computed_crc {
+        return Err(malformed(format_args!(
+            "CRC-32 mismatch: expected {stored_crc:08x}, computed {computed_crc:08x}"
+        )));
+    }
+    if stored_size != computed_size {
+        return Err(malformed(format_args!(
+            "size mismatch: trailer declares {stored_size} bytes, data holds {computed_size}"
+        )));
+    }
+    Ok(())
+}
+
+pub(crate) struct Gzip;
+
+impl Codec for Gzip {
+    type Mark = MemberMark;
+    type Pieces<'a> = Members<'a>;
+
+    const SPACING: u64 = 8 * 1024 * 1024;
+    const MARKS: usize = 256;
+
+    fn decode(data: &[u8]) -> Result<Vec<u8>> {
+        decode_members(data, crate::MAX_DECOMPRESSED_SIZE)
+    }
+}
+
+const PIECE: usize = 256 * 1024;
+// How far back a match can reach.
+const WINDOW: usize = 32 * 1024;
+
+struct Member<'a> {
+    inflater: Inflater<'a>,
+    crc: u32,
+    size: u32,
+}
+
+// The members of a file, decoded one piece after another. The same checks as
+// in `decode_members` apply.
+pub(crate) struct Members<'a> {
+    data: &'a [u8],
+    // Where the next member begins, or the compressed data of the current one.
+    at: usize,
+    member: Option<Member<'a>>,
+    // The latest piece with the data before it.
+    out: Vec<u8>,
+}
+
+pub(crate) struct MemberMark {
+    at: usize,
+    // With the CRC and the size so far.
+    member: Option<(InflateMark, u32, u32)>,
+    window: Box<[u8]>,
+}
+
+impl<'a> Pieces<'a> for Members<'a> {
+    type Mark = MemberMark;
+
+    fn start(data: &'a [u8]) -> Self {
+        Self {
+            data,
+            at: 0,
+            member: None,
+            out: Vec::new(),
+        }
+    }
+
+    fn resume(data: &'a [u8], mark: &MemberMark) -> Result<Self> {
+        let member = match &mark.member {
+            Some((inflater, crc, size)) => Some(Member {
+                inflater: Inflater::resume(data.get(mark.at..).unwrap_or_default(), inflater)
+                    .map_err(malformed)?,
+                crc: *crc,
+                size: *size,
+            }),
+            None => None,
+        };
+        Ok(Self {
+            data,
+            at: mark.at,
+            member,
+            out: mark.window.to_vec(),
+        })
+    }
+
+    fn next(&mut self) -> Result<Option<&[u8]>> {
+        if self.member.is_none() {
+            let rest = self.data.get(self.at..).unwrap_or_default();
+            if self.at != 0 && !is_gzip_file(rest) {
+                return Ok(None);
+            }
+            let offset = compressed_data_offset(rest)?;
+            let body = rest.get(offset..).ok_or_else(truncated_header)?;
+            self.at += offset;
+            self.out.clear();
+            self.member = Some(Member {
+                inflater: Inflater::new(body),
+                crc: u32::MAX,
+                size: 0,
+            });
+        }
+        let kept = self.out.len().min(WINDOW);
+        self.out.drain(..self.out.len() - kept);
+        if let Some(member) = &mut self.member {
+            let more = member
+                .inflater
+                .next(&mut self.out, kept + PIECE)
+                .map_err(malformed)?;
+            let piece = &self.out[kept..];
+            member.crc = crc32_update(member.crc, piece);
+            member.size = member.size.wrapping_add(piece.len() as u32);
+            if !more {
+                let end = self.at + member.inflater.consumed();
+                check_trailer(
+                    self.data.get(end..).unwrap_or_default(),
+                    !member.crc,
+                    member.size,
+                )?;
+                self.at = end + TRAILER_LEN;
+                self.member = None;
+            }
+        }
+        Ok(Some(&self.out[kept..]))
+    }
+
+    fn mark(&self) -> Option<MemberMark> {
+        let window = self.out.len().saturating_sub(WINDOW);
+        Some(MemberMark {
+            at: self.at,
+            member: self
+                .member
+                .as_ref()
+                .map(|member| (member.inflater.mark(), member.crc, member.size)),
+            window: self.out[window..].into(),
+        })
+    }
+}
+
 // Decodes every member and concatenates their data, keeping the total within
 // `max_output`. Bytes after a member that do not begin with the gzip magic
 // are ignored.
@@ -117,27 +264,11 @@ fn decode_members(data: &[u8], max_output: u64) -> Result<Vec<u8>> {
         let remaining = max_output.saturating_sub(out.len() as u64);
         let inflated = inflate(body, body.len() as u64, remaining).map_err(malformed)?;
 
-        let trailer = body
-            .get(inflated.consumed..)
-            .and_then(|tail| tail.first_chunk::<TRAILER_LEN>())
-            .ok_or_else(|| malformed("truncated member trailer"))?;
-        let [c0, c1, c2, c3, s0, s1, s2, s3] = *trailer;
-        let stored_crc = u32::from_le_bytes([c0, c1, c2, c3]);
-        let stored_size = u32::from_le_bytes([s0, s1, s2, s3]);
-
-        let computed_crc = crc32(&inflated.data);
-        if stored_crc != computed_crc {
-            return Err(malformed(format_args!(
-                "CRC-32 mismatch: expected {stored_crc:08x}, computed {computed_crc:08x}"
-            )));
-        }
-        // ISIZE holds the length modulo 2^32.
-        let computed_size = (inflated.data.len() as u64 & 0xFFFF_FFFF) as u32;
-        if stored_size != computed_size {
-            return Err(malformed(format_args!(
-                "size mismatch: trailer declares {stored_size} bytes, data holds {computed_size}"
-            )));
-        }
+        check_trailer(
+            body.get(inflated.consumed..).unwrap_or_default(),
+            crc32(&inflated.data),
+            (inflated.data.len() as u64 & 0xFFFF_FFFF) as u32,
+        )?;
 
         if first {
             out = inflated.data;
@@ -157,63 +288,68 @@ fn decode_members(data: &[u8], max_output: u64) -> Result<Vec<u8>> {
 /// Container for gzip-compressed files.
 ///
 /// Gzip wraps a single file, so this yields at most one entry.
-pub struct GzipContainer {
+pub struct GzipContainer<D> {
     /// Display path prefix.
     prefix: String,
-    /// Inner filename (derived from outer name minus .gz).
-    inner_name: String,
-    /// Decompressed data.
-    data: Vec<u8>,
+    /// Path of the entry, named like the file without .gz.
+    path: String,
+    content: Wrapped<Gzip, D>,
     /// MTIME of the first member (RFC 1952, 2.3.1); zero means not set.
     modified: Option<Timestamp>,
 }
 
-impl GzipContainer {
-    /// Open a gzip file from bytes.
+impl<D: AsRef<[u8]> + Send + Sync> GzipContainer<D> {
+    /// Open a gzip file from bytes. With `in_pieces`, a large archive in it is
+    /// not held in memory.
     pub fn from_bytes(
-        data: &[u8],
+        data: D,
         prefix: String,
         inner_name: String,
-        _depth: u32,
+        in_pieces: bool,
     ) -> Result<Self> {
-        let decompressed = decode_members(data, crate::MAX_DECOMPRESSED_SIZE)?;
-        let modified = match data.get(4..8) {
+        let modified = match data.as_ref().get(4..8) {
             Some(&[a, b, c, d]) if [a, b, c, d] != [0; 4] => {
                 Some(Timestamp::utc(i64::from(u32::from_le_bytes([a, b, c, d]))))
             }
             _ => None,
         };
+        let path = format!("{prefix}/{}", sanitize_path_component(&inner_name));
         Ok(Self {
+            content: Wrapped::open(data, &path, in_pieces)?,
             prefix,
-            inner_name,
-            data: decompressed,
+            path,
             modified,
         })
     }
 
-    fn entry_path(&self) -> String {
-        format!(
-            "{}/{}",
-            self.prefix,
-            sanitize_path_component(&self.inner_name)
-        )
+    // Gzip always uses deflate compression
+    fn metadata(&self) -> Metadata {
+        Metadata::new()
+            .with_compression_method("deflate")
+            .with_modified(self.modified)
     }
 }
 
-impl Container for GzipContainer {
+impl<D: AsRef<[u8]> + Send + Sync> Container for GzipContainer<D> {
     fn prefix(&self) -> &str {
         &self.prefix
     }
 
     fn visit(&self, visitor: &mut dyn FnMut(&Entry<'_>) -> Result<bool>) -> Result<()> {
-        let full_path = self.entry_path();
-        // Gzip always uses deflate compression
-        let metadata = Metadata::new()
-            .with_compression_method("deflate")
-            .with_modified(self.modified);
-        let entry = Entry::new(&full_path, &self.prefix, &self.data).with_metadata(&metadata);
+        let content = self.content.whole()?;
+        let metadata = self.metadata();
+        let entry = Entry::new(&self.path, &self.prefix, &content).with_metadata(&metadata);
         visitor(&entry)?;
         Ok(())
+    }
+
+    fn open_streamed(&self, _depth: u32) -> Option<Streamed<'_>> {
+        let (len, archive) = self.content.archive()?;
+        Some(Streamed {
+            len,
+            metadata: self.metadata(),
+            archive,
+        })
     }
 
     fn info(&self) -> ContainerInfo {
@@ -604,7 +740,7 @@ mod tests {
     #[test]
     fn container_yields_one_deflate_entry() {
         let container =
-            GzipContainer::from_bytes(GZ_NAMED, "dir/tale.txt.gz".into(), "tale.txt".into(), 0)
+            GzipContainer::from_bytes(GZ_NAMED, "dir/tale.txt.gz".into(), "tale.txt".into(), false)
                 .unwrap();
         assert_eq!(container.prefix(), "dir/tale.txt.gz");
         let info = container.info();
@@ -633,7 +769,7 @@ mod tests {
 
     #[test]
     fn container_reports_invalid_input() {
-        let Err(err) = GzipContainer::from_bytes(b"plain text", "a.gz".into(), "a".into(), 0)
+        let Err(err) = GzipContainer::from_bytes(b"plain text", "a.gz".into(), "a".into(), false)
         else {
             panic!("plain text accepted as gzip");
         };

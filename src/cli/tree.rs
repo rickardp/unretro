@@ -76,7 +76,8 @@ fn build_tree(
     // Use the Loader with high max_depth - it handles sibling lookup for NDIF etc.
     let mut loader = Loader::from_path(path)
         .with_max_depth(32)
-        .with_numeric_identifiers(options.numeric_identifiers);
+        .with_numeric_identifiers(options.numeric_identifiers)
+        .announcing_wrapped_archives();
 
     // Apply path prefix filter if we have an internal path
     if let Some(internal) = internal_filter {
@@ -196,7 +197,7 @@ fn insert_entry_into_tree(
     if let Some(entry_indices) = path_to_indices.get(rel_path) {
         // Entry already exists, update it with data
         let node = get_node_mut_or_root(root, entry_indices);
-        node.size = entry.data.len() as u64;
+        node.size = entry.size();
         // Use container_format from the API instead of re-detecting
         node.format = entry.container_format;
         node.metadata = entry
@@ -207,7 +208,7 @@ fn insert_entry_into_tree(
     } else {
         // Create new entry node
         let mut new_node = TreeNode::new(&entry_name);
-        new_node.size = entry.data.len() as u64;
+        new_node.size = entry.size();
         // Use container_format from the API instead of re-detecting
         new_node.format = entry.container_format;
         new_node.metadata = entry
@@ -416,6 +417,8 @@ fn format_name(format: &ContainerFormat) -> &'static str {
         ContainerFormat::Gzip => "GZIP",
         #[cfg(feature = "common")]
         ContainerFormat::Bzip2 => "BZIP2",
+        #[cfg(feature = "common")]
+        ContainerFormat::Zstd => "ZSTD",
         #[cfg(feature = "common")]
         ContainerFormat::Tar => "TAR",
         #[cfg(feature = "common")]

@@ -1,12 +1,12 @@
 //! Reader for xar archives, the format of macOS installer packages (`.pkg`):
 //! a compressed XML table of contents, followed by a heap with the data.
 
-use crate::compat::{FastMap, String, Vec, format};
+use crate::compat::{Cow, FastMap, String, Vec, format};
 use crate::error::{Error, Result};
 use crate::format::ContainerFormat;
 use crate::formats::common::{
-    bzip2::bunzip2, lzma::lzma_alone_decode, md5::md5, sha, unix_mode::format_unix_mode, xz_decode,
-    zlib::zlib_decode_exact,
+    bzip2::bunzip2, input::Locked, lzma::lzma_alone_decode, md5::md5, sha,
+    unix_mode::format_unix_mode, xz_decode, zlib::zlib_decode_exact,
 };
 use crate::limits::{OutputBudget, checked_output_size, zeroed_buffer};
 use crate::{Container, ContainerInfo, Entry, Metadata, Timestamp, sanitize_archive_path};
@@ -27,6 +27,9 @@ const MAX_PATHS: usize = 64 * 1024 * 1024;
 
 // Decoded bytes allowed per byte of archive. Files may share heap data.
 const OUTPUT_RATIO: u64 = 2048;
+
+// The largest bzip2 block; undoing it is work even if nothing comes out.
+const BZIP2_BLOCK: usize = 900_000;
 
 const RESOURCE_FORK: &str = "com.apple.ResourceFork";
 const FINDER_INFO: &str = "com.apple.FinderInfo";
@@ -104,6 +107,10 @@ fn check_toc(toc: &Toc, data: &[u8], heap: &[u8]) -> Result<()> {
     }
 }
 
+fn wrong_size() -> Error {
+    Error::decompression("the data does not have its size")
+}
+
 fn heap_range(heap: &[u8], offset: u64, len: u64) -> Option<core::ops::Range<usize>> {
     let start = usize::try_from(offset).ok()?;
     let end = start.checked_add(usize::try_from(len).ok()?)?;
@@ -169,17 +176,34 @@ impl Blob {
         heap_range(heap, *offset, *length).ok_or_else(|| malformed("the data is truncated"))
     }
 
-    fn decode(&self, heap: &[u8]) -> Result<Vec<u8>> {
+    // Reading stored data is work too, however little comes out of it.
+    fn cost(&self, heap: &[u8]) -> Result<usize> {
+        let stored = self.range(heap)?.len();
+        match self.encoding() {
+            None => Err(Error::unsupported("unknown xar encoding")),
+            // Nothing is allocated for it.
+            Some(Encoding::Stored) => Ok(stored),
+            Some(_) => Ok(checked_output_size(self.size(), "xar data")?.max(stored)),
+        }
+    }
+
+    fn decode<'a>(&self, heap: &'a [u8]) -> Result<Cow<'a, [u8]>> {
         let stored = &heap[self.range(heap)?];
         check_digest(self.archived.as_ref(), stored)?;
         let size = self.size();
-        let len = checked_output_size(size, "xar data")?;
         let encoding = self
             .encoding()
             .ok_or_else(|| Error::unsupported("unknown xar encoding"))?;
+        if encoding == Encoding::Stored {
+            if stored.len() as u64 != size {
+                return Err(wrong_size());
+            }
+            check_digest(self.extracted.as_ref(), stored)?;
+            return Ok(Cow::Borrowed(stored));
+        }
+        let len = checked_output_size(size, "xar data")?;
         let data = match encoding {
-            Encoding::Stored => stored.to_vec(),
-            Encoding::Gzip => {
+            Encoding::Stored | Encoding::Gzip => {
                 let mut data = zeroed_buffer(len, "xar data")?;
                 zlib_decode_exact(stored, &mut data)?;
                 data
@@ -191,10 +215,10 @@ impl Blob {
             Encoding::Lzma => lzma_alone_decode(stored, size)?.data,
         };
         if data.len() != len {
-            return Err(Error::decompression("the data does not have its size"));
+            return Err(wrong_size());
         }
         check_digest(self.extracted.as_ref(), &data)?;
-        Ok(data)
+        Ok(Cow::Owned(data))
     }
 }
 
@@ -281,21 +305,70 @@ fn sources(files: &[File]) -> Vec<Option<usize>> {
 
 struct XarEntry {
     path: String,
-    data: Vec<u8>,
-    resource_fork: Vec<u8>,
+    // The files with the attributes and with the data.
+    file: usize,
+    source: usize,
     metadata: Metadata,
 }
 
-pub struct XarContainer {
+#[derive(Default)]
+struct Problems {
+    count: usize,
+    first: Option<String>,
+}
+
+impl Problems {
+    fn note(&mut self, path: &str, problem: &Error) {
+        self.count += 1;
+        self.first
+            .get_or_insert_with(|| format!("{}", entry_problem(path, problem)));
+    }
+
+    fn message(&self) -> Option<String> {
+        let first = self.first.as_ref()?;
+        Some(match self.count {
+            1 => first.clone(),
+            count => format!("{first} (and {} more problems)", count - 1),
+        })
+    }
+}
+
+fn decode<'a>(
+    blob: Option<&Blob>,
+    heap: &'a [u8],
+    budget: &mut OutputBudget,
+) -> Result<Cow<'a, [u8]>> {
+    let Some(blob) = blob else {
+        return Ok(Cow::Borrowed(&[]));
+    };
+    budget.charge(blob.cost(heap)?, "xar data")?;
+    let decoded = blob.decode(heap);
+    if decoded.is_err() && blob.encoding() == Some(Encoding::Bzip2) {
+        let left = usize::try_from(budget.remaining()).unwrap_or(usize::MAX);
+        budget.charge(left.min(BZIP2_BLOCK), "xar data")?;
+    }
+    decoded
+}
+
+/// Read-only xar archive. Files are decoded when they are visited and not kept.
+pub struct XarContainer<D> {
+    data: D,
+    heap: usize,
     prefix: String,
+    files: Vec<File>,
     entries: Vec<XarEntry>,
     path_index: crate::formats::PathIndex,
     empty_directories: Vec<String>,
-    skipped: Option<String>,
+    // Found when opening it, and by the latest visit.
+    skipped: Problems,
+    unreadable: Locked<Problems>,
+    // For all lookups of files by name together.
+    lookups: Locked<OutputBudget>,
 }
 
-impl XarContainer {
-    pub fn from_bytes(data: &[u8], prefix: String, _depth: u32) -> Result<Self> {
+impl<D: AsRef<[u8]> + Send + Sync> XarContainer<D> {
+    pub fn from_bytes(archive: D, prefix: String, _depth: u32) -> Result<Self> {
+        let data = archive.as_ref();
         let (text, heap) = open(data)?;
         let toc = toc::parse(&text)?;
         check_toc(&toc, data, heap)?;
@@ -303,23 +376,13 @@ impl XarContainer {
         let sources = sources(&toc.files);
 
         let mut budget = OutputBudget::for_input(data.len(), OUTPUT_RATIO);
-        let mut decode = |blob: Option<&Blob>| {
-            let Some(blob) = blob else {
-                return Ok(Vec::new());
-            };
-            budget.charge(checked_output_size(blob.size(), "xar data")?, "xar data")?;
-            blob.decode(heap)
-        };
         let mut entries = Vec::new();
         let mut directories = Vec::new();
         let mut unlisted = Vec::new();
-        let mut problems = 0usize;
-        let mut first = None;
-        let mut note = |path: &str, problem: &Error| {
-            problems += 1;
-            first.get_or_insert_with(|| format!("{}", entry_problem(path, problem)));
-        };
-        for ((file, path), source) in toc.files.iter().zip(&paths).zip(&sources) {
+        let mut skipped = Problems::default();
+        for (index, ((file, path), source)) in
+            toc.files.iter().zip(&paths).zip(&sources).enumerate()
+        {
             let path = String::from_utf8_lossy(path).into_owned();
             match file.kind {
                 Kind::Directory => {
@@ -332,43 +395,43 @@ impl XarContainer {
                 }
                 Kind::File | Kind::Original | Kind::Link(_) => {}
             }
-            let data = if file.name.is_empty() {
+            let source = if file.name.is_empty() {
                 Err(malformed("a file without a name"))
             } else {
                 source
                     .ok_or_else(|| malformed("a link to a missing file"))
-                    .and_then(|source| decode(toc.files[source].data.as_ref()))
+                    .and_then(|source| match &toc.files[source].data {
+                        Some(blob) => blob.cost(heap).map(|_| source),
+                        None => Ok(source),
+                    })
             };
-            let data = match data {
-                Ok(data) => data,
+            let source = match source {
+                Ok(source) => source,
                 Err(problem) => {
-                    note(&path, &problem);
+                    skipped.note(&path, &problem);
                     unlisted.push(path);
                     continue;
-                }
-            };
-            let mut attribute = |name| match decode(file.attribute(name)) {
-                Ok(data) => data,
-                Err(problem) => {
-                    note(&format!("{path} ({name})"), &problem);
-                    Vec::new()
                 }
             };
             let mut metadata = Metadata::new().with_modified(file.modified());
             if let Some(mode) = file.mode() {
                 metadata = metadata.with_mode(format_unix_mode(mode));
             }
-            if let Some(info) = attribute(FINDER_INFO).first_chunk::<10>() {
-                let code = |at: usize| [info[at], info[at + 1], info[at + 2], info[at + 3]];
-                metadata = metadata
-                    .with_type_creator(code(0), code(4))
-                    .with_finder_flags(u16::from_be_bytes([info[8], info[9]]));
+            match decode(file.attribute(FINDER_INFO), heap, &mut budget) {
+                Ok(info) => {
+                    if let Some(info) = info.first_chunk::<10>() {
+                        let code = |at: usize| [info[at], info[at + 1], info[at + 2], info[at + 3]];
+                        metadata = metadata
+                            .with_type_creator(code(0), code(4))
+                            .with_finder_flags(u16::from_be_bytes([info[8], info[9]]));
+                    }
+                }
+                Err(problem) => skipped.note(&format!("{path} ({FINDER_INFO})"), &problem),
             }
-            let resource_fork = attribute(RESOURCE_FORK);
             entries.push(XarEntry {
                 path,
-                data,
-                resource_fork,
+                file: index,
+                source,
                 metadata,
             });
         }
@@ -383,36 +446,67 @@ impl XarContainer {
                 .chain(&unlisted)
                 .map(String::as_str),
         );
-        let skipped = first.map(|first| match problems {
-            1 => first,
-            _ => format!("{first} (and {} more problems)", problems - 1),
-        });
+        let lookups = OutputBudget::for_stream(data.len(), OUTPUT_RATIO);
         Ok(Self {
+            heap: data.len() - heap.len(),
+            data: archive,
             prefix,
+            files: toc.files,
             entries,
             path_index,
             empty_directories,
             skipped,
+            unreadable: Locked::default(),
+            lookups: Locked::new(lookups),
         })
+    }
+
+    fn heap(&self) -> &[u8] {
+        &self.data.as_ref()[self.heap..]
+    }
+
+    fn note(&self, path: &str, problem: &Error) {
+        self.unreadable
+            .with(|unreadable| unreadable.note(path, problem));
     }
 }
 
-impl Container for XarContainer {
+impl<D: AsRef<[u8]> + Send + Sync> Container for XarContainer<D> {
     fn prefix(&self) -> &str {
         &self.prefix
     }
 
     fn visit(&self, visitor: &mut dyn FnMut(&Entry<'_>) -> Result<bool>) -> Result<()> {
+        self.unreadable
+            .with(|unreadable| *unreadable = Problems::default());
+        let heap = self.heap();
+        let mut budget = OutputBudget::for_stream(self.data.as_ref().len(), OUTPUT_RATIO);
         for entry in &self.entries {
             let path = format!("{}/{}", self.prefix, sanitize_archive_path(&entry.path));
-            let file = Entry::new(&path, &self.prefix, &entry.data).with_metadata(&entry.metadata);
-            if !visitor(&file)? {
-                return Ok(());
+            match decode(self.files[entry.source].data.as_ref(), heap, &mut budget) {
+                Ok(data) => {
+                    let file =
+                        Entry::new(&path, &self.prefix, &data).with_metadata(&entry.metadata);
+                    if !visitor(&file)? {
+                        return Ok(());
+                    }
+                }
+                Err(problem) => {
+                    self.note(&entry.path, &problem);
+                    continue;
+                }
             }
-            if ResourceFork::is_valid(&entry.resource_fork) {
-                let fork_path = format!("{path}{FORK_SUFFIX}");
-                if !visitor(&Entry::new(&fork_path, &path, &entry.resource_fork))? {
-                    return Ok(());
+            let fork = self.files[entry.file].attribute(RESOURCE_FORK);
+            match decode(fork, heap, &mut budget) {
+                Ok(fork) if ResourceFork::is_valid(&fork) => {
+                    let fork_path = format!("{path}{FORK_SUFFIX}");
+                    if !visitor(&Entry::new(&fork_path, &path, &fork))? {
+                        return Ok(());
+                    }
+                }
+                Ok(_) => {}
+                Err(problem) => {
+                    self.note(&format!("{} ({RESOURCE_FORK})", entry.path), &problem);
                 }
             }
         }
@@ -424,7 +518,11 @@ impl Container for XarContainer {
     }
 
     fn skipped_entries(&self) -> Option<String> {
-        self.skipped.clone()
+        let unreadable = self.unreadable.with(|unreadable| unreadable.message());
+        match (self.skipped.message(), unreadable) {
+            (Some(skipped), Some(unreadable)) => Some(format!("{skipped}; {unreadable}")),
+            (skipped, unreadable) => skipped.or(unreadable),
+        }
     }
 
     fn info(&self) -> ContainerInfo {
@@ -435,10 +533,34 @@ impl Container for XarContainer {
         }
     }
 
-    fn get_file(&self, path: &str) -> Option<&[u8]> {
-        self.path_index
-            .find(path)
-            .map(|index| self.entries[index].data.as_slice())
+    fn read_file(&self, path: &str) -> Option<Cow<'_, [u8]>> {
+        let entry = &self.entries[self.path_index.find(path)?];
+        let blob = self.files[entry.source].data.as_ref();
+        let data = self
+            .lookups
+            .with(|budget| decode(blob, self.heap(), budget));
+        data.map_err(|problem| self.note(path, &problem)).ok()
+    }
+
+    fn has_file(&self, path: &str) -> bool {
+        self.path_index.find(path).is_some()
+    }
+
+    #[cfg(feature = "dos")]
+    fn read_cue_file(&self, sheet: &str, name: &str, limit: u64) -> Option<Cow<'_, [u8]>> {
+        let path = match sheet.rsplit_once('/') {
+            Some((directory, _)) => format!("{directory}/{name}"),
+            None => name.into(),
+        };
+        let entry = &self.entries[self.path_index.find(&path)?];
+        let size = self.files[entry.source].data.as_ref().map_or(0, Blob::size);
+        (size <= limit).then(|| self.read_file(&path))?
+    }
+
+    // Data may be decoded anew, so the name must be that of one file.
+    #[cfg(feature = "dos")]
+    fn replay_matches(&self, path: &str, _data: &[u8]) -> bool {
+        self.path_index.is_alone(path)
     }
 
     fn sibling_key(&self, path: &str) -> String {
