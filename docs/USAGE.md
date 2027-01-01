@@ -2237,7 +2237,7 @@ warnings are shown with the number of the others; `--verbose` shows all.
 Empty folders, those of nested archives included, are created after the files
 are written. `--strip-components` and the path checks apply to them as to files, and an
 existing folder is left as it is. When a file has the name of the folder or of one of its
-parents, the file is kept and the folder is reported as a non-fatal warning. `--exec`
+parents, the file is kept, the folder is reported and the exit status is 1. `--exec`
 ignores empty folders.
 
 With `--preserve-permissions`, files that deny their owner write access get that mode after

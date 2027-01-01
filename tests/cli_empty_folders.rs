@@ -132,6 +132,11 @@ fn succeeded(output: &Output) -> (String, String) {
     (stdout, stderr)
 }
 
+fn failed(output: &Output) -> String {
+    assert_eq!(output.status.code(), Some(1));
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
 /// Everything below `root`, sorted, folders with a trailing slash.
 fn paths(root: &Path) -> Vec<String> {
     fn walk(dir: &Path, prefix: &str, out: &mut Vec<String>) {
@@ -241,14 +246,15 @@ fn a_parent_reference_in_a_folder_name_cannot_leave_the_output() {
 // archive can still have an unsafe name.
 #[cfg(unix)]
 #[test]
-fn an_unsafe_folder_name_is_a_warning() {
+fn an_unsafe_folder_name_is_reported() {
     for case in Case::both(&[("hollow/", b"")]) {
         let source = case.dir.path().join("source");
         std::fs::create_dir_all(source.join("C:")).unwrap();
         let archive = case.dir.path().join(case.name);
         std::fs::copy(&archive, source.join("C:").join(case.name)).unwrap();
         std::fs::copy(&archive, source.join(case.name)).unwrap();
-        let (_, stderr) = succeeded(&case.run(&["xf", "source", "-C", "out"]));
+        let stderr = failed(&case.run(&["xf", "source", "-C", "out"]));
+        assert!(stderr.contains("Error: 1 item(s) not written"), "{stderr}");
         assert!(stderr.contains("1 non-fatal issue(s)"), "{stderr}");
         assert!(
             stderr.contains("skipped unsafe entry path 'C:/"),
@@ -269,7 +275,8 @@ fn a_file_in_the_way_is_kept_and_reported() {
     ]) {
         std::fs::write(case.out().join("name"), b"kept").unwrap();
         std::fs::write(case.out().join("up"), b"kept").unwrap();
-        let (_, stderr) = case.extract("", &[]);
+        let stderr = failed(&case.run(&["xf", case.name, "-C", "out"]));
+        assert!(stderr.contains("Error: 2 item(s) not written"), "{stderr}");
         assert!(stderr.contains("2 non-fatal issue(s)"), "{stderr}");
         assert!(stderr.contains("skipped empty folder 'name'"), "{stderr}");
         assert!(

@@ -755,6 +755,7 @@ fn extract_files(
             let sanitized = match normalize_output_relative_path(&stripped_path) {
                 Ok(path) => path,
                 Err(reason) => {
+                    *unwritten += 1;
                     nonfatal_warnings.push(format!(
                         "skipped unsafe entry path '{}': {}",
                         stripped_path, reason
@@ -772,6 +773,7 @@ fn extract_files(
                 result => result?,
             };
             if !created {
+                *unwritten += 1;
                 nonfatal_warnings.push(format!(
                     "skipped empty folder '{}': a file has its name or the name of a parent folder",
                     stripped_path
