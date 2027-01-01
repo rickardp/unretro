@@ -838,3 +838,45 @@ fn digests_are_listed_once() {
     assert!(open(&with(1)).is_ok());
     assert!(failure(&with(2)).contains("repeats a part"));
 }
+
+#[cfg(feature = "edit")]
+#[test]
+fn files_beside_one_over_the_limit_are_not_blamed() {
+    use std::io::Write;
+
+    // 4 GiB and 2 MiB of zeros, and a small file. Only the folder has a digest.
+    const CHUNKS: usize = 2049;
+    const DIGEST: u32 = 0xdd67_2483;
+    let options = lzma_rust2::Lzma2Options::with_preset(0);
+    let mut encoder = lzma_rust2::Lzma2Writer::new(Vec::new(), options);
+    encoder.write_all(&vec![0; 1 << 21]).unwrap();
+    encoder.flush().unwrap();
+    let packed = join(&[&encoder.into_inner().repeat(CHUNKS), &[1, 0, 0, b'x', 0]]);
+    let zeros = CHUNKS << 21;
+    let names: Vec<_> = "big\0small\0"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let header = join(&[
+        &[0x01, 0x04, 0x06, 0, 1, 0x09],
+        &number(packed.len()),
+        &[0, 0x07, 0x0B, 1, 0, 1, 0x21, 0x21, 1, 12, 0x0C],
+        &number(zeros + 1),
+        &[0x0A, 1],
+        &DIGEST.to_le_bytes(),
+        &[0, 0x08, 0x0D, 2, 0x09],
+        &number(zeros),
+        &[0, 0, 0x05, 2, 0x11],
+        &number(names.len() + 1),
+        &[0],
+        &names,
+        &[0, 0],
+    ]);
+    let data = archive(&packed, &header);
+    let container = open(&data).unwrap();
+    assert_eq!(contents(&container), [("small".to_string(), b"x".to_vec())]);
+    assert_eq!(
+        container.skipped_entries().unwrap(),
+        "'big' exceeds the size limit"
+    );
+}

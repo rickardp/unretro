@@ -291,6 +291,7 @@ impl<'a, 'b> Pass<'a, 'b> {
             self.contents.clear();
             solid.take(file.size, fits.then_some(&mut self.contents), budget)?;
             if !fits {
+                current.common = None;
                 return Err(Failure::TooLarge);
             }
             &self.contents
