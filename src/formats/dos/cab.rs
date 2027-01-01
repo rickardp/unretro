@@ -401,6 +401,11 @@ impl CabContainer {
         self.folders.iter().flat_map(|folder| &folder.members)
     }
 
+    // Paths of all members, without the prefix.
+    pub(crate) fn paths(&self) -> impl Iterator<Item = String> + '_ {
+        self.members().map(|member| self.path_of(member))
+    }
+
     fn path_of(&self, member: &Member) -> String {
         let cabinet = &self.cabinets[member.cabinet];
         let file = file_of(&self.cabinets, member);

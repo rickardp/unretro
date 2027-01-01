@@ -159,6 +159,13 @@ enum Place {
     Member(usize, usize),
 }
 
+// Where a file of the `File` table is, and whether nowhere else.
+struct Placed {
+    cabinet: usize,
+    file: usize,
+    once: bool,
+}
+
 struct Named {
     // `None` if the name does not lead to the right member.
     place: Option<Place>,
@@ -241,24 +248,29 @@ impl MsiContainer {
             .or_else(|| *self.folded_keys.get(&member.to_lowercase())?)
     }
 
-    fn index_names(&mut self, places: Vec<(usize, usize)>) {
+    fn index_names(&mut self, places: Vec<Placed>) {
         let plain = self.plain.iter().enumerate();
-        let plain = plain.map(|(index, plain)| (&plain.path, Some(Place::Plain(index))));
-        let members = places.into_iter().map(|(cabinet, file)| {
+        let plain = plain.map(|(index, plain)| (&plain.path, Some(Place::Plain(index)), true));
+        let members = places.into_iter().map(|placed| {
+            let Placed {
+                cabinet,
+                file,
+                once,
+            } = placed;
             let File { key, path, .. } = &self.files[file];
             // Names in a cabinet are found without regard to case.
             let found = self.cabinets[cabinet].members.replay_matches(key, &[]);
-            (path, found.then_some(Place::Member(cabinet, file)))
+            (path, found.then_some(Place::Member(cabinet, file)), once)
         });
         let mut names = FastMap::<String, Named>::default();
-        for (path, place) in members.chain(plain) {
+        for (path, place, alone) in members.chain(plain) {
             names
                 .entry(path.to_lowercase())
                 .and_modify(|named| {
                     named.alone = false;
                     named.place = named.place.or(place);
                 })
-                .or_insert(Named { place, alone: true });
+                .or_insert(Named { place, alone });
         }
         self.names = names;
     }
@@ -566,31 +578,40 @@ impl Opening<'_> {
         Some(index)
     }
 
-    // The cabinet of each file that is in one, by index of both.
+    // The cabinet of each file that is in one.
     fn place_files(
         &self,
         container: &mut MsiContainer,
         media: &[Media],
         opened: &[Option<usize>],
-    ) -> Vec<(usize, usize)> {
+    ) -> Vec<Placed> {
         let mut places = Vec::new();
         let mut loose = Loose::default();
-        // Searching all cabinets for a file is only affordable now and then.
-        let mut searches = 1usize << 20;
         let mut lost = 0;
+        // The cabinets of each file, matched like the members of a visit: a
+        // cabinet by itself does not tell keys that differ in case.
+        let mut homes = FastMap::<usize, Vec<usize>>::default();
+        for (at, cabinet) in container.cabinets.iter().enumerate() {
+            for member in cabinet.members.paths() {
+                if let Some(file) = container.file_of(&member) {
+                    homes.entry(file).or_default().push(at);
+                }
+            }
+        }
         for (index, file) in container.files.iter().enumerate() {
             let row = media_of(media, file.sequence);
             let is_loose = row.is_some_and(|row| matches!(media[row].source, Source::Loose));
             let expected = row.and_then(|row| opened[row]);
-            let holds = |cabinet: &Cabinet| cabinet.members.has_file(&file.key);
-            let found = expected
-                .filter(|&at| holds(&container.cabinets[at]))
-                .or_else(|| {
-                    searches = searches.checked_sub(container.cabinets.len())?;
-                    container.cabinets.iter().position(holds)
-                });
+            let found = homes.get(&index).and_then(|homes| {
+                let expected = expected.filter(|at| homes.contains(at));
+                Some(Placed {
+                    cabinet: expected.or_else(|| homes.first().copied())?,
+                    file: index,
+                    once: homes.len() == 1,
+                })
+            });
             match found {
-                Some(cabinet) => places.push((cabinet, index)),
+                Some(placed) => places.push(placed),
                 None if is_loose || row.is_none() => match loose.load(file, self) {
                     Some(data) => container.plain.push(Plain {
                         path: file.path.clone(),

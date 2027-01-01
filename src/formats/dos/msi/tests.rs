@@ -659,6 +659,22 @@ fn equal_paths_and_keys_that_differ_in_case() {
 }
 
 #[test]
+fn a_missing_member_is_not_taken_for_one_that_differs_in_case() {
+    let mut db = sample("missing.cab");
+    db.tables[0].2[2] = row!["F1", "c1", "three.txt", 5, 3];
+    let container = open(&db.build()).unwrap();
+    let found = list(&container);
+    assert_eq!(found[0].1, first_data());
+    assert_eq!(found.len(), 3);
+    let path = "Program Files/The App/three.txt";
+    assert!(!container.has_file(path));
+    assert_eq!(container.read_file(path), None);
+    let message = container.skipped_entries().unwrap();
+    let lost = "files in cabinets that are not available: 1";
+    assert!(message.contains(lost), "{message}");
+}
+
+#[test]
 fn members_are_checked_against_the_tables() {
     let mut db = sample("#b.cab");
     db.stream("b.cab", cabinet(&[("f2", b"again")]));
@@ -691,7 +707,13 @@ fn members_are_checked_against_the_tables() {
         "Windows Installer package: files missing from their cabinet: \
          'Program Files/The App/three.txt'"
     );
-    assert_eq!(paths(&container).len(), 4);
+    let found = list(&container);
+    assert_eq!(found.len(), 4);
+    // Two entries have the path, so it does not lead back to one of them.
+    for (path, data) in &found {
+        let is_repeated = path == "Windows/System32/two.txt";
+        assert_eq!(container.replay_matches(path, data), !is_repeated, "{path}");
+    }
     let message = container.skipped_entries().unwrap();
     for part in [
         "files of another size than recorded: 'Windows/System32/two.txt'",
