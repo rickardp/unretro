@@ -287,6 +287,8 @@ pub(super) struct Limits {
     pub kept: Option<&'static str>,
     /// Why its contents cannot change on their own.
     pub opaque: Option<&'static str>,
+    /// Why its forks are not what readers show.
+    pub unread: Option<&'static str>,
 }
 
 const STAYS: &str = "the file or folder is locked";
@@ -295,7 +297,8 @@ pub(super) fn file_limits(record: &[u8], compressed: bool) -> Limits {
     let flags = word(record, 2);
     let (admin, owner) = (record[40], record[41]);
     let mode = word(record, 42);
-    let kept = if LINK_TYPES.iter().any(|code| record[48..52] == *code) {
+    let is_link = LINK_TYPES.iter().any(|code| record[48..52] == *code);
+    let kept = if is_link {
         Some("the file is a hard link")
     } else if flags & LOCKED != 0 || (admin | owner) & IMMUTABLE != 0 {
         Some(STAYS)
@@ -309,14 +312,19 @@ pub(super) fn file_limits(record: &[u8], compressed: bool) -> Limits {
     } else {
         None
     };
-    let opaque = if compressed || owner & COMPRESSED != 0 {
+    let compressed = compressed || owner & COMPRESSED != 0;
+    let opaque = if compressed {
         Some("the file is stored compressed")
     } else if mode & 0o6000 != 0 {
         Some("the file runs with the rights of its owner")
     } else {
         None
     };
-    Limits { kept, opaque }
+    Limits {
+        kept,
+        opaque,
+        unread: if is_link { kept } else { opaque.filter(|_| compressed) },
+    }
 }
 
 /// The limits of a folder, whether they extend to what is in it, and whether
@@ -333,7 +341,7 @@ pub(super) fn folder_limits(record: &[u8]) -> (Limits, bool, bool) {
         } else {
             unknown.then_some("the folder has unknown flags")
         },
-        opaque: None,
+        ..Limits::default()
     };
     (limits, locked, flags & COUNTS_FOLDERS != 0)
 }

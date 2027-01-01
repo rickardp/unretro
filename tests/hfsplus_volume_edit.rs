@@ -1006,6 +1006,13 @@ fn links_and_the_journal_stay() {
             EditErrorKind::UnsupportedMember
         );
     }
+    // The link holds nothing itself.
+    let linked = &read_all(&plain(), "a.img")["Links/hardlink.txt"];
+    assert!(!linked.is_empty());
+    assert_eq!(
+        kind(tx.read("Links/hardlink.txt")),
+        EditErrorKind::UnsupportedMember
+    );
     assert_eq!(kind(tx.delete("Links")), EditErrorKind::Conflict);
     // A name with a slash is kept, and its neighbours take edits.
     assert_eq!(

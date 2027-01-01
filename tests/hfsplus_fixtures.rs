@@ -508,10 +508,12 @@ fn files_with_transparent_compression() {
 fn compressed_files_cannot_be_edited() {
     let image = inner_image("decmpfs.img.xz");
     for path in ["ZLIB/tiny.txt", "LZVN/mixed.bin", "LZFSE/small.txt"] {
-        let edited = Loader::from_bytes(image.clone(), "decmpfs.img")
+        let mut edit = Loader::from_bytes(image.clone(), "decmpfs.img")
             .edit()
-            .and_then(|mut edit| edit.replace(path, b"new".as_slice()));
-        assert!(edited.is_err(), "{path}");
+            .unwrap();
+        assert!(edit.replace(path, b"new".as_slice()).is_err(), "{path}");
+        // Its data fork is empty.
+        assert!(edit.read(path).is_err(), "{path}");
     }
 }
 

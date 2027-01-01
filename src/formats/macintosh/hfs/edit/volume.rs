@@ -1299,7 +1299,10 @@ impl ArchiveEditor for Volume {
         encode::check_mac(attributes, self.format.fields.local)
     }
     fn member(&self, bytes: &[u8], i: usize, limit: u64) -> Result<MemberData> {
-        let (_, fork) = self.fork(i)?;
+        let (file, fork) = self.fork(i)?;
+        if let Some(reason) = file.limits.unread {
+            return self.refuse(i, reason);
+        }
         if let Some(range) = self.geometry.contiguous(&fork.extents, fork.size) {
             return Ok(MemberData::Range(range));
         }

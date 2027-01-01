@@ -2448,7 +2448,7 @@ HFS Plus and HFSX volumes are edited like [HFS volumes](#hfs-volumes), with the 
 - Such edits mark a volume without a journal as last changed by `unrt`. New files have no owner or permissions, as on a volume from Mac OS 9.
 - A volume with a journal is edited when the journal is empty, which it stays. Otherwise the volume does not open for editing.
 - Deleting a file or folder deletes its extended attributes. Replacing a fork keeps them.
-- Hard links, symbolic links, devices, locked files, files with unknown flags and the files of the journal can be neither replaced nor deleted. A file with transparent compression or a set-ID mode can be deleted but not replaced. A locked folder keeps its items. The private folders behind hard links are not listed, as in traversal.
+- Hard links, symbolic links, devices, locked files, files with unknown flags and the files of the journal can be neither replaced nor deleted. A file with transparent compression or a set-ID mode can be deleted but not replaced. The data of hard links and compressed files is not in the file itself, so a transaction refuses to `read` it; traversal shows it. A locked folder keeps its items. The private folders behind hard links are not listed, as in traversal.
 - Encrypted volumes, volumes with attributes or extents of an unknown kind and those with names that are not decomposed take only replacements of the same size and attributes. A volume whose file IDs have wrapped around (`kHFSCatalogNodeIDsReused`) is not edited.
 
 ### Editing StuffIt X archives
