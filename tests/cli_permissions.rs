@@ -179,12 +179,14 @@ fn a_later_failure_leaves_no_file_without_its_mode() {
         let dir = TempDir::new().unwrap();
         std::fs::write(dir.path().join(name), bytes).unwrap();
         let out = dir.path().join("out");
-        std::fs::create_dir_all(out.join("blocked")).unwrap();
+        std::fs::create_dir(&out).unwrap();
+        std::os::unix::fs::symlink("../outside", out.join("blocked")).unwrap();
         let output = extract(dir.path(), name, "--preserve-permissions");
         assert_eq!(output.status.code(), Some(1), "{name}");
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(stderr.contains("out/blocked: "), "{name}: {stderr}");
         assert_eq!(mode(&out.join("app")), 0o444, "{name}");
+        assert!(!out.join("zlast").exists(), "{name}");
     }
 }
 

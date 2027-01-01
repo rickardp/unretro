@@ -306,6 +306,7 @@ fn main() -> ExitCode {
     }
 
     // Execute the action
+    let mut unwritten = 0;
     let result_report = if let Some(format) = list_format {
         match format {
             ListFormat::Tree => {
@@ -327,7 +328,7 @@ fn main() -> ExitCode {
             preserve_resource_fork,
             preserve_attributes,
         };
-        extract_files(&file_path, options)
+        extract_files(&file_path, options, &mut unwritten)
     } else {
         unreachable!("validated above: one action must be selected");
     };
@@ -336,6 +337,10 @@ fn main() -> ExitCode {
         Ok(report) => {
             if let Err(err) = handle_cli_report(&report, verbose) {
                 eprintln!("Error: {}", err);
+                return ExitCode::from(1);
+            }
+            if unwritten > 0 {
+                eprintln!("Error: {unwritten} item(s) not written");
                 return ExitCode::from(1);
             }
         }
@@ -348,9 +353,11 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
+// `unwritten` counts what could not be created under its name.
 fn extract_files(
     path: &str,
     options: ExtractOptions,
+    unwritten: &mut usize,
 ) -> Result<VisitReport, Box<dyn std::error::Error>> {
     use std::fs;
     use unretro::attributes;
@@ -549,6 +556,7 @@ fn extract_files(
                     let sanitized_base = match normalize_output_relative_path(base_path) {
                         Ok(path) => path,
                         Err(reason) => {
+                            *unwritten += 1;
                             nonfatal_warnings.push(format!(
                                 "skipped unsafe resource fork path '{}': {}",
                                 base_path, reason
@@ -559,6 +567,7 @@ fn extract_files(
                     let sanitized_base = names.for_fork(&sanitized_base);
                     let out_base_path = output_root_path.join(&sanitized_base);
                     if !out_base_path.starts_with(&output_root_path) {
+                        *unwritten += 1;
                         nonfatal_warnings.push(format!(
                             "skipped unsafe resource fork path '{}': resolved outside output root",
                             base_path
@@ -567,11 +576,20 @@ fn extract_files(
                     }
 
                     // Try to write resource fork
-                    let base_file = output_directory
+                    let created = output_directory
                         .as_ref()
                         .unwrap()
-                        .create(Path::new(&sanitized_base), false)
-                        .map_err(|e| at_path(&out_base_path, &e))?;
+                        .create(Path::new(&sanitized_base), false);
+                    let base_file = match created {
+                        Ok(file) => file,
+                        Err(e) if is_path_error(&e, &out_base_path) => {
+                            *unwritten += 1;
+                            nonfatal_warnings
+                                .push(format!("resource fork of '{base_path}' not written: {e}"));
+                            return Ok(VisitAction::Handled);
+                        }
+                        Err(e) => return Err(at_path(&out_base_path, &e).into()),
+                    };
                     names.written(sanitized_base, &base_file)?;
                     match attributes::write_resource_fork_file(&base_file, entry.data) {
                         Ok(()) => {
@@ -610,6 +628,7 @@ fn extract_files(
             let sanitized = match normalize_output_relative_path(&stripped_path) {
                 Ok(path) => path,
                 Err(reason) => {
+                    *unwritten += 1;
                     nonfatal_warnings.push(format!(
                         "skipped unsafe entry path '{}': {}",
                         stripped_path, reason
@@ -623,6 +642,7 @@ fn extract_files(
             // Build full output path
             let out_path = output_root_path.join(&unique_path);
             if !out_path.starts_with(&output_root_path) {
+                *unwritten += 1;
                 nonfatal_warnings.push(format!(
                     "skipped unsafe entry path '{}': resolved outside output root",
                     stripped_path
@@ -630,11 +650,19 @@ fn extract_files(
                 return Ok(VisitAction::Continue);
             }
 
-            let mut output_file = output_directory
+            let created = output_directory
                 .as_ref()
                 .unwrap()
-                .create(Path::new(&unique_path), true)
-                .map_err(|e| at_path(&out_path, &e))?;
+                .create(Path::new(&unique_path), true);
+            let mut output_file = match created {
+                Ok(file) => file,
+                Err(e) if is_path_error(&e, &out_path) => {
+                    *unwritten += 1;
+                    nonfatal_warnings.push(format!("'{unique_path}' not written: {e}"));
+                    return Ok(VisitAction::Continue);
+                }
+                Err(e) => return Err(at_path(&out_path, &e).into()),
+            };
             names.written(unique_path.clone(), &output_file)?;
             output_file.write_all(entry.data)?;
 
@@ -702,6 +730,9 @@ fn extract_files(
     if let Some(output_directory) = &output_directory {
         read_only.finish(output_directory, &output_root_path);
     }
+    if extraction_result.is_err() {
+        print_warnings(&nonfatal_warnings, options.verbose);
+    }
     let mut report = extraction_result?;
 
     // The empty data fork is not a container, but the fork was the archive.
@@ -712,7 +743,7 @@ fn extract_files(
     }
 
     if let Some(output_directory) = &output_directory {
-        let mut created: HashSet<String> = HashSet::new();
+        let mut folders: HashSet<String> = HashSet::new();
         for folder in &report.empty_directories {
             let Some(rel_path) = path_from_target(folder, &full_virtual_path) else {
                 continue;
@@ -731,29 +762,67 @@ fn extract_files(
                     continue;
                 }
             };
-            if !output_directory.create_dir(Path::new(&sanitized))? {
+            let out_path = output_root_path.join(&sanitized);
+            let created = match output_directory.create_dir(Path::new(&sanitized)) {
+                Err(e) if is_path_error(&e, &out_path) => {
+                    *unwritten += 1;
+                    nonfatal_warnings.push(format!("empty folder '{sanitized}' not created: {e}"));
+                    continue;
+                }
+                result => result?,
+            };
+            if !created {
                 nonfatal_warnings.push(format!(
                     "skipped empty folder '{}': a file has its name or the name of a parent folder",
                     stripped_path
                 ));
                 continue;
             }
-            let out_path = output_root_path.join(&sanitized);
-            if created.insert(sanitized) && options.verbose {
+            if folders.insert(sanitized) && options.verbose {
                 println!("{}", out_path.display());
             }
         }
     }
 
-    if !nonfatal_warnings.is_empty() {
+    print_warnings(&nonfatal_warnings, options.verbose);
+    Ok(report)
+}
+
+fn print_warnings(warnings: &[String], verbose: bool) {
+    if !warnings.is_empty() {
         eprintln!(
             "Warning: extraction completed with {} non-fatal issue(s)",
-            nonfatal_warnings.len()
+            warnings.len()
         );
-        print_issues(&nonfatal_warnings, options.verbose);
+        print_issues(warnings, verbose);
     }
+}
 
-    Ok(report)
+// Whether only the name or place of this file is at fault. Others, such as a
+// full disk or missing permission, would meet every further file.
+fn is_path_error(error: &std::io::Error, path: &Path) -> bool {
+    use std::io::ErrorKind;
+    // Without a stable `ErrorKind` in all supported Rust versions.
+    #[cfg(unix)]
+    let codes = [libc::ENAMETOOLONG, libc::ELOOP, libc::EILSEQ];
+    // ERROR_INVALID_NAME, ERROR_FILENAME_EXCED_RANGE and ERROR_DIRECTORY.
+    #[cfg(windows)]
+    let codes = [123, 206, 267];
+    #[cfg(not(any(unix, windows)))]
+    let codes: [i32; 0] = [];
+    match error.kind() {
+        ErrorKind::AlreadyExists
+        | ErrorKind::IsADirectory
+        | ErrorKind::NotADirectory
+        | ErrorKind::NotFound
+        | ErrorKind::InvalidInput
+        | ErrorKind::InvalidData => true,
+        // What Windows says of a folder that is opened as a file.
+        ErrorKind::PermissionDenied => cfg!(windows) && path.is_dir(),
+        _ => error
+            .raw_os_error()
+            .is_some_and(|code| codes.contains(&code)),
+    }
 }
 
 fn at_path(path: &Path, error: &std::io::Error) -> std::io::Error {
@@ -1563,6 +1632,24 @@ mod tests {
     use super::{
         below_target_path, json_string, normalize_output_relative_path, shell_escape_single_quoted,
     };
+
+    #[test]
+    fn only_errors_of_one_path_let_extraction_go_on() {
+        use std::io::{Error, ErrorKind};
+        let is_path_error = |kind| super::is_path_error(&Error::from(kind), "x".as_ref());
+        for kind in [ErrorKind::NotADirectory, ErrorKind::IsADirectory] {
+            assert!(is_path_error(kind), "{kind:?}");
+        }
+        for kind in [
+            ErrorKind::StorageFull,
+            ErrorKind::QuotaExceeded,
+            ErrorKind::PermissionDenied,
+            ErrorKind::ReadOnlyFilesystem,
+            ErrorKind::Other,
+        ] {
+            assert!(!is_path_error(kind), "{kind:?}");
+        }
+    }
 
     #[test]
     fn json_strings_keep_text_and_escape_only_what_json_requires() {

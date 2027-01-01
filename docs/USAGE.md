@@ -2257,6 +2257,17 @@ Resource forks are not exploded into per-resource files next to their owner:
 The `--exec` command gets the data of each file on standard input and may ignore it. A
 command that exits with a non-zero status is reported as a non-fatal warning.
 
+A file, folder or fork that cannot be created under its name, because a parent of its path is
+a file, the name is too long or unsafe, or something else is in its place, is left out with a
+warning, and the others are extracted. Errors that do not belong to one path, such as a full
+disk, missing permission or an unsupported resource fork, stop the extraction. The exit status
+is:
+
+- 0 when everything that could be read was written. Warnings can still name archives or files
+  that could not be read, and attributes or forks that were not kept.
+- 1 when something was not written, when extraction stopped, when the archive named on the
+  command line could not be read, or when the arguments are wrong.
+
 The CLI opens the selected output directory and creates files and folders relative to
 that handle. A destination path that leads outside this directory through a symbolic link
 fails extraction. Permission bits, Finder attributes and native resource forks are

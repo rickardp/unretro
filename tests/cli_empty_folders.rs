@@ -429,3 +429,28 @@ fn exec_command_may_ignore_its_input() {
     let (_, stderr) = succeeded(&case.run(&["-x", "--exec=exit 3", "-f", case.name]));
     assert!(stderr.contains("exit status: 3"), "{stderr}");
 }
+
+#[test]
+fn a_file_that_cannot_be_created_does_not_stop_the_others() {
+    let long = "n".repeat(300);
+    let case = Case::new(
+        "a.zip",
+        &zip(&[
+            ("d", b"file"),
+            ("d/e", b"below a file"),
+            (&long, b"long"),
+            ("way", b"in the way"),
+            ("z", b"last"),
+            (&format!("{long}/"), b""),
+        ]),
+    );
+    std::fs::create_dir(case.out().join("way")).unwrap();
+    let output = case.run(&["xf", "a.zip", "-C", "out"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("'d/e' not written"), "{stderr}");
+    assert!(stderr.contains("'way' not written"), "{stderr}");
+    assert!(stderr.contains("Error: 4 item(s) not written"), "{stderr}");
+    assert_eq!(paths(&case.out()), ["d", "way/", "z"]);
+    assert_eq!(std::fs::read(case.out().join("d")).unwrap(), b"file");
+}
