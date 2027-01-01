@@ -91,7 +91,18 @@ fn text_ciphers_decode() {
         decode_ne_text(&name),
         b"D:\\APOLLO\\INSTAL~1\\V1.0US\\SETUP.PKG"
     );
-    assert_eq!(decode_settings(&[0xDC, 0xED, 0xBD, 0xA9]), b"SCG\x01");
+    assert_eq!(
+        decode_settings(&[0xDC, 0xED, 0xBD, 0xA9], false),
+        b"SCG\x01"
+    );
+    // From the Descent 3 demo.
+    assert_eq!(
+        decode_settings(
+            &[0x32, 0x21, 0x24, 0x65, 0x38, 0xA3, 0xF6, 0x69, 0xFE, 0x6B],
+            true
+        ),
+        b"SCG\x01\x5D\xC5\x91\x01\x97\x01"
+    );
 }
 
 #[test]

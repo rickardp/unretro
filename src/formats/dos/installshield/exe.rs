@@ -398,10 +398,10 @@ fn read_ne(data: &[u8], info: &locate::NeInfo, listing: &mut Listing) {
 // PackageForTheWeb
 // =============================================================================
 
-fn decode_settings(raw: &[u8]) -> Vec<u8> {
+fn decode_settings(raw: &[u8], old: bool) -> Vec<u8> {
     raw.iter()
         .zip((b'a'..=b'z').cycle())
-        .map(|(byte, letter)| !byte.rotate_left(4) ^ letter)
+        .map(|(&byte, letter)| if old { byte } else { !byte.rotate_left(4) } ^ letter)
         .collect()
 }
 
@@ -434,10 +434,10 @@ fn read_settings(settings: &[u8]) -> Option<Settings> {
 
 // The Microsoft cabinet in `data`, the area behind the program, or why it
 // cannot be read.
-fn web_cabinet(data: &[u8]) -> Decoded<&[u8]> {
+fn web_cabinet(data: &[u8], old: bool) -> Decoded<&[u8]> {
     const DAMAGED: &str = "has damaged settings";
     let len = le32_size(data, 0).ok_or(DAMAGED)?;
-    let settings = decode_settings(slice(data, 4, len).ok_or("is truncated")?);
+    let settings = decode_settings(slice(data, 4, len).ok_or("is truncated")?, old);
     let size = le32_size(&settings, 4).ok_or(DAMAGED)?;
     let found = read_settings(&settings).ok_or(DAMAGED)?;
     if found.password {
@@ -493,7 +493,7 @@ impl InstallShieldExeContainer {
             Kind::Table => read_table(data, &mut listing),
             Kind::Stream => read_stream(data, &mut listing)?,
             Kind::Plain { wide } => read_plain(data, wide, &mut listing),
-            Kind::Web => match web_cabinet(data) {
+            Kind::Web { old } => match web_cabinet(data, old) {
                 Ok(bytes) => {
                     cabinet = Some(CabContainer::from_bytes_with_siblings(
                         bytes,

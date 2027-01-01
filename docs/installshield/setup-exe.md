@@ -206,7 +206,8 @@ The date and time inside the ZIP can differ from the record in the hours
 
 A free InstallShield tool that wraps any setup into one file with a
 licence page. (Derived. The program files carry versions 2.03 and
-2.04, or have a different size that points to versions 3 and 4.)
+2.04, or have a different size that points to versions 3 and 4; see 5.1
+for version 2.02.)
 
 Overlay layout:
 
@@ -225,6 +226,13 @@ number (p modulo 26): `a` = 61 for 0, `b` = 62 for 1, up to `z` = 7A for
 
 Example: `DC ED BD A9` becomes 53 43 47 01. First byte: DC, halves
 swapped CD, inverted 32, xor 61 = 53.
+
+Early versions only do the last step, the exclusive-or: there the settings
+start with `32 21 24 65`. (Observed in one program of 1998, file version
+2.02.001: the demo of Descent 3, `D3DEMO.EXE`, 26461330 bytes. Its
+305 settings bytes at 130564 decode to items that use them up exactly, and
+the cabinet length in them, 26330461, reaches from 130869 to the end of the
+file.)
 
 ### 5.2 Settings content
 

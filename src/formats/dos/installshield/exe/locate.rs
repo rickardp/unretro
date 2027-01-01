@@ -13,8 +13,9 @@ const MAX_RESOURCES: usize = 4096;
 const MAX_PLAIN_NAME: usize = 259;
 const MAX_DEBUG_PATH: usize = 1024;
 
-// `SCG` and 01, encoded.
+// `SCG` and 01, encoded; `OLD_WEB_SETTINGS` by the simpler cipher of early versions.
 const WEB_SETTINGS: [u8; 4] = [0xDC, 0xED, 0xBD, 0xA9];
+const OLD_WEB_SETTINGS: [u8; 4] = [0x32, 0x21, 0x24, 0x65];
 
 pub(super) struct NeInfo<'a> {
     pub first: usize,
@@ -25,7 +26,7 @@ pub(super) struct NeInfo<'a> {
 
 pub(super) enum Kind<'a> {
     Ne(NeInfo<'a>),
-    Web,
+    Web { old: bool },
     Table,
     Stream,
     Plain { wide: bool },
@@ -56,7 +57,9 @@ pub(super) fn locate(data: &[u8]) -> Option<Package<'_>> {
     } else if data.starts_with(b"ISSetupStream\0") {
         Kind::Stream
     } else if data.get(4..8) == Some(&WEB_SETTINGS) {
-        Kind::Web
+        Kind::Web { old: false }
+    } else if data.get(4..8) == Some(&OLD_WEB_SETTINGS) {
+        Kind::Web { old: true }
     } else if narrow_record(data).is_some() {
         Kind::Plain { wide: false }
     } else if le32(data, 0)? > 0 && wide_record(&data[4..]).is_some() {

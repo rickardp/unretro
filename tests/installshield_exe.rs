@@ -167,6 +167,31 @@ fn password_protected_installers_say_so() {
     );
 }
 
+// Early versions wrote the same settings with a simpler cipher.
+#[test]
+fn web_installers_of_early_versions_open() {
+    let mut data = fixture("web.exe");
+    let at = data
+        .windows(4)
+        .position(|bytes| bytes == [0xDC, 0xED, 0xBD, 0xA9])
+        .unwrap();
+    let len = u32::from_le_bytes(*data[at - 4..].first_chunk().unwrap()) as usize;
+    let whole = open(data.clone()).unwrap();
+    for byte in &mut data[at..at + len] {
+        *byte = !byte.rotate_left(4);
+    }
+    assert_eq!(data[at..at + 4], [0x32, 0x21, 0x24, 0x65]);
+    let early = open(data.clone()).unwrap();
+    assert_eq!(early.1.root_format, Some(ContainerFormat::InstallShieldExe));
+    assert!(early.1.diagnostics.is_empty() && !early.0.is_empty());
+    assert_eq!(early.0, whole.0);
+
+    // The mark counts only in its place.
+    data.insert(at - 4, 0);
+    let format = open(data).and_then(|(_, report)| report.root_format);
+    assert_ne!(format, Some(ContainerFormat::InstallShieldExe));
+}
+
 #[test]
 fn sets_inside_an_installer_open_once() {
     let (found, report) = listing(Loader::from_bytes(fixture("plain.exe"), "p.exe"), "p.exe");
