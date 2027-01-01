@@ -639,6 +639,9 @@ Safety:
 - Bound the decompressed output by the locations: a chunk never needs more than
   its last file's end. Stop there. Apply the crate's output budget to the sum
   of all files delivered, counting shared locations each time.
+- A bzip2 block (900,000 bytes) or an LZMA2 piece (2 MiB) is decoded whole, even
+  if the locations need one byte of it. Count what is decoded past the last file
+  as work too: many chunks can lead to the same few bytes.
 - Many locations can refer to one chunk. Decode it once, not once per file:
   otherwise the time grows with the square of the number of files.
 - Slice file names are built from the opened file's name or the BaseFilename

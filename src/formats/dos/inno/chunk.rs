@@ -16,6 +16,8 @@ pub(super) const MAGIC: &[u8; 4] = b"zlb\x1A";
 // A compressed LZMA2 piece is decoded in one go, so it may reach this far
 // past the last file.
 const LZMA2_PIECE: usize = 1 << 21;
+// The largest bzip2 block; undoing it is work even if nothing comes out.
+const BZIP2_BLOCK: u64 = 900_000;
 // Decoded bytes before the current file that are not worth moving away.
 const SMALL_PREFIX: usize = 1 << 16;
 
@@ -217,6 +219,8 @@ pub(super) struct Contents<'a> {
     // Decoded bytes from offset `base` on.
     decoded: Vec<u8>,
     base: u64,
+    // Bytes decoded past the last file.
+    pub(super) excess: u64,
     // Why there are no more.
     failure: Reason,
 }
@@ -230,6 +234,7 @@ impl<'a> Contents<'a> {
             stored: None,
             decoded: Vec::new(),
             base: 0,
+            excess: 0,
             failure: shortage.unwrap_or(Reason::Damaged),
         };
         let size = usize::try_from(needed)
@@ -248,6 +253,8 @@ impl<'a> Contents<'a> {
                 let size = size.ok_or(Reason::TooLarge)?;
                 if let Ok(result) = bunzip2(&data, needed, size as u64) {
                     *out = result.data;
+                } else if data.starts_with(b"BZh") {
+                    contents.excess = BZIP2_BLOCK;
                 }
             }
             Method::Lzma => {
@@ -267,6 +274,7 @@ impl<'a> Contents<'a> {
                 let dictionary = lzma2_dict_size(property).map_err(|_| Reason::Damaged)?;
                 let limit = size.saturating_add(LZMA2_PIECE);
                 let _ = lzma2_decode(stream, dictionary, out, limit as u64);
+                contents.excess = (out.len() as u64).saturating_sub(needed);
             }
             Method::Zstandard => return Err(Reason::Unsupported),
         }

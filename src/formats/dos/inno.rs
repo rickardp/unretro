@@ -491,7 +491,10 @@ impl InnoSetupContainer {
         }
         let packed = self.storage.packed(&chunk.place, &mut effort.work)?;
         effort.start(chunk)?;
-        Contents::open(chunk.method, packed, chunk.needed)
+        let contents = Contents::open(chunk.method, packed, chunk.needed)?;
+        // Nothing in the files of a sound installer.
+        effort.work = effort.work.saturating_sub(contents.excess);
+        Ok(contents)
     }
 
     fn read_member(&self, named: &Named, effort: &mut Effort) -> Option<Vec<u8>> {

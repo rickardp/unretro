@@ -797,3 +797,73 @@ fn bases_of_a_set() {
         assert_eq!(bases("Setup.exe", false, base(bad)), ["Setup"]);
     }
 }
+
+// Each chunk needs one byte but leads to a whole block or piece.
+#[test]
+fn what_is_decoded_past_the_last_file_is_work() {
+    // `ab` 449,000 times.
+    let bzip2 = "42 5A 68 39 31 41 59 26 53 59 08 01 27 3C 03 6C F3 81 00 30 00 20 00 30 80 \
+        4D 46 A9 05 11 35 48 28 89 C5 DC 91 4E 14 24 02 00 49 CF 00";
+    // LZMA takes zeros for zeros, here 2 MiB of them.
+    let mut lzma2 = vec![24, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x5D];
+    lzma2.resize(lzma2.len() + (1 << 16), 0);
+    for (method, stream, least) in [
+        (Method::Bzip2, hex(bzip2), 890_000),
+        (Method::Lzma2, lzma2, (1 << 21) - 1),
+    ] {
+        let len = stream.len() as u64;
+        let data = [b"zlb\x1A".as_slice(), &stream, &[0; 200]].concat();
+        let locations = (0..200)
+            .map(|n| Location {
+                method,
+                ..location(0, 0, 0, 0, 1, len + n)
+            })
+            .collect();
+        let bomb = container(locations, 200, &data);
+        let mut effort = Effort {
+            delivered: OutputBudget::for_input(0, 1),
+            work: LOOKUP_FLOOR,
+        };
+        let _ = bomb.open_chunk(&bomb.chunks[0], &mut effort);
+        let spent = LOOKUP_FLOOR - effort.work;
+        assert!(spent >= least, "{method:?}: {spent}");
+        // The chunk that goes past the limit is the last one.
+        effort.work = len + 300;
+        let _ = bomb.open_chunk(&bomb.chunks[0], &mut effort);
+        let next = bomb.open_chunk(&bomb.chunks[1], &mut effort);
+        assert_eq!(next.err(), Some(Reason::OverBudget), "{method:?}");
+    }
+}
+
+#[test]
+fn many_small_chunks_cost_no_more_than_their_size() {
+    let bzip2 = "42 5A 68 39 31 41 59 26 53 59 19 31 65 3D 00 00 00 81 00 02 44 A0 00 21 9A \
+        68 33 4D 07 33 8B B9 22 9C 28 48 0C 98 B2 9E 80";
+    for (method, stream) in [
+        (Method::Bzip2, hex(bzip2)),
+        (Method::Lzma2, hex("18 01 00 04 68 65 6C 6C 6F 00")),
+    ] {
+        let chunk = [b"zlb\x1A".as_slice(), &stream].concat();
+        let count = 3000;
+        let locations = (0..count)
+            .map(|n| Location {
+                method,
+                checksum: Checksum::Crc32(crate::formats::common::crc32::crc32(b"hello")),
+                ..location(0, 0, n * chunk.len() as u64, 0, 5, stream.len() as u64)
+            })
+            .collect();
+        let installer = container(locations, count as usize, &chunk.repeat(count as usize));
+        let mut effort = Effort {
+            delivered: OutputBudget::for_input(0, 1),
+            work: LOOKUP_FLOOR,
+        };
+        assert!(
+            installer
+                .open_chunk(&installer.chunks[0], &mut effort)
+                .is_ok()
+        );
+        assert_eq!(LOOKUP_FLOOR - effort.work, stream.len() as u64 + 5);
+        assert_eq!(members(&installer).len(), count as usize);
+        assert!(installer.skipped_entries().is_none());
+    }
+}
