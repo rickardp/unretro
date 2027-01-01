@@ -168,7 +168,8 @@ impl Sizes {
             }
             let (before, footer) = rest.split_last_chunk::<STREAM_FOOTER_SIZE>()?;
             let backward = u32::from_le_bytes(*footer.get(4..)?.first_chunk()?);
-            let index = before.len().checked_sub((backward as usize + 1) * 4)?;
+            let index_size = usize::try_from((u64::from(backward) + 1) * 4).ok()?;
+            let index = before.len().checked_sub(index_size)?;
             let mut reader = Reader {
                 rest: before.get(index..)?,
                 overrun: truncated,
