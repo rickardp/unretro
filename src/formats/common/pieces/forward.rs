@@ -30,9 +30,9 @@ pub(super) struct Begun<M> {
     pub(super) mark: M,
 }
 
-struct Known<'a, C: Codec> {
+pub(super) struct Known<'a, C: Codec> {
     archive: Box<dyn Container + 'a>,
-    content: Content<'a, C>,
+    pub(super) content: Content<'a, C>,
     #[cfg(feature = "macintosh")]
     listing: Listing,
 }
@@ -126,10 +126,14 @@ impl<C: Codec> Passing for Pass<'_, '_, C> {
     }
 
     fn again(&self, range: Range<usize>) -> Result<Arc<Vec<u8>>> {
+        let until = self.scan.len().saturating_add(HELD);
         let kept = self.repeated.with(|repeated| {
             // Anything else is freed before more is decoded.
             *repeated = repeated.take().filter(|it| it.range == range);
-            repeated.as_ref().map(|it| it.data.clone())
+            repeated.as_mut().map(|it| {
+                it.until = until;
+                it.data.clone()
+            })
         });
         if let Some(data) = kept {
             return Ok(data);
@@ -143,7 +147,7 @@ impl<C: Codec> Passing for Pass<'_, '_, C> {
             *repeated = Some(Repeated {
                 range,
                 data: data.clone(),
-                until: self.scan.len().saturating_add(HELD),
+                until,
             });
         });
         Ok(data)
@@ -169,7 +173,7 @@ impl<'a, C: Codec> Forward<'a, C> {
     }
 
     // Decodes and lists everything, unless that has been done.
-    fn known(&self) -> Option<Arc<Known<'a, C>>> {
+    pub(super) fn known(&self) -> Option<Arc<Known<'a, C>>> {
         self.rest.with(|rest| {
             if matches!(rest, Rest::Unknown) {
                 *rest = self

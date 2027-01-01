@@ -784,6 +784,30 @@ mod in_one_pass {
         assert_eq!((links.count(), seen.len()), (31, 59));
     }
 
+    // Each is near the one before it, but not near the first.
+    #[test]
+    fn links_in_a_row_get_data_that_was_decoded_once() {
+        let large = vec![7; 9_000_000];
+        let gap = vec![1; 2_200_000];
+        let mut archive = record(1, 90, "large", &large);
+        archive.extend(record(3, 1, "other", &noise(6_000_000, 1)));
+        for i in 0..6 {
+            archive.extend(record(1, 90, &format!("link{i}"), b""));
+            archive.extend(record(4, 1, &format!("gap{i}"), &gap));
+        }
+        archive.extend(record(0, 1, "TRAILER!!!", b""));
+        let packed = lzw(&archive).remove(1);
+        let begun = Locked::new(None);
+        let forward = Forward::<Lzw>::new(&packed, Kind::Cpio, "a.cpio", &begun);
+        let left =
+            |known: &forward::Known<'_, Lzw>| known.content.looked_up.with(|(_, left)| *left);
+        let before = left(&forward.known().unwrap());
+        let (seen, skipped) = visit(&forward);
+        assert_eq!((seen.len(), skipped), (14, None));
+        let spent = before - left(&forward.known().unwrap());
+        assert!(spent < 2 * large.len() as u64, "{spent}");
+    }
+
     // The names of a file come with its data, wherever that is.
     #[test]
     fn hard_links_get_their_data() {

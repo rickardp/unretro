@@ -2069,9 +2069,11 @@ with `EntryType::Leaves`, in the CLI and in Python's `walk`.
   to it but delivered as a file of its own. Archives made by macOS store it first.
 - Finding a file out of order, such as an AppleDouble file for the one being visited, decodes
   again from the nearest restart point. So does finding the data for hard links in a cpio
-  archive that come after it, once for links that are within 4 MiB of each other. All such lookups together may decode 8 times the size
-  of the archive (at least 64 MiB). Compressed data that yields less than half its size
-  counts as well, so that padding is not free. Lookups beyond find nothing, which is reported.
+  archive that come after it, once for links to the same file that follow each other within
+  4 MiB, without a link to another such file in between. All such lookups together may decode
+  8 times the size of the archive (at least 64 MiB). Compressed data that yields less than
+  half its size counts as well, so that padding is not free. Lookups beyond find nothing,
+  which is reported.
 - Listings show the size of the archive, but `Entry::size` of an announced archive is 0 if
   the file does not state it (bzip2, `.Z`, some `.lzma` files).
 - The archive may have 4 GiB or 64 times the size of the compressed file, whichever is more.
