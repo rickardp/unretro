@@ -89,7 +89,8 @@ fn body(data: &[u8]) -> Option<(Option<String>, Cow<'_, [u8]>)> {
 // Where the last number in the file name of `path` that is `number` stands.
 fn number_in(path: &str, number: u32) -> Option<core::ops::Range<usize>> {
     let bytes = path.as_bytes();
-    let first = path.rfind('/').map_or(0, |at| at + 1);
+    // Paths of files on Windows have backslashes.
+    let first = path.rfind(['/', '\\']).map_or(0, |at| at + 1);
     let mut end = bytes.len();
     while end > first {
         let mut start = end;
@@ -123,7 +124,7 @@ fn part_name(path: &str, own: u16, wanted: u16) -> Option<String> {
 
 // The name of the whole file: without the number and one separator.
 fn joined_name(name: &str, own: u16) -> &str {
-    let name = name.rsplit('/').next().unwrap_or(name);
+    let name = name.rsplit(['/', '\\']).next().unwrap_or(name);
     let whole = number_in(name, u32::from(own) + 1).map_or(name, |found| &name[..found.start]);
     let whole = whole
         .strip_suffix(['.', ' ', '-', '_', '#'])
@@ -358,7 +359,10 @@ pub(crate) mod tests {
             "ResEdit 2.1.1.dd.1"
         );
         assert_eq!(part_name("d.2/x", 1, 0), None);
+        assert_eq!(part_name(r"C:\d.2\x", 1, 0), None);
+        assert_eq!(part_name(r"C:\d.1\x.1", 0, 1).unwrap(), r"C:\d.1\x.2");
         assert_eq!(joined_name("d/x.dd.1", 0), "x.dd");
+        assert_eq!(joined_name(r"C:\d.1\x.dd.1", 0), "x.dd");
         assert_eq!(joined_name("Name_.2", 1), "Name_");
         assert_eq!(joined_name("1", 0), "1");
     }
