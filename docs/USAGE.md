@@ -108,6 +108,8 @@ Loader::from_path("large.img")
 
 A nested container cannot be read if it does not open, or if it opens and everything in it
 is left out with a diagnostic: a damaged or encrypted archive, or an unsupported variant.
+Files of a multi-volume set that cannot be read are each visited like this, with one
+diagnostic for the set.
 `EntryType::Leaves` visits it as the file it is, with `container_format` set, so that a
 visitor that collects leaves does not lose its data. Containers that open and are empty are
 not visited by it, nor are those below the maximum depth. `EntryType::All` has visited the

@@ -240,11 +240,26 @@ fn every_file_of_an_unreadable_set_is_extracted() {
         volume[122] ^= 0x55;
     }
     volumes[2][8000] ^= 0x55;
-    let parts: Vec<(&str, &[u8])> = names
+    let mut parts: Vec<(&str, &[u8])> = names
         .into_iter()
         .zip(volumes.iter().map(Vec::as_slice))
         .collect();
     assert_eq!(Extraction::of(&zip(&parts), &[]).files(), expected(&parts));
+
+    // The set is read once only. In the second order the other volumes wait
+    // for the first one.
+    parts.sort();
+    for order in [[3, 0, 1, 2], [0, 1, 2, 3]] {
+        let members = order.map(|index| parts[index]);
+        let (found, report) = leaves(Loader::from_bytes(zip(&members), "a.zip"));
+        let found: Vec<(&str, &[u8])> = found
+            .iter()
+            .map(|(path, data, _)| (&path[6..], data.as_slice()))
+            .collect();
+        assert_eq!(found, [3, 0, 1, 2].map(|index| parts[index]));
+        assert_eq!(report.diagnostics.len(), 1, "{:?}", report.diagnostics);
+        assert_eq!(report.diagnostics[0].path, "a.zip/split.arj");
+    }
 }
 
 #[cfg(unix)]

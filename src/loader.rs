@@ -325,6 +325,9 @@ pub struct VisitReport {
     /// Sizes of announced archives that were not known in time.
     #[doc(hidden)]
     pub late_sizes: Vec<(String, u64)>,
+    /// Readable files that were held back and then not visited.
+    #[doc(hidden)]
+    pub lost_entries: usize,
     // Bytes that `empty_directories` may still grow by; None once it was full.
     empty_directory_budget: Option<usize>,
     // Entries the visitor got as files, and failures that can have kept others
@@ -1443,6 +1446,10 @@ where
     #[cfg(feature = "dos")]
     let consumed_volumes =
         core::cell::RefCell::new(crate::compat::FastMap::<String, ()>::default());
+    // The files of sets that gave nothing, with the format of the set.
+    #[cfg(feature = "dos")]
+    let unread_volumes =
+        core::cell::RefCell::new(crate::compat::FastMap::<String, ContainerFormat>::default());
     #[cfg(feature = "dos")]
     let deferred_volumes = core::cell::RefCell::new(Vec::<DeferredVolume>::new());
     #[cfg(feature = "dos")]
@@ -1482,9 +1489,21 @@ where
             }
         }
 
+        // Opening it would read the rest of its set again, for nothing.
+        #[cfg_attr(not(feature = "dos"), allow(unused_mut))]
+        let mut is_unread_volume = false;
         #[cfg(feature = "dos")]
         if depth > 1 {
             if let Some(rel) = extract_relative_path(entry.path, &prefix) {
+                if !unread_volumes.borrow().is_empty() {
+                    let set = unread_volumes
+                        .borrow()
+                        .get(&container.sibling_key(&rel))
+                        .copied();
+                    is_unread_volume = set.is_some()
+                        && container.replay_matches(&rel, entry.data)
+                        && detect_format(entry.path, Some(entry.data)) == set;
+                }
                 if !consumed_volumes.borrow().is_empty()
                     && container.replay_matches(&rel, entry.data)
                     && consumed_volumes
@@ -1493,7 +1512,7 @@ where
                 {
                     return Ok(true);
                 }
-                if !late {
+                if !late && !is_unread_volume {
                     let position = if is_arj_archive(entry.data) {
                         arj::volume_number(&rel)
                             .filter(|&number| number > 0)
@@ -1779,6 +1798,7 @@ where
         if recurse
             && is_container
             && depth > 1
+            && !is_unread_volume
             && admit_nested(
                 nesting.as_deref_mut(),
                 &mut own_nesting,
@@ -1922,17 +1942,21 @@ where
             }
             // The other files of a set that gave nothing are visited too.
             #[cfg(feature = "dos")]
-            if !(options.unread_as_files && progress.is_only_loss(report)) {
+            {
+                let is_read = !(options.unread_as_files && progress.is_only_loss(report));
                 for name in &consumed {
                     if let Some(relative) = extract_relative_path(name, &prefix) {
                         let found = container.find_sibling(&relative);
                         let relative = found.as_deref().unwrap_or(&relative);
-                        consumed_volumes
-                            .borrow_mut()
-                            .insert(container.sibling_key(relative), ());
+                        let key = container.sibling_key(relative);
+                        if is_read {
+                            consumed_volumes.borrow_mut().insert(key, ());
+                        } else if let Some(format) = detected_format {
+                            unread_volumes.borrow_mut().insert(key, format);
+                        }
                     }
                 }
-                if is_open_sheet {
+                if is_read && is_open_sheet {
                     if let Some(rel) = extract_relative_path(entry.path, &prefix) {
                         cue_sheets.borrow_mut().sheet_opened(&rel);
                     }
@@ -1942,7 +1966,7 @@ where
         let is_unread = options.unread_as_files
             && recurse
             && is_container
-            && progress.is_only_loss(report)
+            && (is_unread_volume || progress.is_only_loss(report))
             && is_in_scope(entry.path, path_filter);
         // A segment that is damaged or has no successor is no container.
         #[cfg(feature = "macintosh")]
@@ -2124,6 +2148,7 @@ where
     }
     #[cfg(any(feature = "dos", feature = "macintosh"))]
     for path in lost {
+        report.lost_entries += 1;
         report.push_diagnostic(
             TraversalDiagnosticCode::ContainerEntriesSkipped,
             path,
@@ -4449,6 +4474,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(report.visited_entries, 0);
+        assert_eq!(report.lost_entries, 1);
         let [lost] = &report.diagnostics[..] else {
             panic!("{:?}", report.diagnostics);
         };

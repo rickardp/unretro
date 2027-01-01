@@ -734,6 +734,7 @@ fn extract_files(
         print_warnings(&nonfatal_warnings, options.verbose);
     }
     let mut report = extraction_result?;
+    *unwritten += report.lost_entries;
 
     // The empty data fork is not a container, but the fork was the archive.
     if root_fork_is_target && root_has_empty_data_fork {
