@@ -411,14 +411,21 @@ cargo install cargo-release
 Cut a release from `main` with a clean working tree:
 
 ```bash
-# Dry run first (no side effects):
-cargo release patch
+# Dry run first (no side effects); LEVEL is `minor` or `patch`:
+cargo release LEVEL
 
 # When it looks right, execute:
-cargo release patch --execute
+cargo release LEVEL --execute
 ```
 
-Substitute `minor` or `major` as appropriate, or pass an explicit `X.Y.Z`. What happens:
+While the version is below 1.0, choose the level by what users will notice since the last tag:
+
+- `minor` (0.6.2 to 0.7.0): changed behaviour or API, including newly supported formats. A file
+  that was one entry before then opens as a container and is extracted as a folder.
+- `patch` (0.6.2 to 0.6.3): only fixes, documentation and internal changes, after which existing
+  callers and scripts get the results they already relied on.
+
+If one change calls for `minor`, the release is `minor`. An explicit `X.Y.Z` also works. What happens:
 
 1. Workspace version in `Cargo.toml` is bumped — both the `unretro` crate and the `unretro-python` wheel inherit it (via `version.workspace = true` and `pyproject.toml`'s `dynamic = ["version"]`), so crates.io, PyPI, and Python's `__version__` stay in lockstep automatically.
 2. `cargo publish --dry-run` runs locally to catch packaging regressions before the tag lands.
