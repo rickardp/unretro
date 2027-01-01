@@ -360,6 +360,24 @@ impl Problems {
     }
 }
 
+// Whether `entry` would open as something that can hold further disks as they
+// are: a disk, a partition table or an archive.
+fn opens_as_other_than_volume(entry: &Entry<'_>) -> bool {
+    match crate::detect_format(entry.path, Some(entry.data)) {
+        Some(ContainerFormat::Adf) => false,
+        #[cfg(feature = "dos")]
+        Some(ContainerFormat::Fat | ContainerFormat::Iso9660 | ContainerFormat::Udf) => false,
+        #[cfg(feature = "macintosh")]
+        Some(ContainerFormat::Hfs) => false,
+        #[cfg(feature = "next")]
+        Some(ContainerFormat::Ufs) => false,
+        #[cfg(feature = "beos")]
+        Some(ContainerFormat::Bfs) => false,
+        None => false,
+        Some(_) => true,
+    }
+}
+
 enum Contents {
     Partition(Range<usize>),
     Handler(Vec<u8>),
@@ -368,6 +386,8 @@ enum Contents {
 struct Item {
     name: String,
     contents: Contents,
+    // A partition with bytes of an earlier one.
+    overlaps: bool,
 }
 
 /// Whether `data` is the image of an Amiga hard disk with a Rigid Disk Block.
@@ -463,9 +483,15 @@ fn read_partitions(disk: &Disk<'_>, numeric: bool, problems: &mut Problems) -> V
                 )
             });
         }
+        let range = start as usize..end.min(len) as usize;
+        let overlaps = items.iter().any(|item: &Item| {
+            matches!(&item.contents, Contents::Partition(earlier)
+                if earlier.start < range.end && range.start < earlier.end)
+        });
         items.push(Item {
             name,
-            contents: Contents::Partition(start as usize..end.min(len) as usize),
+            contents: Contents::Partition(range),
+            overlaps,
         });
     }
     items
@@ -500,6 +526,7 @@ fn read_handlers(disk: &Disk<'_>, items: &mut Vec<Item>, problems: &mut Problems
         items.push(Item {
             name,
             contents: Contents::Handler(contents),
+            overlaps: false,
         });
     }
 }
@@ -525,13 +552,20 @@ impl<D: AsRef<[u8]> + Send + Sync> Container for RdbContainer<D> {
     }
 
     // A partition around the table would open as the same disk again, and with
-    // several of them the paths multiply at every level.
+    // several of them the paths multiply at every level. So they do if several
+    // share another disk, perhaps inside a PC partition or an archive.
     fn is_opaque(&self, entry: &Entry<'_>) -> bool {
         let root = &self.data.as_ref()[self.root];
+        let name = entry
+            .path
+            .strip_prefix(&self.prefix)
+            .and_then(|path| path.strip_prefix('/'));
+        let item = name.and_then(|name| self.index.find(name));
         entry
             .data
             .as_ptr_range()
             .contains(&core::ptr::from_ref(root))
+            || item.is_some_and(|at| self.items[at].overlaps) && opens_as_other_than_volume(entry)
     }
 
     fn info(&self) -> ContainerInfo {
@@ -791,6 +825,49 @@ mod tests {
             })
             .unwrap();
         assert_eq!(opaque, [true, true, true, false, false, false, true]);
+    }
+
+    #[test]
+    fn overlapping_partitions_only_open_as_volumes() {
+        let mut disk = Builder::new(4096);
+        disk.put(0, PARTITIONS, 1);
+        let volume = 2000;
+        let ranges = [
+            [20, 60],
+            [20, 60],
+            [30, 50],
+            [61, 99],
+            [100, volume],
+            [volume, 4000],
+        ];
+        for (index, range) in ranges.into_iter().enumerate() {
+            let next = if index == 5 { NULL } else { index as u32 + 2 };
+            disk.partition(index + 1, next, b"", range);
+        }
+        let table = Builder::new(1).0;
+        for sector in [20, 30, 61] {
+            disk.0[sector * SECTOR..][..SECTOR].copy_from_slice(&table);
+        }
+        // An empty volume: 1760 blocks with the root in the middle.
+        let start = volume as usize * SECTOR;
+        disk.0[start..][..4].copy_from_slice(b"DOS\0");
+        let root = &mut disk.0[start + 880 * SECTOR..][..SECTOR];
+        for (index, value) in [(0, 2), (3, 72), (127, 1)] {
+            root[index * 4..][..4].copy_from_slice(&u32::to_be_bytes(value));
+        }
+        let checksum = 0u32.wrapping_sub(sum(root, 128));
+        root[20..24].copy_from_slice(&checksum.to_be_bytes());
+
+        let opened = disk.open();
+        let mut opaque = Vec::new();
+        opened
+            .visit(&mut |entry| {
+                opaque.push(opened.is_opaque(entry));
+                Ok(true)
+            })
+            .unwrap();
+        // The third has the block of its own disk, the last one a volume.
+        assert_eq!(opaque, [false, true, true, false, false, false]);
     }
 
     #[test]

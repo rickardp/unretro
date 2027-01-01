@@ -1631,7 +1631,8 @@ Requires the `amiga` feature (`ContainerFormat::Rdb`). Read natively, also in `n
   opened by its content, not by its DosType: OFS and FFS volumes open as
   `ContainerFormat::Adf`, and UFS and other known volumes as what they are. PFS, SFS and
   anything else unknown stays a plain entry. The bytes are not copied. A partition that
-  contains the partition table itself is listed but not opened.
+  contains the partition table itself is listed but not opened, and one that overlaps an
+  earlier partition is opened only if it holds a volume, not another disk or an archive.
 - An entry is named after its drive (`DH0`) when that is a valid file name and no other
   partition has it (compared without regard to case); otherwise, and always with
   `numeric_identifiers`, it is `p<n>.img`, where `n` is the zero-based position in the list.

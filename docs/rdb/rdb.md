@@ -768,7 +768,11 @@ Not to be imitated.
    other container. A partition whose range contains the `RDSK` block that
    was used is yielded as a plain entry and not opened again (DECISION).
    Otherwise *k* partitions from byte 0, each a little longer than the one
-   before, would open each other along 2^*k* paths.
+   before, would open each other along 2^*k* paths. For the same reason a
+   partition that overlaps an earlier one of the list is only opened if it
+   holds a volume, and not if it holds another disk, a partition table or
+   an archive (DECISION): *k* partitions around one nested disk, which
+   does the same, give *k*^*depth* paths.
 8. Handlers and `DriveInit` contents are data. They are never run.
 
 ## 18. Open points
