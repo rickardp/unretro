@@ -368,7 +368,7 @@ impl<'a> Plan<'a> {
             let text = match name {
                 Some(name) => {
                     let ids = file.attributes.iter().filter_map(|blob| blob.id);
-                    let id = ids.max().map_or(0, |id| id.saturating_add(1));
+                    let id = NewIds::new(ids.collect(), 0).next();
                     self.new_attribute(id, name, &data)?
                 }
                 None => self.new_data(&data)?,
@@ -594,26 +594,51 @@ struct NewFolder<'a> {
     files: Vec<(&'a str, &'a [u8], &'a [u8])>,
 }
 
-fn start_file(id: &mut u64, name: &str, kind: &str, mode: &str) -> String {
+struct NewIds {
+    taken: BTreeSet<u64>,
+    next: u64,
+}
+
+impl NewIds {
+    // Above all that are taken, or at `first` if there are none.
+    fn new(taken: BTreeSet<u64>, first: u64) -> Self {
+        let next = taken.last().map_or(first, |&id| Self::after(id));
+        Self { taken, next }
+    }
+
+    fn next(&mut self) -> u64 {
+        while self.taken.contains(&self.next) {
+            self.next = Self::after(self.next);
+        }
+        let id = self.next;
+        self.next = Self::after(id);
+        id
+    }
+
+    // The gaps follow the largest number.
+    fn after(id: u64) -> u64 {
+        id.checked_add(1).unwrap_or(1)
+    }
+}
+
+fn start_file(ids: &mut NewIds, name: &str, kind: &str, mode: &str) -> String {
     let name = escape(name);
-    let text =
-        format!("\n<file id=\"{id}\"><name>{name}</name><type>{kind}</type><mode>{mode}</mode>");
-    *id = id.saturating_add(1);
-    text
+    let id = ids.next();
+    format!("\n<file id=\"{id}\"><name>{name}</name><type>{kind}</type><mode>{mode}</mode>")
 }
 
 impl NewFolder<'_> {
-    fn write(&self, plan: &mut Plan<'_>, id: &mut u64, out: &mut String) -> Result<()> {
+    fn write(&self, plan: &mut Plan<'_>, ids: &mut NewIds, out: &mut String) -> Result<()> {
         for &(name, data, fork) in &self.files {
-            out.push_str(&start_file(id, name, "file", "0644"));
+            out.push_str(&start_file(ids, name, "file", "0644"));
             let fork = plan.new_attribute(0, RESOURCE_FORK, fork)?;
             out.push_str(&fork);
             out.push_str(&plan.new_data(data)?);
             out.push_str("</file>");
         }
         for (name, folder) in &self.folders {
-            out.push_str(&start_file(id, name, "directory", "0755"));
-            folder.write(plan, id, out)?;
+            out.push_str(&start_file(ids, name, "directory", "0755"));
+            folder.write(plan, ids, out)?;
             out.push_str("</file>");
         }
         Ok(())
@@ -894,15 +919,18 @@ impl ArchiveEditor for XarEditor {
         let implied: Vec<_> = implied.difference(&staged).collect();
         let lengths = implied.iter().map(|path| path.len()).sum();
         self.budget.child().charge(implied.len(), lengths, 0)?;
-        let ids = self
-            .toc
-            .files
-            .iter()
-            .filter_map(|file| file.id.parse().ok());
-        let mut id = ids.max().map_or(1, |id: u64| id.saturating_add(1));
+        // A new file must not become what a link to a missing one means.
+        let taken = self.toc.files.iter().flat_map(|file| {
+            let target = match &file.kind {
+                Kind::Link(target) => target.parse().ok(),
+                _ => None,
+            };
+            file.id.parse().ok().into_iter().chain(target)
+        });
+        let mut ids = NewIds::new(taken.collect(), 1);
         for (parent, folder) in new {
             let mut text = String::new();
-            folder.write(&mut plan, &mut id, &mut text)?;
+            folder.write(&mut plan, &mut ids, &mut text)?;
             let end = parent.map_or(self.toc.end, |i| self.toc.files[i].end);
             plan.insert(end, text);
         }

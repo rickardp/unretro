@@ -249,6 +249,33 @@ fn a_first_name_stays_if_its_heir_shares_an_id() {
 }
 
 #[test]
+fn new_files_get_ids_that_nothing_refers_to() {
+    let dangling = |target: u64| {
+        build(
+            &toc(&format!(
+                "<file id=\"1\"><name>a</name><type>file</type></file>\
+                 <file id=\"2\"><name>b</name><type link=\"{target}\">hardlink</type></file>"
+            )),
+            b"",
+        )
+    };
+    for (target, ids) in [
+        (3, [4, 5]),
+        (u64::MAX - 1, [u64::MAX, 3]),
+        (u64::MAX, [3, 4]),
+    ] {
+        let mut tx = edit(&dangling(target));
+        tx.add("new", b"new".to_vec()).unwrap();
+        tx.add("newer", b"newer".to_vec()).unwrap();
+        let (text, _) = split(&tx.commit_bytes().unwrap());
+        for (name, id) in ["new", "newer"].into_iter().zip(ids) {
+            let file = format!("<file id=\"{id}\"><name>{name}</name>");
+            assert!(text.contains(&file), "{text}");
+        }
+    }
+}
+
+#[test]
 fn heap_data_that_several_files_use_is_kept() {
     let file = |id: u32, name: &str, offset: u32, len: u32| {
         format!(
