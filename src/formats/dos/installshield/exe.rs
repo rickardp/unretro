@@ -9,6 +9,7 @@ use crate::error::{Error, Result};
 use crate::formats::common::crc32::crc32;
 use crate::formats::common::inflate::inflate;
 use crate::formats::dos::cab::CabContainer;
+use crate::formats::dos::exe::pe_overlay_range;
 use crate::{Container, ContainerFormat, ContainerInfo, Entry, Timestamp};
 
 use super::z::{
@@ -30,6 +31,7 @@ const FLAG_KEY_RESTARTS: u32 = 4;
 const KEY_RESTART: usize = 1024;
 
 const ENCRYPTED: &str = "is encrypted, which is not supported";
+const WRONG_CRC: &str = "fails its CRC check";
 const OUT_OF_BOUNDS: &str = "extends past the end of the installer";
 
 /// Check if data is an `InstallShield` self-extracting installer.
@@ -445,9 +447,28 @@ fn web_cabinet(data: &[u8], old: bool) -> Decoded<&[u8]> {
     }
     let cabinet = slice(data, 4 + len, size).ok_or("is truncated")?;
     if found.crc.is_some_and(|crc| crc != crc32(cabinet)) {
-        return Err("fails its CRC check");
+        return Err(WRONG_CRC);
     }
     Ok(cabinet)
+}
+
+// The cabinets that a search finds in `file`, where the one that belongs there
+// cannot be read for the reason `why`.
+fn other_cabinets(
+    file: &[u8],
+    why: &str,
+    prefix: &str,
+    depth: u32,
+    name: &str,
+) -> Option<CabContainer> {
+    // A cabinet that is encrypted or has the wrong checksum must not be found.
+    let searched = if why == ENCRYPTED || why == WRONG_CRC {
+        let end = pe_overlay_range(file)?.start;
+        &file[..end]
+    } else {
+        file
+    };
+    CabContainer::from_bytes_with_siblings(searched, prefix.into(), depth, name, &|_| None).ok()
 }
 
 // =============================================================================
@@ -463,6 +484,8 @@ enum Contents {
 pub struct InstallShieldExeContainer {
     prefix: String,
     contents: Contents,
+    // Why `contents` is not the cabinet that belongs there.
+    problem: Option<String>,
     consumed: Vec<String>,
 }
 
@@ -484,10 +507,12 @@ impl InstallShieldExeContainer {
         if depth == 0 {
             return Err(Error::MaxDepthExceeded);
         }
+        let file = data;
         let Package { kind, data } =
             locate(data).ok_or_else(|| Error::invalid_format("Not an InstallShield installer"))?;
         let mut listing = Listing::new(data.len());
         let mut cabinet = None;
+        let mut problem = None;
         match kind {
             Kind::Ne(info) => read_ne(data, &info, &mut listing),
             Kind::Table => read_table(data, &mut listing),
@@ -503,12 +528,25 @@ impl InstallShieldExeContainer {
                         &|_| None,
                     )?);
                 }
-                Err(why) => listing.note(|| format!("the cabinet in the installer {why}")),
+                Err(why) => {
+                    let text = format!("the cabinet in the installer {why}");
+                    // The mark of early versions is not proof enough to hide
+                    // what a search would find.
+                    if old {
+                        cabinet = other_cabinets(file, why, &prefix, depth, name);
+                    }
+                    if cabinet.is_some() {
+                        problem = Some(text);
+                    } else {
+                        listing.note(|| text);
+                    }
+                }
             },
         }
         Ok(Self {
             prefix,
             contents: cabinet.map_or_else(|| Contents::Files(listing.finish()), Contents::Cabinet),
+            problem,
             consumed: Vec::new(),
         })
     }
@@ -534,7 +572,11 @@ impl Container for InstallShieldExeContainer {
     fn skipped_entries(&self) -> Option<String> {
         match &self.contents {
             Contents::Files(files) => files.skipped.clone(),
-            Contents::Cabinet(cabinet) => cabinet.skipped_entries(),
+            Contents::Cabinet(cabinet) => {
+                let problems = [self.problem.clone(), cabinet.skipped_entries()];
+                let problems: Vec<String> = problems.into_iter().flatten().collect();
+                (!problems.is_empty()).then(|| problems.join("; "))
+            }
         }
     }
 

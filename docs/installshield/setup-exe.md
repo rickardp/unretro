@@ -280,6 +280,11 @@ If tag 12 is present and does not match, report a checksum error.
 - If fewer than C bytes remain, the file is truncated or is a small "web
   installer" that downloads the rest. DECISION: report truncation; do
   not guess.
+- With the settings cipher of the early versions, of which one specimen is
+  known, a failure does not rule out that the program is something else.
+  DECISION: report it, and list the cabinets that the search of the
+  cabinet reader finds in the file. After a wrong checksum or with tag 0C
+  search the program only, so that the cabinet in question is never read.
 
 ## 6. Plain tables
 

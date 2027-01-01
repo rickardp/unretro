@@ -226,3 +226,58 @@ fn a_stored_archive_does_not_hide_the_installer() {
         Some(crate::ContainerFormat::InstallShieldExe)
     );
 }
+
+#[test]
+fn early_web_installers_that_fail_are_searched() {
+    let web = include_bytes!("../../../../../testdata/installshield-exe/web.exe");
+    let at = web.windows(4).position(|bytes| bytes == b"MSCF").unwrap();
+    let cabinet = &web[at..];
+    let with_cabinet = |overlay: &[u8]| {
+        let mut data = program(b"");
+        data.truncate(384);
+        data.extend_from_slice(cabinet);
+        data[88 + 224 + 16..][..4].copy_from_slice(&(cabinet.len() as u32).to_le_bytes());
+        data.extend_from_slice(overlay);
+        data
+    };
+    let count = open(web).info().entry_count;
+    assert!(count > Some(0));
+
+    for (item, size, why) in [
+        (&b"\x0C\x01\0x"[..], cabinet.len(), "encrypted"),
+        (b"\x12\x01\x02\x03\x04", cabinet.len(), "CRC"),
+        (b"\x01\x09\0", cabinet.len(), "damaged settings"),
+        (b"\x97\x01", cabinet.len() + 1, "truncated"),
+    ] {
+        for old in [true, false] {
+            let mut settings = b"SCG\x01".to_vec();
+            settings.extend_from_slice(&(size as u32).to_le_bytes());
+            settings.extend_from_slice(item);
+            let mut settings = decode_settings(&settings, true);
+            if !old {
+                for byte in &mut settings {
+                    *byte = !byte.rotate_left(4);
+                }
+            }
+            let len = (settings.len() as u32).to_le_bytes();
+            // Near enough to the program for a search to find it.
+            let overlay = [&len[..], &settings, cabinet].concat();
+
+            let container = open(&with_cabinet(&overlay));
+            let problem = container.skipped_entries().unwrap();
+            assert!(problem.contains(why), "{problem}");
+            let found = container.info().entry_count;
+            match (old, why) {
+                (false, _) => assert_eq!(found, Some(0), "{why}"),
+                (true, "encrypted" | "CRC") => assert_eq!(found, count, "{why}"),
+                (true, _) => assert!(found >= count, "{why}"),
+            }
+
+            if matches!(why, "encrypted" | "CRC") {
+                let container = open(&program(&overlay));
+                assert_eq!(container.info().entry_count, Some(0), "{why}");
+                assert!(container.skipped_entries().unwrap().contains(why));
+            }
+        }
+    }
+}
