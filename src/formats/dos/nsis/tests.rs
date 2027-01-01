@@ -834,6 +834,35 @@ fn uninstallers_of_block_tables() {
     }
 }
 
+// Sections are as short in 2.0 as in 2.0b4, whose fixed structure has the
+// place of the uninstaller.
+#[test]
+fn uninstallers_of_versions_with_short_sections() {
+    let icons = [words(&[3, 0x100]), b"abc".to_vec(), words(&[0])].concat();
+    let len = icons.len() as u32;
+    for (name, last, place) in [
+        (&b"u.exe"[..], [5, len], [0, 0]),
+        (b"u.exe", [20, 24], [5, len]),
+        (b"\xFD\x95\x80\\u.exe", [20, 24], [5, len]),
+    ] {
+        let mut table = Table {
+            section: 24,
+            last,
+            ..Table::default()
+        };
+        let name = table.string(name);
+        table.entries.push([62, name, place[0], place[1], 0, 0, 0]);
+        let script = table.script();
+        let data = [stored(b"x"), stored(&icons), stored(REMOVER)].concat();
+        let body = [packed(&deflate(&script, End::Final)), data].concat();
+        let container = open(&first_c(script.len(), &body, 0)).unwrap();
+        let found = rows(&container);
+        assert_eq!(container.skipped_entries(), None);
+        assert_eq!(found[0].0, "u.exe");
+        assert!(found[0].1.ends_with(REMOVER));
+    }
+}
+
 // Two instructions can write the same uninstaller. In a solid stream its items
 // cannot be read twice.
 #[test]

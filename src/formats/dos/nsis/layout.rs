@@ -389,9 +389,17 @@ fn block_table_with(script: &[u8], pair: usize) -> Option<Script> {
     let table_count = block_count(script, pair, 4)?;
     let table_size = (colours - languages).checked_div(table_count).unwrap_or(0);
     let encoding = block_encoding(&script[strings..languages]);
-    // Longer from the next version on.
+    let uninstaller = if encoding == Encoding::Fork { 64 } else { 62 };
+    // Sections are longer after 2.0. Strings without variables do not tell
+    // 2.0b4 from the versions up to there, which have the place in the entry.
+    let in_entry = || {
+        let mut entries = script[entries..strings].chunks_exact(28);
+        entries.any(|entry| {
+            le32(entry, 0) == Some(uninstaller) && entry[8..16].iter().any(|&byte| byte != 0)
+        })
+    };
     let first = encoding == Encoding::V20b4
-        || (section_count > 0 && (entries - sections) / section_count == 24);
+        || (section_count > 0 && (entries - sections) / section_count == 24 && !in_entry());
     let last_words = || {
         let offset = le32_size(script, pages - 8)?;
         let len = le32_size(script, pages - 4)?;
@@ -406,7 +414,7 @@ fn block_table_with(script: &[u8], pair: usize) -> Option<Script> {
         strings: strings..languages,
         languages: (table_size >= 14).then_some((languages, table_size, table_count)),
         opcodes: Opcodes {
-            uninstaller: Some(if encoding == Encoding::Fork { 64 } else { 62 }),
+            uninstaller: Some(uninstaller),
             assign: Some(25),
             ..opcodes(11, 20)
         },

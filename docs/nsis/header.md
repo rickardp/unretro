@@ -179,8 +179,8 @@ Test this before the compact layouts, first with P = 8. All 13 specimens and
 all crafted files pass; no file with a compact layout does.
 
 The size of a section is (entries offset - sections offset) / sections: 24 in
-2.0b4, 1,048 later in ANSI builds, 2,072 in Unicode builds, 16,416 in builds with
-long strings. Sections are not needed.
+2.0b4 to 2.0, 1,048 later in ANSI builds, 2,072 in Unicode builds, 16,416 in
+builds with long strings. Sections are not needed.
 
 ### 4.2 Opcodes
 
@@ -192,9 +192,11 @@ long strings. Sections are not needed.
 | 62 | write uninstaller | 1 name, 2 data offset, 3 icon block size, 4 full name in later versions |
 
 These did not change from 2.0b4 to 3.13. In 2.0b4 the uninstaller entry has only
-the name. A build with the logging option shifts opcodes above 62 only. The Unicode
-fork (section 5.4) has two more instructions at 58 and 59, so there "write
-uninstaller" is **64**, and 62 is "find next file". (62 and 63 as the find
+the name. DECISION: it is 2.0b4 if the strings have its codes (5.3), or if a section
+has 24 bytes and parameters 2 and 3 of all uninstaller entries are 0. A build
+with the logging option shifts opcodes above 62 only. The Unicode fork (section
+5.4) has two more instructions at 58 and 59, so there "write uninstaller" is
+**64**, and 62 is "find next file". (62 and 63 as the find
 instructions Observed; 64 follows from that)
 
 ## 5. Strings
