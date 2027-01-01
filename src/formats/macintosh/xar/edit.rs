@@ -1,7 +1,8 @@
 use super::super::edit_forks::check_no_fork;
 use super::{
     Blob, Encoding, FINDER_INFO, FINDER_INFO_LEN, FORK_SUFFIX, File, Kind, MAGIC, MAX_TOC,
-    OUTPUT_RATIO, RESOURCE_FORK, Toc, check_toc, digest, hex, malformed, open, paths, sources, toc,
+    OUTPUT_RATIO, RESOURCE_FORK, Toc, check_toc, digest, hex, malformed, open, parse_toc, paths,
+    sources, toc,
 };
 use crate::edit::attributes::{
     AttributeEdits, FileAttributes,
@@ -124,7 +125,7 @@ impl XarEditor {
     pub(crate) fn open(bytes: &[u8], budget: &mut Budget) -> Result<Self> {
         let (text, heap) = open(bytes)?;
         budget.charge(0, 0, text.len() as u64)?;
-        let toc = toc::parse(&text)?;
+        let toc = parse_toc(&text, bytes.len())?;
         check_toc(&toc, bytes, heap)?;
         if toc.signed {
             return Err(Error::unsupported(
@@ -151,7 +152,7 @@ impl XarEditor {
         }
 
         let mut names = Vec::with_capacity(toc.files.len());
-        for (file, path) in toc.files.iter().zip(paths(&toc.files)?) {
+        for (file, path) in toc.files.iter().zip(paths(&toc.files, bytes.len())?) {
             let data = String::from_utf8_lossy(&path);
             let lossless = matches!(data, std::borrow::Cow::Borrowed(_));
             let fork = format!("{data}{FORK_SUFFIX}");

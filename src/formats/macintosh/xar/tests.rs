@@ -190,9 +190,10 @@ fn work_without_output_is_bounded() {
         )
     };
     let toc = file("a", "application/octet-stream", 5000, 0);
-    let toc = toc::parse(&format!(
-        "<?xml version=\"1.0\"?><xar><toc>{toc}</toc></xar>"
-    ))
+    let toc = toc::parse(
+        &format!("<?xml version=\"1.0\"?><xar><toc>{toc}</toc></xar>"),
+        1,
+    )
     .unwrap();
     let blob = toc.files[0].data.as_ref().unwrap();
     assert_eq!(blob.cost(&[0; 5000]).unwrap(), 5000);

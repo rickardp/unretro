@@ -437,6 +437,27 @@ fn xz_data_is_replaced_in_kind() {
 }
 
 #[test]
+fn the_number_of_files_is_bounded_by_the_archive_size() {
+    let files = |count: usize, heap: &[u8]| {
+        let bytes = build(&toc(&"<file><name>a</name></file>".repeat(count)), heap);
+        let loader = Loader::from_bytes(bytes, "a.xar").with_max_depth(1);
+        let mut files = 0;
+        let report = loader
+            .visit_with_report(EntryType::All, |_| {
+                files += 1;
+                Ok(VisitAction::Handled)
+            })
+            .unwrap();
+        let problems: Vec<_> = report.diagnostics.iter().map(|d| &d.message).collect();
+        (files, format!("{problems:?}"))
+    };
+    assert_eq!(files(65_536, b""), (65_536, "[]".into()));
+    let (none, problem) = files(65_537, b"");
+    assert!(none == 0 && problem.contains("too many files"), "{problem}");
+    assert_eq!(files(70_000, &[0; 70_000]), (70_000, "[]".into()));
+}
+
+#[test]
 fn limits_apply_to_members_and_data() {
     let open = |change: &dyn Fn(&mut EditLimits)| {
         let mut limits = EditLimits::default();

@@ -9,8 +9,6 @@ use crate::error::Result;
 
 // Folders nest as elements.
 const MAX_DEPTH: usize = 1024;
-// Files and extended attributes together.
-const MAX_RECORDS: usize = 1_000_000;
 
 // A value and where its text is.
 type Spanned<T> = (T, Range<usize>);
@@ -107,14 +105,15 @@ struct Open<'a> {
 struct Parser<'a> {
     text: &'a str,
     toc: Toc,
-    records: usize,
+    // Files and extended attributes that may still follow.
+    records_left: usize,
 }
 
-pub(super) fn parse(text: &str) -> Result<Toc> {
+pub(super) fn parse(text: &str, max_records: usize) -> Result<Toc> {
     let mut parser = Parser {
         text,
         toc: Toc::default(),
-        records: 0,
+        records_left: max_records,
     };
     let mut stack = vec![Open {
         name: "",
@@ -227,10 +226,10 @@ impl<'a> Parser<'a> {
     }
 
     fn record(&mut self) -> Result<()> {
-        self.records += 1;
-        if self.records > MAX_RECORDS {
-            return Err(malformed("too many files"));
-        }
+        self.records_left = self
+            .records_left
+            .checked_sub(1)
+            .ok_or_else(|| malformed("too many files"))?;
         Ok(())
     }
 

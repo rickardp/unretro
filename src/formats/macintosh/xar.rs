@@ -22,8 +22,16 @@ const MAGIC: &[u8; 4] = b"xar!";
 const MIN_HEADER: usize = 28;
 const MAX_TOC: u64 = 256 * 1024 * 1024;
 
+// Files and extended attributes together. Each takes hundreds of bytes of
+// memory, but hardly any in a table of contents made to compress well. The xar
+// tool needs 15 bytes and more for a file, so one per byte is generous.
+const MIN_RECORDS: usize = 65_536;
+const MAX_RECORDS: usize = 1_000_000;
+
 // Paths repeat the names of their folders, and may together take this much.
+const MIN_PATHS: usize = 16 * 1024 * 1024;
 const MAX_PATHS: usize = 64 * 1024 * 1024;
+const PATHS_RATIO: usize = 64;
 
 // Decoded bytes allowed per byte of archive. Files may share heap data.
 const OUTPUT_RATIO: u64 = 2048;
@@ -85,6 +93,10 @@ fn open(data: &[u8]) -> Result<(String, &[u8])> {
     let text =
         String::from_utf8(text).map_err(|_| malformed("the table of contents is not UTF-8"))?;
     Ok((text, heap))
+}
+
+fn parse_toc(text: &str, archive_len: usize) -> Result<Toc> {
+    toc::parse(text, archive_len.clamp(MIN_RECORDS, MAX_RECORDS))
 }
 
 fn check_toc(toc: &Toc, data: &[u8], heap: &[u8]) -> Result<()> {
@@ -265,7 +277,10 @@ fn parse_time(text: &str) -> Option<Timestamp> {
 }
 
 // The path of each file, in order.
-fn paths(files: &[File]) -> Result<Vec<Vec<u8>>> {
+fn paths(files: &[File], archive_len: usize) -> Result<Vec<Vec<u8>>> {
+    let limit = archive_len
+        .saturating_mul(PATHS_RATIO)
+        .clamp(MIN_PATHS, MAX_PATHS);
     let mut paths: Vec<Vec<u8>> = Vec::with_capacity(files.len());
     let mut total = 0usize;
     for file in files {
@@ -273,7 +288,7 @@ fn paths(files: &[File]) -> Result<Vec<Vec<u8>>> {
         // Folders come before what they hold.
         if let Some(parent) = file.parent {
             total = total.saturating_add(paths[parent].len());
-            if total > MAX_PATHS {
+            if total > limit {
                 return Err(malformed("the paths are too long"));
             }
             path.extend_from_slice(&paths[parent]);
@@ -370,9 +385,9 @@ impl<D: AsRef<[u8]> + Send + Sync> XarContainer<D> {
     pub fn from_bytes(archive: D, prefix: String, _depth: u32) -> Result<Self> {
         let data = archive.as_ref();
         let (text, heap) = open(data)?;
-        let toc = toc::parse(&text)?;
+        let toc = parse_toc(&text, data.len())?;
         check_toc(&toc, data, heap)?;
-        let paths = paths(&toc.files)?;
+        let paths = paths(&toc.files, data.len())?;
         let sources = sources(&toc.files);
 
         let mut budget = OutputBudget::for_input(data.len(), OUTPUT_RATIO);

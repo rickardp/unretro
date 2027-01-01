@@ -1995,6 +1995,8 @@ extensions (`.safariextz`) and `.xar` files.
   packages, are read in place and can be of any size; compressed ones have at most 4 GiB each.
 - Output is limited to 2048 times the archive size (at least 16 MiB, at most 4 GiB or 64 times
   the archive size, whichever is more). A file counts with its stored size if that is larger.
+- An archive can have as many files and extended attributes together as it has bytes, but at
+  least 65,536 and at most 1,000,000.
 - Resource forks and Finder info appear like those of other Mac formats. Other extended
   attributes and symbolic links are not listed. A hard link has the data of its file.
 - The `Payload` of an installer package is a compressed cpio archive, which opens with the
