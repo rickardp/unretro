@@ -94,6 +94,12 @@ impl Packed {
         data: &[u8],
         limit: usize,
     ) -> core::result::Result<Vec<u8>, Problem> {
+        let (len, filter) = self.prepare(limit)?;
+        self.decode(data, len, filter)
+    }
+
+    // What `decode` needs, or why there is no use in trying.
+    fn prepare(&self, limit: usize) -> core::result::Result<(usize, Option<Filter>), Problem> {
         if let Some(why) = &self.refused {
             return Err(why.clone());
         }
@@ -102,7 +108,15 @@ impl Packed {
             .ok()
             .filter(|&len| len <= limit)
             .ok_or("larger than the size limit")?;
-        let filter = self.filter.map(Filter::new).transpose()?;
+        Ok((len, self.filter.map(Filter::new).transpose()?))
+    }
+
+    fn decode(
+        &self,
+        data: &[u8],
+        len: usize,
+        filter: Option<Filter>,
+    ) -> core::result::Result<Vec<u8>, Problem> {
         let packed = self.stream.contents(data);
         if self.stored_checked && self.stream.checksum != Some(crc32(&packed)) {
             return Err("checksum mismatch".into());
@@ -404,8 +418,19 @@ impl<'a> Contents<'a> {
             if wanted.iter().all(|slot| slot.3.is_none()) {
                 continue;
             }
-            let unpacked = forks_fit(&stream, wanted)
-                .and_then(|()| stream.unpack(self.data, list.allowance()));
+            let prepared =
+                forks_fit(&stream, wanted).and_then(|()| stream.prepare(list.allowance()));
+            let unpacked = match prepared {
+                Ok((len, filter)) => {
+                    let unpacked = stream.decode(self.data, len, filter);
+                    if unpacked.is_err() {
+                        // The work is done all the same.
+                        list.charge(len)?;
+                    }
+                    unpacked
+                }
+                Err(why) => Err(why),
+            };
             match unpacked {
                 Ok(data) => {
                     list.charge(data.len())?;
@@ -415,9 +440,6 @@ impl<'a> Contents<'a> {
                     })?;
                 }
                 Err(why) => {
-                    // The work is done all the same.
-                    let work = stream.len.and_then(|len| usize::try_from(len).ok());
-                    list.charge(work.unwrap_or(0).min(list.allowance()))?;
                     for (at, part) in wanted.iter().filter_map(|slot| slot.3) {
                         files[at][part] = Content::Failed(problems.len());
                     }

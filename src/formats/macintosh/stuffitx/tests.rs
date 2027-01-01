@@ -385,6 +385,26 @@ fn bad_members_do_not_hide_others() {
 }
 
 #[test]
+fn a_wrong_length_does_not_hide_other_files() {
+    for (fork_len, stream_len) in [(1 << 40, 1 << 40), (2, 1 << 40)] {
+        let mut list = Writer::default();
+        list.entry(2, 2, 0, 0);
+        list.entry(2, 3, 0, 1);
+        list.catalog(1, &["a", "b"]);
+        list.fork(2, 0, 20, 0, fork_len);
+        list.fork(3, 0, 21, 0, 2);
+        list.element(1, &[(1, 20), (5, stream_len)], &[]);
+        list.stream(b"ok");
+        list.stream(b"");
+        list.data(21, b"ok");
+        list.element(0, &[], &[]);
+        let members = read(&list.archive());
+        assert_eq!(files(&members), pairs(&[("b", b"ok")]));
+        assert!(members.skipped_entries().unwrap().contains("'a'"));
+    }
+}
+
+#[test]
 fn unknown_names_and_folders() {
     let mut list = Writer::default();
     list.entry(4, 2, 0, 0);
