@@ -649,7 +649,8 @@ HFS and MFS; there is no separate format value.
   normalisation. An unpaired surrogate becomes U+FFFD. `/` (a `:` typed in the Finder
   shows as `/` in POSIX and is stored that way), `:` and control characters in a name
   are replaced by `_`, as for HFS. On HFSX, names that differ only in case are separate
-  entries; they collide when extracted onto a case-insensitive filesystem.
+  entries; see [extraction](#extraction-semantics) for what happens on a case-insensitive
+  filesystem.
 - Forks: the data fork is the file entry and a non-empty resource fork is
   `<file>/..namedfork/rsrc`, as for HFS. Finder type and creator are in the entry
   metadata. Forks with more than eight extents are read through the extents overflow
@@ -1742,7 +1743,8 @@ written by NeXTSTEP, OPENSTEP and Rhapsody and by 4.2BSD, 4.3BSD, 4.4BSD and Net
 - Hard links: every name is an entry with the full content.
 - Names are taken as UTF-8; bytes that are not valid UTF-8 become U+FFFD. `\`, `:` and
   control characters are replaced by `_`. Names that differ only in case are separate
-  entries; they collide when extracted onto a case-insensitive filesystem.
+  entries; see [extraction](#extraction-semantics) for what happens on a case-insensitive
+  filesystem.
 - `Metadata::mode` holds the permission bits as an `ls`-style string (`-rwxr-xr-x`,
   with set-user-id, set-group-id and sticky as `s`/`S` and `t`/`T`).
 - Not listed: directories as such (so empty directories do not appear), `.` and `..`,
@@ -2195,6 +2197,11 @@ Output paths are relative to the virtual path target:
 - `xvf archive.zip/inner.sit` extracts contents of nested `inner.sit` as root.
 - `xvf archive.zip/inner.sit/a` extracts only that file target.
 - `xvf archive.zip/hollow`, where `hollow` is an empty folder, creates `hollow`.
+
+Files of one extraction never overwrite each other. Where a second one has the same name, or
+one that the filesystem does not tell apart (`README.txt` and `readme.txt` on most macOS and
+Windows volumes), it is written as `readme.2.txt`, the next one as `readme.3.txt`. Files that
+were there before the extraction are replaced.
 
 Files recognised as containers, including installers (`setup.exe`, `.msi`, `.pkg`), are
 extracted as folders of their contents; the original file is not written. In Rust, return

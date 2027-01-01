@@ -272,3 +272,67 @@ fn the_fork_of_an_opened_archive_is_left_out_with_a_warning() {
         assert_eq!(contents(&out.join("z")), b"last");
     }
 }
+
+#[test]
+fn names_that_differ_in_case_do_not_overwrite_each_other() {
+    let folder = TempDir::new().unwrap();
+    let members = [
+        member("d/README.txt", b"upper", 0o444),
+        member("D/readme.txt", b"lower", 0o644),
+        member("d/Readme.txt", b"mixed", 0o644),
+        member("d/other", b"other", 0o644),
+    ];
+    let mut wanted: Vec<_> = members.iter().map(|m| (m.data.to_vec(), m.mode)).collect();
+    wanted.sort();
+    for (name, bytes) in archives(&members) {
+        std::fs::write(folder.path().join(name), bytes).unwrap();
+        // Files of an earlier extraction are replaced.
+        for _ in 0..2 {
+            let output = extract(folder.path(), name, "--preserve-permissions");
+            let errors = String::from_utf8_lossy(&output.stderr);
+            assert!(output.status.success(), "{errors}");
+            let mut found = Vec::new();
+            for dir in std::fs::read_dir(folder.path().join("out")).unwrap() {
+                for file in std::fs::read_dir(dir.unwrap().path()).unwrap() {
+                    let path = file.unwrap().path();
+                    let mode = mode(&path);
+                    found.push((contents(&path), mode));
+                }
+            }
+            found.sort();
+            assert_eq!(found, wanted, "{name}");
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn forks_go_to_the_file_they_belong_to() {
+    let fork = |last: u8| {
+        let mut fork = resource_fork();
+        fork[260] = last;
+        fork
+    };
+    let (first, second) = (fork(1), fork(2));
+    let (double_1, double_2) = (apple_double(&first), apple_double(&second));
+    let folder = TempDir::new().unwrap();
+    let archive = tar(&[
+        member("README", b"upper", 0o644),
+        member("._README", &double_1, 0o644),
+        member("readme", b"lower", 0o644),
+        member("._readme", &double_2, 0o644),
+    ]);
+    std::fs::write(folder.path().join("a.tar"), archive).unwrap();
+    std::fs::write(folder.path().join("probe"), b"").unwrap();
+    let one_case = folder.path().join("PROBE").exists();
+    let output = extract(folder.path(), "a.tar", "--preserve-resource-fork");
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{errors}");
+    let out = folder.path().join("out");
+    let other = if one_case { "readme.2" } else { "readme" };
+    for (name, data, fork) in [("README", b"upper", first), (other, b"lower", second)] {
+        assert_eq!(contents(&out.join(name)), data);
+        let path = out.join(name).join("..namedfork/rsrc");
+        assert_eq!(std::fs::read(path).unwrap(), fork);
+    }
+}

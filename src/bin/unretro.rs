@@ -1,6 +1,6 @@
 //! Command-line interface for `unretro`.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::env;
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
@@ -387,8 +387,7 @@ fn extract_files(
         None
     };
 
-    // Track written paths for uniqueness (not filesystem, just what we've written)
-    let mut written_paths: HashSet<String> = HashSet::new();
+    let mut names = OutputNames::new(&output_root_path);
     let mut nonfatal_warnings: Vec<String> = Vec::new();
     let mut read_only = ReadOnlyFiles::default();
 
@@ -530,6 +529,7 @@ fn extract_files(
                             return Ok(VisitAction::Handled);
                         }
                     };
+                    let sanitized_base = names.for_fork(&sanitized_base);
                     let out_base_path = output_root_path.join(&sanitized_base);
                     if !out_base_path.starts_with(&output_root_path) {
                         nonfatal_warnings.push(format!(
@@ -555,6 +555,7 @@ fn extract_files(
                         .unwrap()
                         .create(Path::new(&sanitized_base), false)
                         .map_err(|e| at_path(&out_base_path, &e))?;
+                    names.written(sanitized_base, &base_file)?;
                     match attributes::write_resource_fork_file(&base_file, entry.data) {
                         Ok(()) => {
                             if options.verbose {
@@ -599,8 +600,7 @@ fn extract_files(
                 }
             };
 
-            // Make path unique (check against what we've written, not filesystem)
-            let unique_path = make_unique_path(&sanitized, &mut written_paths);
+            let unique_path = names.for_data(&sanitized);
 
             // Build full output path
             let out_path = output_root_path.join(&unique_path);
@@ -617,6 +617,7 @@ fn extract_files(
                 .unwrap()
                 .create(Path::new(&unique_path), true)
                 .map_err(|e| at_path(&out_path, &e))?;
+            names.written(unique_path.clone(), &output_file)?;
             output_file.write_all(entry.data)?;
 
             // Preserve Finder attributes (type/creator codes)
@@ -667,9 +668,6 @@ fn extract_files(
                     }
                 }
             }
-
-            // Record this path as written
-            written_paths.insert(unique_path);
 
             if options.verbose {
                 println!("{}", out_path.display());
@@ -771,7 +769,8 @@ impl ReadOnlyFiles {
             .map(|(i, c)| if i == 2 { 'w' } else { c })
             .collect();
         set_unix_permissions_file(file, &writable)?;
-        // Names that differ in case can be the same file; the last mode counts.
+        // Hard links that were there before can be the same file; the last mode
+        // counts.
         if writable == mode {
             self.0.remove(&id);
         } else {
@@ -816,7 +815,7 @@ fn file_id(metadata: &std::fs::Metadata) -> (u64, u64) {
     (metadata.dev(), metadata.ino())
 }
 
-// Modes are not applied here.
+// Modes are not applied here, and names are compared instead.
 #[cfg(not(unix))]
 fn file_id(_metadata: &std::fs::Metadata) -> (u64, u64) {
     (0, 0)
@@ -928,8 +927,72 @@ fn shell_escape_single_quoted(value: &str) -> String {
     escaped
 }
 
-fn make_unique_path(path: &str, written_paths: &mut HashSet<String>) -> String {
-    if !written_paths.contains(path) {
+/// Names of the files of this extraction. No file is written over another one
+/// of it, also where the file system takes two names for the same, as most on
+/// macOS and Windows do if they differ in case. Older files are replaced.
+struct OutputNames<'a> {
+    root: &'a Path,
+    // In lower case if `file_id` cannot tell files apart.
+    paths: HashSet<String>,
+    files: HashSet<(u64, u64)>,
+    // By the name in the archive, where its latest file went, and whether only
+    // the resource fork of that has been seen.
+    latest: HashMap<String, (String, bool)>,
+}
+
+impl<'a> OutputNames<'a> {
+    fn new(root: &'a Path) -> Self {
+        Self {
+            root,
+            paths: HashSet::new(),
+            files: HashSet::new(),
+            latest: HashMap::new(),
+        }
+    }
+
+    fn key(path: &str) -> String {
+        if cfg!(unix) {
+            path.to_owned()
+        } else {
+            path.to_lowercase()
+        }
+    }
+
+    fn is_taken(&self, path: &str) -> bool {
+        self.paths.contains(&Self::key(path))
+            || cfg!(unix)
+                && std::fs::metadata(self.root.join(path))
+                    .is_ok_and(|metadata| self.files.contains(&file_id(&metadata)))
+    }
+
+    fn for_data(&mut self, name: &str) -> String {
+        if let Some((path, only_fork @ true)) = self.latest.get_mut(name) {
+            *only_fork = false;
+            return path.clone();
+        }
+        let path = make_unique_path(name, |path| self.is_taken(path));
+        self.latest.insert(name.to_owned(), (path.clone(), false));
+        path
+    }
+
+    fn for_fork(&mut self, name: &str) -> String {
+        if let Some((path, _)) = self.latest.get(name) {
+            return path.clone();
+        }
+        let path = make_unique_path(name, |path| self.is_taken(path));
+        self.latest.insert(name.to_owned(), (path.clone(), true));
+        path
+    }
+
+    fn written(&mut self, path: String, file: &std::fs::File) -> std::io::Result<()> {
+        self.files.insert(file_id(&file.metadata()?));
+        self.paths.insert(Self::key(&path));
+        Ok(())
+    }
+}
+
+fn make_unique_path(path: &str, is_taken: impl Fn(&str) -> bool) -> String {
+    if !is_taken(path) {
         return path.to_string();
     }
 
@@ -956,7 +1019,7 @@ fn make_unique_path(path: &str, written_paths: &mut HashSet<String>) -> String {
             None => format!("{}.{}", base, suffix),
         };
 
-        if !written_paths.contains(&candidate) {
+        if !is_taken(&candidate) {
             return candidate;
         }
     }
