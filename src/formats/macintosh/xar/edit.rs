@@ -470,6 +470,11 @@ impl<'a> Plan<'a> {
         }
         let shift = |offset: usize| {
             let next = cuts.partition_point(|(cut, _)| cut.end <= offset);
+            // Empty data can lie within a cut.
+            let offset = match cuts.get(next) {
+                Some((cut, _)) => offset.min(cut.start),
+                None => offset,
+            };
             offset - if next == 0 { 0 } else { cuts[next - 1].1 }
         };
         let new_heap = heap.len() - cuts.last().map_or(0, |(_, total)| *total);

@@ -251,6 +251,22 @@ fn heap_data_that_several_files_use_is_kept() {
 }
 
 #[test]
+fn empty_data_does_not_outlive_its_place() {
+    let file = |id: u32, name: &str, offset: u32, len: u32| {
+        format!(
+            "<file id=\"{id}\"><name>{name}</name><type>file</type><data><offset>{offset}</offset>\
+             <length>{len}</length><size>{len}</size></data></file>"
+        )
+    };
+    let files = [file(1, "a", 0, 8), file(2, "nothing", 6, 0)];
+    let mut tx = edit(&build(&toc(&files.concat()), b"01234567"));
+    tx.delete("a").unwrap();
+    let files = read(&tx.commit_bytes().unwrap());
+    assert_eq!(files.len(), 1);
+    assert_eq!(files["nothing"].0, b"");
+}
+
+#[test]
 fn attributes_and_forks_are_native() {
     let wanted = FileAttributes::new()
         .with_mode(0o751)
