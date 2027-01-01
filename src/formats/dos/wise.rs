@@ -550,10 +550,12 @@ impl WiseContainer {
         if limit < size && !file.is_patch {
             return Err(Reason::OverBudget);
         }
-        let unpacked = match unpack(stored, self.packing, limit) {
+        let mut produced = 0;
+        let result = unpack(stored, self.packing, limit, &mut produced);
+        limits.charge(produced.min(limit))?;
+        let unpacked = match result {
             Ok(unpacked) => unpacked,
             Err(fault) => {
-                limits.charge(limit)?;
                 return Err(if fault == Fault::TooLong && limit < wanted {
                     Reason::OverBudget
                 } else {
@@ -561,7 +563,6 @@ impl WiseContainer {
                 });
             }
         };
-        limits.charge(unpacked.data.len())?;
         if file.crc != 0 && file.crc != unpacked.crc {
             return Err(Reason::Checksum);
         }

@@ -566,3 +566,50 @@ fn hidden_ranges_are_numbers() {
         assert!(builder(argument).contains("does not agree"), "{argument}");
     }
 }
+
+#[test]
+fn damaged_files_cost_what_was_unpacked() {
+    let mut x = 1u32;
+    let noise: Vec<u8> = (0..20_000)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            x as u8
+        })
+        .collect();
+    let content = b"good ".repeat(50);
+    for (damage, reason) in [("checksum", "CRC-32"), ("data", "damaged")] {
+        // Patches have no known size, so each may take 1032 times its length.
+        let mut builder = Builder::default();
+        let range = builder.put(&noise);
+        builder.record("patched.exe", range, 100, crc32(&noise), "patched.exe");
+        builder.file("good", &content);
+        let at = match damage {
+            "checksum" => range.1 as usize - 1,
+            // The type of the first block.
+            _ => 0,
+        };
+        builder.area[at] = !builder.area[at];
+        let container = open(&builder.install(ne()));
+        let file = &container.files[0];
+        let mut limits = Limits::for_input(container.data.len());
+        let before = limits.output.remaining();
+        assert!(container.read(file, &mut limits).is_err());
+        let spent = before - limits.output.remaining();
+        let most = if damage == "checksum" { 20_000 } else { 0 };
+        assert!(spent <= most, "{damage}: {spent}");
+        assert_eq!(names(&container), ["good"]);
+        assert!(problems(&container).contains(reason), "{damage}");
+    }
+
+    // A file longer than its size costs all that was allowed for it.
+    let mut builder = Builder::default();
+    builder.file("long", &[7; 50_000]);
+    let mut container = open(&builder.install(ne()));
+    container.files[0].size = 30_000;
+    let mut limits = Limits::for_input(container.data.len());
+    let before = limits.output.remaining();
+    assert!(container.read(&container.files[0], &mut limits).is_err());
+    assert_eq!(before - limits.output.remaining(), 30_000);
+}

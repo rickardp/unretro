@@ -3,8 +3,9 @@
 use crate::compat::Vec;
 use crate::error::Error;
 use crate::formats::common::crc32::crc32;
-use crate::formats::common::inflate::{Inflated, inflate};
+use crate::formats::common::inflate::{Fed, FeedInflater, Inflated, Variant, inflate};
 use crate::formats::dos::listing::{copy_of, le16, le32, le32_size, slice};
+use crate::limits::prealloc_hint;
 
 // Most bytes that DEFLATE makes of one.
 pub(super) const MAX_RATIO: usize = 1032;
@@ -68,11 +69,38 @@ fn local_file(data: &[u8]) -> Result<(Local<'_>, usize), Fault> {
 }
 
 fn deflated(data: &[u8], limit: usize) -> Result<Inflated, Fault> {
-    inflate(data, limit as u64, limit as u64).map_err(|error: Error| match error.message() {
+    inflate(data, limit as u64, limit as u64).map_err(|error| fault(&error))
+}
+
+fn fault(error: &Error) -> Fault {
+    match error.message() {
         Some(message) if message.ends_with("size limit") => Fault::TooLong,
         Some(message) if message.contains("allocate") => Fault::NoMemory,
         _ => Fault::Damaged,
-    })
+    }
+}
+
+// The same, and sets `produced` to the bytes of output even if it fails.
+fn deflated_counting(data: &[u8], limit: usize, produced: &mut usize) -> Result<Inflated, Fault> {
+    let mut stream = FeedInflater::new(Variant::Deflate);
+    stream.push(data).map_err(|error| fault(&error))?;
+    stream.finish();
+    let mut out = Vec::new();
+    out.try_reserve(prealloc_hint(limit as u64))
+        .map_err(|_| Fault::NoMemory)?;
+    let result = stream.next(&mut out, limit.saturating_add(1));
+    *produced = out.len();
+    if out.len() > limit {
+        return Err(Fault::TooLong);
+    }
+    match result {
+        Ok(Fed::End) => Ok(Inflated {
+            data: out,
+            consumed: data.len() - stream.unread(),
+        }),
+        Ok(Fed::Full | Fed::Hungry) => Err(Fault::Damaged),
+        Err(error) => Err(fault(&error)),
+    }
 }
 
 fn checked(data: Vec<u8>, crc: u32, method: &'static str) -> Result<Unpacked, Fault> {
@@ -82,17 +110,18 @@ fn checked(data: Vec<u8>, crc: u32, method: &'static str) -> Result<Unpacked, Fa
     Ok(Unpacked { data, crc, method })
 }
 
-fn unpack_local(local: &Local<'_>, limit: usize) -> Result<Unpacked, Fault> {
+fn unpack_local(local: &Local<'_>, limit: usize, produced: &mut usize) -> Result<Unpacked, Fault> {
     if local.size > limit {
         return Err(Fault::TooLong);
     }
     let (data, method) = if local.deflated {
-        let out = deflated(local.packed, local.size)?;
+        let out = deflated_counting(local.packed, local.size, produced)?;
         if out.consumed != local.packed.len() {
             return Err(Fault::Damaged);
         }
         (out.data, "deflate")
     } else {
+        *produced = local.packed.len();
         (
             copy_of(local.packed).map_err(|_| Fault::NoMemory)?,
             "stored",
@@ -104,12 +133,18 @@ fn unpack_local(local: &Local<'_>, limit: usize) -> Result<Unpacked, Fault> {
     checked(data, local.crc, method)
 }
 
-// The member that takes all of `stored`, if it has at most `limit` bytes.
-pub(super) fn unpack(stored: &[u8], packing: Packing, limit: usize) -> Result<Unpacked, Fault> {
+// The member that takes all of `stored`, if it has at most `limit` bytes. Sets
+// `produced` to the bytes that were unpacked even if it fails.
+pub(super) fn unpack(
+    stored: &[u8],
+    packing: Packing,
+    limit: usize,
+    produced: &mut usize,
+) -> Result<Unpacked, Fault> {
     match packing {
         Packing::Deflate => {
             let (packed, sum) = stored.split_last_chunk::<SUM>().ok_or(Fault::Damaged)?;
-            let out = deflated(packed, limit)?;
+            let out = deflated_counting(packed, limit, produced)?;
             // One stray byte before the checksum does occur.
             if packed.len() - out.consumed > 1 {
                 return Err(Fault::Damaged);
@@ -121,10 +156,10 @@ pub(super) fn unpack(stored: &[u8], packing: Packing, limit: usize) -> Result<Un
             if len != stored.len() {
                 return Err(Fault::Damaged);
             }
-            unpack_local(&local, limit)
+            unpack_local(&local, limit, produced)
         }
         Packing::Bare => {
-            let out = deflated(stored, limit)?;
+            let out = deflated_counting(stored, limit, produced)?;
             if out.consumed != stored.len() {
                 return Err(Fault::Damaged);
             }
@@ -138,6 +173,7 @@ pub(super) fn unpack(stored: &[u8], packing: Packing, limit: usize) -> Result<Un
             if stored.len() > limit {
                 return Err(Fault::TooLong);
             }
+            *produced = stored.len();
             Ok(Unpacked {
                 data: copy_of(stored).map_err(|_| Fault::NoMemory)?,
                 crc: 0,
@@ -160,7 +196,7 @@ pub(super) fn measure(data: &[u8], packing: Packing, limit: usize) -> Option<(us
         }
         Packing::Zip => {
             let (local, len) = local_file(data).ok()?;
-            Some((len, unpack_local(&local, limit).ok()?.data.len()))
+            Some((len, unpack_local(&local, limit, &mut 0).ok()?.data.len()))
         }
         Packing::Bare | Packing::Stored => None,
     }

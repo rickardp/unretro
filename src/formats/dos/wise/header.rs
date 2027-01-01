@@ -28,7 +28,7 @@ impl Work {
             .min(MAX_INTERNAL)
             .min(stored.len().saturating_mul(MAX_RATIO));
         self.0 = self.0.checked_sub(limit.saturating_add(stored.len()))?;
-        let out = unpack(stored, packing, limit).ok()?;
+        let out = unpack(stored, packing, limit, &mut 0).ok()?;
         self.0 += limit - out.data.len();
         Some(out.data)
     }
