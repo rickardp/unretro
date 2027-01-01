@@ -120,6 +120,35 @@ impl Member {
             })
     }
 
+    // The stored bytes of its path, or with `link` of its link target. `name`
+    // and `link` have replacement characters for those that are not UTF-8.
+    fn stored_path(&self, bytes: &[u8], link: bool) -> Vec<u8> {
+        let (key, long_flag): (&[u8], _) = if link {
+            (b"linkpath", b'K')
+        } else {
+            (b"path", b'L')
+        };
+        let pax = self
+            .pax_records(bytes)
+            .flat_map(|rest| PaxRecords { rest })
+            .filter(|&(found, _)| found == key)
+            .last()
+            .map(|(_, value)| value)
+            .filter(|value| !value.is_empty());
+        let long = || {
+            let mut records = self.extensions.iter().rev().map(|r| &bytes[r.clone()]);
+            let record = records.find(|record| record[TYPEFLAG] == long_flag)?;
+            let len = usize::try_from(parse_number(field(record, SIZE))?).ok()?;
+            record.get(BLOCK..BLOCK + len).map(until_nul)
+        };
+        let header = &bytes[self.header..self.header + BLOCK];
+        match pax.or_else(long) {
+            Some(path) => path.to_vec(),
+            None if link => until_nul(&header[157..257]).to_vec(),
+            None => header_path(header),
+        }
+    }
+
     // As the reader reports it.
     fn modified(&self, bytes: &[u8]) -> Option<Timestamp> {
         self.pax_records(bytes)
@@ -151,12 +180,14 @@ impl TarEditor {
             && self.first_pax.is_none_or(|at| at > member.header)
     }
 
-    fn deleted_target<'a>(
-        &'a self,
+    // The last deleted member that `link` leads to, and whether that is a hard
+    // link to a file which stays.
+    fn deleted_target(
+        &self,
         link: &str,
         removed: &BTreeMap<String, usize>,
-        cache: &mut BTreeMap<usize, (usize, Option<&'a str>)>,
-    ) -> Result<Option<(usize, Option<&'a str>)>> {
+        cache: &mut BTreeMap<usize, (usize, bool)>,
+    ) -> Result<Option<(usize, bool)>> {
         let Some(&first) = removed.get(&link_key(link)) else {
             return Ok(None);
         };
@@ -172,13 +203,13 @@ impl TarEditor {
             chain.push(i);
             let member = &self.members[i];
             if !member.hardlink {
-                break (i, None);
+                break (i, false);
             }
             let target = member.link.as_deref().unwrap();
             if let Some(&next) = removed.get(&link_key(target)) {
                 i = next;
             } else {
-                break (i, Some(target));
+                break (i, true);
             }
         };
         for i in chain {
@@ -542,22 +573,30 @@ impl ArchiveEditor for TarEditor {
                 out.write_all(&bytes[cursor..member.header])?;
                 cursor = member.next;
                 if let Some((source, alias)) = original_target {
-                    if let Some(target) = alias.or_else(|| promoted.get(&source).copied()) {
+                    let source_member = &self.members[source];
+                    let name = member.stored_path(bytes, false);
+                    let target = if alias {
+                        Some(source_member.stored_path(bytes, true))
+                    } else {
+                        promoted.get(&source).cloned()
+                    };
+                    if let Some(target) = target {
                         pax_added |= write_relocated(
                             bytes,
                             member,
-                            &member.name,
-                            Some(target),
+                            &name,
+                            Some(&target),
                             &bytes[member.data.clone()],
                             out,
                         )?;
                     } else {
-                        let source_member = &self.members[source];
+                        let link = source_member.link.as_ref();
+                        let link = link.map(|_| source_member.stored_path(bytes, true));
                         pax_added |= write_relocated(
                             bytes,
                             source_member,
-                            &member.name,
-                            source_member.link.as_deref(),
+                            &name,
+                            link.as_deref(),
                             if member.data.is_empty() {
                                 &bytes[source_member.data.clone()]
                             } else {
@@ -565,7 +604,7 @@ impl ArchiveEditor for TarEditor {
                             },
                             out,
                         )?;
-                        promoted.insert(source, member.name.as_str());
+                        promoted.insert(source, name);
                     }
                 }
             } else if let Some(payload) = changes.get(&index) {
@@ -781,8 +820,8 @@ fn link_key(path: &str) -> String {
 fn write_relocated(
     bytes: &[u8],
     source: &Member,
-    name: &str,
-    target: Option<&str>,
+    name: &[u8],
+    target: Option<&[u8]>,
     payload: &[u8],
     out: &mut dyn Write,
 ) -> Result<bool> {
@@ -808,17 +847,17 @@ fn write_relocated(
         header[PREFIX..PREFIX + PREFIX_LEN].fill(0);
     }
     if name.len() <= 100 {
-        header[..name.len()].copy_from_slice(name.as_bytes());
+        header[..name.len()].copy_from_slice(name);
     } else if !ustar || !set_path(&mut header, name) {
         header[..7].copy_from_slice(b"PaxFile");
-        append_pax(&mut pax, b"path", name.as_bytes());
+        append_pax(&mut pax, b"path", name);
     }
     header[157..257].fill(0);
     if let Some(link) = target {
         if link.len() <= 100 {
-            header[157..157 + link.len()].copy_from_slice(link.as_bytes());
+            header[157..157 + link.len()].copy_from_slice(link);
         } else {
-            append_pax(&mut pax, b"linkpath", link.as_bytes());
+            append_pax(&mut pax, b"linkpath", link);
         }
     }
     if !pax.is_empty() {
@@ -842,21 +881,23 @@ fn new_header(flag: u8) -> [u8; BLOCK] {
     header
 }
 
-fn set_path(header: &mut [u8; BLOCK], path: &str) -> bool {
+fn set_path(header: &mut [u8; BLOCK], path: impl AsRef<[u8]>) -> bool {
+    let path = path.as_ref();
     let name = if path.len() <= NAME.1 {
         path
     } else {
-        let Some((at, _)) = path
-            .rmatch_indices('/')
+        let Some(at) = (0..path.len())
+            .rev()
+            .filter(|&i| path[i] == b'/')
             // The name field must not stay empty for a folder.
-            .find(|(i, _)| *i <= PREFIX_LEN && (1..=NAME.1).contains(&(path.len() - *i - 1)))
+            .find(|&i| i <= PREFIX_LEN && (1..=NAME.1).contains(&(path.len() - i - 1)))
         else {
             return false;
         };
-        header[PREFIX..PREFIX + at].copy_from_slice(&path.as_bytes()[..at]);
+        header[PREFIX..PREFIX + at].copy_from_slice(&path[..at]);
         &path[at + 1..]
     };
-    header[..name.len()].copy_from_slice(name.as_bytes());
+    header[..name.len()].copy_from_slice(name);
     true
 }
 
@@ -1066,6 +1107,54 @@ mod tests {
         assert_eq!(entry.header().size().unwrap(), 512);
         assert!(entries.next().is_none());
     }
+    #[test]
+    fn deleting_a_link_owner_keeps_names_that_are_not_utf8() {
+        let latin = |len: usize| [&vec![b'd'; len][..], b"/caf\xe9"].concat();
+        for len in [1, 120, 200] {
+            let mut writer = Builder::new(Vec::new());
+            append(&mut writer, "first", EntryType::Regular, b"data");
+            let mut bytes = writer.into_inner().unwrap();
+            bytes.truncate(2 * BLOCK);
+            let link = |path: &[u8], target: &[u8], out: &mut Vec<u8>| {
+                for (flag, value) in [(b'L', path), (b'K', target)] {
+                    if value.len() > 100 {
+                        let mut header = new_header(flag);
+                        set_path(&mut header, "././@LongLink");
+                        write_record(out, header, &Payload::Slice(value)).unwrap();
+                    }
+                }
+                let mut header = new_header(b'1');
+                let n = path.len().min(100);
+                header[..n].copy_from_slice(&path[..n]);
+                let n = target.len().min(100);
+                header[157..157 + n].copy_from_slice(&target[..n]);
+                write_record(out, header, &Payload::Slice(&[])).unwrap();
+            };
+            let (first, last) = (latin(len), latin(len + 1));
+            link(b"second", b"first", &mut bytes);
+            link(&first, b"second", &mut bytes);
+            link(b"alias", &first, &mut bytes);
+            link(&last, b"alias", &mut bytes);
+            bytes.extend([0; 2 * BLOCK]);
+
+            let paths = |bytes: &[u8]| -> Vec<(Vec<u8>, Option<Vec<u8>>)> {
+                let mut archive = Archive::new(bytes);
+                let entries = archive.entries().unwrap().map(|entry| {
+                    let entry = entry.unwrap();
+                    let link = entry.link_name_bytes().map(|link| link.into_owned());
+                    (entry.path_bytes().into_owned(), link)
+                });
+                entries.collect()
+            };
+            let mut tx = crate::Loader::from_bytes(bytes, "a.tar").edit().unwrap();
+            for name in ["first", "second", "alias"] {
+                tx.delete(name).unwrap();
+            }
+            let out = tx.commit_bytes().unwrap();
+            assert_eq!(paths(&out), [(first.clone(), None), (last, Some(first))]);
+        }
+    }
+
     #[test]
     fn deleting_a_tar_link_owner_keeps_its_surviving_links() {
         let mut builder = Builder::new(Vec::new());
