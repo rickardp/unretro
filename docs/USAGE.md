@@ -505,7 +505,7 @@ in [diskdoubler/README.md](diskdoubler/README.md).
   one whose resource fork is damaged only the data fork is listed. Forks that a single file
   or `DDA2` archive holds uncompressed under a file header have no checksum.
 - Split files are joined. Any part opens the set; the others are found beside it by the last
-  number in the name (`Name.1`, `Name.2`, `Name.dd.1.hqx`), on disk or in the parent
+  number in the name (`Name.1`, `Name.01`, `Name.dd.1.hqx`), on disk or in the parent
   container. The set has one entry, the joined file with its resource fork and Finder
   metadata, which is opened in turn if it is an archive. In a folder or archive with all
   parts, only the first one is listed. The parts may each be in BinHex, MacBinary or

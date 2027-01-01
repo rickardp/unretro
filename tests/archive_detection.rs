@@ -254,6 +254,29 @@ mod macintosh {
         }
     }
 
+    #[test]
+    fn a_split_file_with_padded_numbers_is_joined() {
+        let whole = b"eleven part";
+        let parts = split(whole, &[1; 11]);
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().to_str().unwrap().replace('\\', "/");
+        let path = |number: usize| folder.path().join(format!("Big.{number:02}"));
+        for (index, part) in parts.iter().enumerate() {
+            std::fs::write(path(index + 1), part).unwrap();
+        }
+        let (entries, report) = list(Loader::from_path(folder.path()));
+        assert_eq!(entries, [(format!("{root}/Big.01/Big"), whole.to_vec())]);
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        let (entries, _) = list(Loader::from_path(path(10)));
+        assert_eq!(entries, [(format!("{root}/Big.10/Big"), whole.to_vec())]);
+
+        std::fs::remove_file(path(1)).unwrap();
+        let (entries, report) = list(Loader::from_path(folder.path()));
+        assert_eq!(entries.len(), 10);
+        assert_eq!(report.diagnostics.len(), 1, "{:?}", report.diagnostics);
+        assert!(report.diagnostics[0].message.contains("part 1 of 11"));
+    }
+
     #[cfg(feature = "common")]
     #[test]
     fn a_split_file_is_joined_from_an_archive() {

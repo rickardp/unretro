@@ -105,21 +105,27 @@ fn number_in(path: &str, number: u32) -> Option<core::ops::Range<usize>> {
     None
 }
 
-// The name of part `wanted`, given that of part `own`, both counted from 0.
-fn part_name(path: &str, own: u16, wanted: u16) -> Option<String> {
-    let found = number_in(path, u32::from(own) + 1)?;
-    let digits = &path[found.clone()];
-    let width = if digits.starts_with('0') {
-        digits.len()
-    } else {
-        0
-    };
-    let number = u32::from(wanted) + 1;
-    Some(format!(
-        "{}{number:0width$}{}",
-        &path[..found.start],
-        &path[found.end..]
-    ))
+// The names that part `wanted` can have, given that of part `own`, both counted
+// from 0. Whether a set pads its numbers with zeros only shows in the short ones.
+fn part_names(path: &str, own: u16, wanted: u16) -> impl Iterator<Item = String> + '_ {
+    let found = number_in(path, u32::from(own) + 1);
+    found.into_iter().flat_map(move |found| {
+        let digits = &path[found.clone()];
+        let number = format!("{}", u32::from(wanted) + 1);
+        let shortest = if digits.starts_with('0') {
+            digits.len()
+        } else {
+            number.len()
+        };
+        let longest = digits.len().max(shortest);
+        (shortest..=longest).map(move |width| {
+            format!(
+                "{}{number:0>width$}{}",
+                &path[..found.start],
+                &path[found.end..]
+            )
+        })
+    })
 }
 
 // The name of the whole file: without the number and one separator.
@@ -141,12 +147,27 @@ pub(crate) type SetKey = (String, [u8; 38]);
 
 /// The set of `data`, found at `path`, if it is a part, bare or wrapped, and
 /// whether it is a later part.
-pub(crate) fn set_of(path: &str, data: &[u8]) -> Option<(SetKey, bool)> {
+pub(crate) fn set_of(
+    path: &str,
+    data: &[u8],
+    exists: &dyn Fn(&str) -> bool,
+) -> Option<(SetKey, bool)> {
     let own = head(data)?;
-    let first = part_name(path, index(&own), 0).unwrap_or_else(|| path.into());
+    let own_index = index(&own);
+    let first = if own_index == 0 {
+        path.into()
+    } else {
+        part_names(path, own_index, 0)
+            .find(|name| exists(name))
+            .unwrap_or_else(|| match number_in(path, u32::from(own_index) + 1) {
+                // The same for all parts, however their numbers are padded.
+                Some(found) => format!("{}{}", &path[..found.start], &path[found.end..]),
+                None => path.into(),
+            })
+    };
     let mut common = [0; 38];
     common.copy_from_slice(&own[4..42]);
-    Some(((first, common), index(&own) > 0))
+    Some(((first, common), own_index > 0))
 }
 
 /// Why the set that `data`, found at `path`, belongs to cannot be joined.
@@ -174,9 +195,11 @@ fn join(
     for wanted in 0..count {
         let number = u32::from(wanted) + 1;
         let mut result = Err(format!("part {number} of {count} is missing"));
+        let is_foreign = core::cell::Cell::new(false);
         let mut check = |part: &[u8]| {
             // The header first: a wrapped part of another set is not unpacked.
-            result = if head(part).is_some_and(|head| head[4..42] != own[4..42]) {
+            is_foreign.set(head(part).is_some_and(|head| head[4..42] != own[4..42]));
+            result = if is_foreign.get() {
                 Err(format!("part {number} of {count} belongs to another set"))
             } else {
                 body(part)
@@ -193,8 +216,12 @@ fn join(
         };
         if wanted == own_index {
             check(data);
-        } else if let Some(name) = part_name(path, own_index, wanted) {
-            siblings(&name, &mut check);
+        } else {
+            for name in part_names(path, own_index, wanted) {
+                if siblings(&name, &mut check) && !is_foreign.get() {
+                    break;
+                }
+            }
         }
         result?;
     }
@@ -350,10 +377,17 @@ pub(crate) mod tests {
 
     #[test]
     fn numbers_are_replaced_in_names() {
+        let part_name = |path: &str, own, wanted| part_names(path, own, wanted).next();
         assert_eq!(part_name("d.2/x.dd.1", 0, 9).unwrap(), "d.2/x.dd.10");
         assert_eq!(part_name("x.dd.1.hqx", 0, 1).unwrap(), "x.dd.2.hqx");
         assert_eq!(part_name("x.09", 8, 9).unwrap(), "x.10");
-        assert_eq!(part_name("x.10", 9, 0).unwrap(), "x.1");
+        let names = |path: &str, own, wanted| part_names(path, own, wanted).collect::<Vec<_>>();
+        assert_eq!(names("x.01", 0, 99), ["x.100"]);
+        assert_eq!(names("x.10", 9, 0), ["x.1", "x.01"]);
+        assert_eq!(names("x.10", 9, 10), ["x.11"]);
+        assert_eq!(names("x.010", 9, 0), ["x.001"]);
+        assert_eq!(names("x.100", 99, 0), ["x.1", "x.01", "x.001"]);
+        assert_eq!(names("x.100", 99, 9), ["x.10", "x.010"]);
         assert_eq!(
             part_name("ResEdit 2.1.1.dd.2", 1, 0).unwrap(),
             "ResEdit 2.1.1.dd.1"
@@ -386,7 +420,7 @@ pub(crate) mod tests {
             let opened = open(part, "p".into(), 1, &path, &siblings).unwrap();
             assert_eq!(opened.get_file("x"), Some(&whole[..]));
             assert_eq!(problem(&path, part, &siblings), None);
-            let ((first, _), is_later) = set_of(&path, part).unwrap();
+            let ((first, _), is_later) = set_of(&path, part, &|name| name == "d/x.1").unwrap();
             assert_eq!((first.as_str(), is_later), ("d/x.1", index > 0));
         }
         let error = |part: &[u8], siblings: &Siblings<'_>| {
@@ -412,6 +446,49 @@ pub(crate) mod tests {
             let why = error(&parts[0], &siblings);
             assert!(why.contains(message), "{why}");
         }
+    }
+
+    #[test]
+    fn padded_numbers_are_found_from_any_part() {
+        let whole = [7; 101];
+        let parts = split(&whole, 0, &[1; 101]);
+        for width in 1..=4 {
+            let name = |index: usize| format!("x.{:0width$}", index + 1);
+            let names: Vec<_> = (0..parts.len()).map(name).collect();
+            let find = |name: &str| names.iter().position(|other| other == name);
+            let mut keys = Vec::new();
+            for index in [0, 1, 8, 9, 98, 99, 100] {
+                let (path, part) = (&names[index], &parts[index]);
+                let siblings: &Siblings<'_> =
+                    &|name, take| find(name).map(|i| take(&parts[i])).is_some();
+                let opened = open(part, "p".into(), 1, path, siblings).unwrap();
+                assert_eq!(opened.get_file("x"), Some(&whole[..]), "{path}");
+                let set = set_of(path, part, &|name| find(name).is_some()).unwrap();
+                assert_eq!(set.0.0, names[0]);
+                if index > 0 {
+                    // All are reported as one set without its first part, too.
+                    keys.push(set_of(path, part, &|_| false).unwrap().0);
+                }
+            }
+            keys.dedup();
+            assert_eq!(keys.len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_set_without_padding_does_not_hide_one_with_it() {
+        let parts = split(&[7; 10], 0, &[1; 10]);
+        let mut other = parts[0].clone();
+        other[5] ^= 1;
+        let siblings = |name: &str, take: &mut dyn FnMut(&[u8])| {
+            let number = name.strip_prefix("x.").unwrap();
+            match number.len() {
+                1 => take(&other),
+                _ => take(&parts[number.parse::<usize>().unwrap() - 1]),
+            }
+            true
+        };
+        assert_eq!(problem("x.10", &parts[9], &siblings), None);
     }
 
     // Not even unpacked: a set can have thousands of parts.

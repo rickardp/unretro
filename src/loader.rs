@@ -1570,7 +1570,8 @@ where
                 // The parts of a split DiskDoubler file through the first one,
                 // if all are there and sound.
                 if let Some((set, is_later)) =
-                    split::set_of(&rel, entry.data).filter(|_| !container.is_opaque(entry))
+                    split::set_of(&rel, entry.data, &|name| container.has_file(name))
+                        .filter(|_| !container.is_opaque(entry))
                 {
                     let first = set.0.clone();
                     let known = split_sets.borrow().get(&set).copied();
