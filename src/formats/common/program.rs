@@ -27,7 +27,15 @@ pub(crate) fn mz_image_end(data: &[u8]) -> Option<usize> {
     (end >= 28 && end < data.len()).then_some(end)
 }
 
-// The same for a Windows program (NE or PE), whose MZ image is only a stub.
+// Whether a ZIP or 7z archive starts in `data`, which then owns what follows:
+// its stored members can look like the archive of the program.
+#[cfg(feature = "dos")]
+pub(crate) fn starts_other_archive(data: &[u8]) -> bool {
+    data.windows(6)
+        .any(|bytes| bytes.starts_with(b"PK\x03\x04") || bytes == b"7z\xBC\xAF\x27\x1C")
+}
+
+// `mz_image_end` for a Windows program (NE or PE), whose MZ image is only a stub.
 pub(crate) fn windows_image_end(data: &[u8]) -> Option<usize> {
     if !data.starts_with(b"MZ") {
         return None;

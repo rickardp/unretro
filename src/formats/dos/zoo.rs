@@ -10,7 +10,7 @@ use crate::compat::{FastMap, String, Vec, format, vec};
 use crate::error::{Error, Result};
 use crate::format::ContainerFormat;
 use crate::formats::amiga::lzh::{self, StreamEnd};
-use crate::formats::common::program::mz_image_end;
+use crate::formats::common::program::{mz_image_end, starts_other_archive};
 use crate::formats::common::{crc16, lzw};
 use crate::formats::members::{Member, MemberList, Members};
 use crate::{Metadata, Timestamp, sanitize_path_component};
@@ -70,7 +70,9 @@ fn self_extractor(data: &[u8]) -> Option<Place> {
     let end = mz_image_end(data)?;
     let near = end.saturating_sub(REACH)..=end + REACH;
     core::iter::once(end).chain(near).find_map(|start| {
-        if !has_tag(data, start.checked_add(TAG_AT)) {
+        if !has_tag(data, start.checked_add(TAG_AT))
+            || start > end && starts_other_archive(&data[end..start])
+        {
             return None;
         }
         let first = le32(data, start + 24)? as usize;

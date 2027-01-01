@@ -1162,7 +1162,7 @@ Requires the `dos` feature (`ContainerFormat::Arc`). The format is described in
   chain that breaks off behind an intact member is only accepted in a file named `.arc`, `.ark`, `.pak`, `.spk` or
   `.sdn`. FreeArc's `.arc` and Quake's `.pak` files are told apart by their content.
 - Self-extracting programs are recognized by an archive near the end of the program image,
-  or in the first 16 KiB of a file named `.com`.
+  or in the first 16 KiB of a file named `.com`, unless a ZIP or 7z archive starts before it.
 - Files can be added, replaced and deleted; see [editing ARC archives](#arc-archives-1).
 
 ## ZOO Archives

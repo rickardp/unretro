@@ -371,6 +371,43 @@ mod macintosh {
         );
     }
 
+    #[cfg(all(feature = "common", feature = "dos"))]
+    #[test]
+    fn a_first_stored_member_is_not_the_archive_of_a_program() {
+        // The size of the image: two blocks.
+        let program = |archive: &[u8]| {
+            let mut program = program(archive);
+            program[4] = 2;
+            program
+        };
+        let text = b"text".repeat(20);
+        for (path, format) in [
+            ("arc/small.arc", ContainerFormat::Arc),
+            ("zoo/type2.zoo", ContainerFormat::Zoo),
+        ] {
+            let inner = fixture(path);
+            let zip = stored_zip(&[("X.OLD", &inner), ("b", &text)]);
+            let data = program(&zip);
+            assert_eq!(
+                detect_format("x.exe", Some(&data)),
+                Some(ContainerFormat::Zip)
+            );
+            let (entries, _) = list(Loader::from_bytes(data, "x.exe"));
+            assert!(entries.contains(&("x.exe/b".to_string(), text.clone())));
+            let com = [&[0xE9; 900][..], &zip].concat();
+            assert_eq!(
+                detect_format("x.com", Some(&com)),
+                Some(ContainerFormat::Zip)
+            );
+
+            // A 7z archive starts with its header and the first stored file.
+            let header = fixture("7z/method-copy.7z")[..32].to_vec();
+            let data = program(&[header, inner.clone()].concat());
+            assert_ne!(detect_format("x.exe", Some(&data)), Some(format));
+            assert_eq!(detect_format("x.exe", Some(&program(&inner))), Some(format));
+        }
+    }
+
     #[cfg(feature = "dos")]
     #[test]
     fn a_sevenzip_program_is_not_taken_for_its_stuffit_x_member() {

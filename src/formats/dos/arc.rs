@@ -12,7 +12,7 @@ use crate::compat::{FastMap, String, Vec, format, vec};
 use crate::error::{Error, Result};
 use crate::format::ContainerFormat;
 use crate::formats::common::crc16;
-use crate::formats::common::program::mz_image_end;
+use crate::formats::common::program::{mz_image_end, starts_other_archive};
 use crate::formats::members::{Member, MemberList, Members};
 use crate::{Metadata, Timestamp, sanitize_path_component};
 
@@ -188,6 +188,7 @@ fn self_extractor(name: &str, data: &[u8]) -> Option<usize> {
         let found = core::iter::once(end)
             .chain(near)
             .find(|&at| starts_archive(data, at))
+            .filter(|&at| at <= end || !starts_other_archive(&data[end..at]))
             .or_else(|| {
                 let next = end + member(&data[end..], data.len() - end, false)?.0;
                 resume(data, next).map(|_| end)
@@ -202,7 +203,9 @@ fn self_extractor(name: &str, data: &[u8]) -> Option<usize> {
     if !has_extension(name, "com") {
         return None;
     }
-    (1..data.len().min(MAX_COM_STUB)).find(|&at| starts_archive(data, at))
+    (1..data.len().min(MAX_COM_STUB))
+        .find(|&at| starts_archive(data, at))
+        .filter(|&at| !starts_other_archive(&data[..at]))
 }
 
 // Decoded output allowed per input byte, on top of the budget floor.
