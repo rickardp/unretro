@@ -47,6 +47,9 @@ const MAX_NOTES: usize = 32;
 // A cylinder of zeros takes 25 bytes: 451 to 1 for double density disks and
 // files, 902 to 1 for high density.
 const OUTPUT_RATIO: u64 = 1024;
+// The same for the dictionary stage, which is far slower than runs. Runs are
+// taken out before it, so that whole disks stay well below this.
+const DICTIONARY_RATIO: u64 = 64;
 // The search for a last distance gets the budget of at most this much input:
 // 256 MiB, enough for all distances if the track that fails comes early.
 const MAX_SEARCH_INPUT: usize = 256 * 1024;
@@ -287,6 +290,7 @@ struct Reader<'a> {
     // What is held, and what is decoded including repeated tracks.
     output: OutputBudget,
     work: OutputBudget,
+    dictionary: OutputBudget,
     search: OutputBudget,
     searched: bool,
     // Whether any section has given a heavy distance.
@@ -309,6 +313,7 @@ impl<'a> Reader<'a> {
             text_decoder: Decoder::new(),
             output: budget(),
             work: budget(),
+            dictionary: OutputBudget::for_input(data.len(), DICTIONARY_RATIO),
             search: OutputBudget::for_input(data.len().min(MAX_SEARCH_INPUT), OUTPUT_RATIO),
             searched: false,
             distance_given: false,
@@ -416,7 +421,10 @@ impl<'a> Reader<'a> {
             }
             return;
         }
-        if self.work.charge(track.packed.work(), "DMS").is_err() {
+        let dictionary = track.packed.dictionary_work();
+        if self.work.charge(track.packed.work(), "DMS").is_err()
+            || self.dictionary.charge(dictionary, "DMS").is_err()
+        {
             if self.section.files {
                 self.section.file_problem = Some("it is not read in full".into());
             }

@@ -376,6 +376,41 @@ fn repeated_tracks_stay_within_the_budget() {
     assert!(problems.contains("size budget"), "{problems}");
 }
 
+// 16 zeros take no more input than 65,535 (section 13.5).
+fn free_matches(number: u16, intermediate: usize, size: usize) -> Vec<u8> {
+    let mut data = hex("00 40 00 00");
+    data.resize(80, 0);
+    track(number, &packed(6, 2, intermediate, &data, &vec![0; size]))
+}
+
+#[test]
+fn repeated_tracks_cannot_use_slow_modes_without_end() {
+    let data = [
+        archive_header(0, 1, 0),
+        free_matches(0, 65_535, 11_264).repeat(400),
+    ]
+    .concat();
+    // Within what the size of the output alone would allow.
+    assert!(400 * 65_535 < data.len() as u64 * OUTPUT_RATIO);
+    let container = open(&data);
+    assert_eq!(listing(&container), [("a.adf", 901_120)]);
+    let problems = container.problems.unwrap();
+    assert!(problems.contains("size budget"), "{problems}");
+}
+
+#[test]
+fn overwritten_disks_are_read_in_full() {
+    let mut data = archive_header(0, 1, 0);
+    for _ in 0..3 {
+        for number in 0..=MAX_CYLINDER {
+            data.extend(free_matches(number, 22_528, 22_528));
+        }
+    }
+    let container = open(&data);
+    assert_eq!(listing(&container), [("a.adf", 1_892_352)]);
+    assert_eq!(container.problems, None);
+}
+
 #[test]
 fn records_texts_and_problems_are_limited() {
     let text = track(0xFFFF, &packed(0, 0, 0, b"", b""));

@@ -33,10 +33,14 @@ impl Packed<'_> {
     }
 
     pub(super) fn work(&self) -> usize {
-        self.unpacked.max(match self.mode {
+        self.unpacked.max(self.dictionary_work())
+    }
+
+    pub(super) const fn dictionary_work(&self) -> usize {
+        match self.mode {
             2..=6 => self.intermediate,
             _ => 0,
-        })
+        }
     }
 
     // With what a track costs that has no output: its code tables, a reset,

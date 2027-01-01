@@ -1683,7 +1683,9 @@ System and Device-Masher System (versions 1.00 to 2.04). Read-only.
   and xDMS and the original programs reject them. It is searched for, and the report says that it was
   guessed.
 - Everything held may not exceed 1024 times the size of the archive (at least 16 MiB, at
-  most 4 GiB). At most 65,536 tracks are read, and 1024 texts for each disk or file.
+  most 4 GiB), and the data decoded by the modes from quick to heavy, before runs are expanded
+  and with repeated cylinders, not 64 times (at least 16 MiB); the rest is not read, and this
+  is reported. At most 65,536 tracks are read, and 1024 texts for each disk or file.
 - All findings are reported in one recoverable `ContainerEntriesSkipped` diagnostic.
 
 ## NeXT Disk Labels

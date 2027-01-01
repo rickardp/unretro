@@ -1172,7 +1172,11 @@ anyone can compute one.
 - **Repeated records.** A file can hold many thousands of records for
   the same track, or many empty sections. Limit the number of records
   (DECISION: 65,536) and of texts per section, and keep one image per
-  section instead of one buffer per record.
+  section instead of one buffer per record. Limit the sum of the
+  intermediate sizes too (DECISION: 64 times the size of the file, at
+  least 16 MiB): with items that cost no bits, tracks for one cylinder
+  otherwise take seconds for each megabyte. Runs are taken out before
+  the dictionary stage, so real disks are far from the limit.
 - **Malformed codes.** Check the counts of the two heavy tables before
   storing lengths, reject incomplete and oversubscribed codes and single
   symbols out of range, and never use a table that failed. A decoding
