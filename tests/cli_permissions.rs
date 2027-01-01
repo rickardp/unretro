@@ -336,3 +336,47 @@ fn forks_go_to_the_file_they_belong_to() {
         assert_eq!(std::fs::read(path).unwrap(), fork);
     }
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn only_a_container_extracted_whole_gets_its_fork() {
+    let fork = resource_fork();
+    let double = apple_double(&fork);
+    let testdata = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata");
+    let broken = std::fs::read(testdata.join("7z/encrypted-headers.7z")).unwrap();
+    let (empty, inner) = (zip(&[]), zip(&[member("text", b"text", 0o644)]));
+    let archive = tar(&[
+        member("plain", b"data", 0o644),
+        member("._plain", &double, 0o644),
+        member("empty.zip", &empty, 0o644),
+        member("._empty.zip", &double, 0o644),
+        member("in.zip", &inner, 0o644),
+        member("._in.zip", &double, 0o644),
+        member("broken.7z", &broken, 0o644),
+        member("._broken.7z", &double, 0o644),
+    ]);
+    let folder = TempDir::new().unwrap();
+    std::fs::write(folder.path().join("a.tar"), archive).unwrap();
+    let output = extract(folder.path(), "a.tar", "--preserve-resource-fork");
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{errors}");
+
+    let out = folder.path().join("out");
+    for (name, data) in [("plain", &b"data"[..]), ("broken.7z", &broken)] {
+        assert_eq!(contents(&out.join(name)), data);
+        let path = out.join(name).join("..namedfork/rsrc");
+        assert_eq!(std::fs::read(path).unwrap(), fork, "{name}");
+    }
+    assert!(!out.join("empty.zip").exists());
+    assert_eq!(contents(&out.join("in.zip/text")), b"text");
+    for name in ["empty.zip", "in.zip"] {
+        let message = format!("resource fork of '{name}' not written");
+        assert!(errors.contains(&message), "{errors}");
+    }
+
+    // The name of a container that is the target is no part of the paths.
+    std::fs::remove_dir_all(&out).unwrap();
+    let output = extract(folder.path(), "a.tar/in.zip", "--preserve-resource-fork");
+    assert!(output.status.success());
+    assert_eq!(std::fs::read_dir(&out).unwrap().count(), 1);
+}

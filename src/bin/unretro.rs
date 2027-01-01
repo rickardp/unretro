@@ -390,6 +390,7 @@ fn extract_files(
     let mut names = OutputNames::new(&output_root_path);
     let mut nonfatal_warnings: Vec<String> = Vec::new();
     let mut read_only = ReadOnlyFiles::default();
+    let mut opened_containers: HashSet<String> = HashSet::new();
 
     // Use from_virtual_path which handles prefix filtering automatically.
     // `All` rather than `Leaves`: raw resource forks and fork-only files are
@@ -422,6 +423,14 @@ fn extract_files(
                 && (is_target || below_target)
                 && !is_unread
                 && is_fork_only_file(entry);
+            // These give a folder, which can have no fork.
+            if options.preserve_resource_fork && (is_target || below_target) {
+                if is_container && !is_fork_file {
+                    opened_containers.insert(entry.path.to_string());
+                } else {
+                    opened_containers.remove(entry.path);
+                }
+            }
             // Ancestors of the target (and the target, if a container) are only
             // descended into.
             if !below_target && !(is_target && (!is_container || is_fork_file)) {
@@ -523,6 +532,20 @@ fn extract_files(
                         return Ok(VisitAction::Continue);
                     }
 
+                    // The fork of the archive itself has no extracted owner either.
+                    let is_opened = entry.is_root_resource_fork()
+                        || entry
+                            .path
+                            .strip_suffix("/..namedfork/rsrc")
+                            .is_some_and(|owner| opened_containers.contains(owner));
+                    if is_opened {
+                        nonfatal_warnings.push(format!(
+                            "resource fork of '{base_path}' not written: \
+                             only its contents were extracted"
+                        ));
+                        return Ok(VisitAction::Handled);
+                    }
+
                     let sanitized_base = match normalize_output_relative_path(base_path) {
                         Ok(path) => path,
                         Err(reason) => {
@@ -539,16 +562,6 @@ fn extract_files(
                         nonfatal_warnings.push(format!(
                             "skipped unsafe resource fork path '{}': resolved outside output root",
                             base_path
-                        ));
-                        return Ok(VisitAction::Handled);
-                    }
-
-                    // The contents of an opened archive are in a folder with
-                    // its name, which can have no fork.
-                    if fs::symlink_metadata(&out_base_path).is_ok_and(|meta| meta.is_dir()) {
-                        nonfatal_warnings.push(format!(
-                            "resource fork of '{base_path}' not written: \
-                             its contents were extracted to a folder"
                         ));
                         return Ok(VisitAction::Handled);
                     }

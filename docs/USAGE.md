@@ -2240,8 +2240,9 @@ the name or value, are reported as a non-fatal warning.
 Resource forks are not exploded into per-resource files next to their owner:
 
 - A fork attached to a file (`app/..namedfork/rsrc`) is written as the native fork of
-  `app` with `--preserve-resource-fork`, and skipped otherwise. If `app` is an archive that
-  was extracted to a folder of that name, the fork is left out with a non-fatal warning.
+  `app` with `--preserve-resource-fork`, and skipped otherwise. If `app` is a container that
+  was extracted to a folder of that name, or the archive named on the command line, the fork
+  is left out with a non-fatal warning. A container written whole gets its fork.
 - A bare resource-fork file or standalone AppleDouble file inside an archive or
   directory is written as the plain file it is.
 - Naming such a fork-only file as the archive (`xvf app.rsrc`) extracts its resources as
