@@ -135,11 +135,11 @@ pub(crate) const NESTING_RATIO: u64 = 64;
 pub(crate) const NESTING_OPEN_CHARGE: u64 = 4096;
 
 // Entries and opened containers are counted as well, as tiny ones use few
-// bytes. Unless they alias each other, each takes about a byte of the input or
-// more, however well that is compressed.
-const NESTING_STEPS_FLOOR: u64 = 1 << 18;
+// bytes. The floor is for solid archives of many equal files, which can take
+// much less than a byte each. Opening costs more than listing an entry.
+const NESTING_STEPS_FLOOR: u64 = 1 << 21;
 const NESTING_STEPS_PER_BYTE: u64 = 4;
-const NESTING_OPEN_STEPS: u64 = 4;
+const NESTING_OPEN_STEPS: u64 = 8;
 
 // Cumulative cap on the bytes that the containers of one input yield, at all
 // nesting levels together. Per-container budgets do not compose: a container
@@ -322,6 +322,13 @@ mod tests {
         });
         let steps = NESTING_STEPS_FLOOR + 10 * NESTING_STEPS_PER_BYTE;
         assert_eq!(opened.count() as u64, steps / (1 + NESTING_OPEN_STEPS));
+        // Equal small archives of 20 files each, in a solid archive.
+        let mut budget = NestingBudget::for_input(150_000);
+        for _ in 0..50_000 {
+            budget.spend_entry(0);
+            assert_eq!(budget.open(0), NestingCharge::Accepted);
+            (0..20).for_each(|_| budget.spend_entry(0));
+        }
         // An archive of as many as its size allows is not affected.
         let mut budget = NestingBudget::for_input(1 << 20);
         for _ in 0..1 << 19 {

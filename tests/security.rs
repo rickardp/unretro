@@ -653,7 +653,7 @@ fn test_v11_self_similar_volume_stops_at_the_budget() {
     assert_eq!(report.visited_leaves, 0);
     assert!(report.visited_containers > 14);
     assert!(
-        report.visited_containers < 350_000,
+        report.visited_containers < 500_000,
         "{}",
         report.visited_containers
     );
