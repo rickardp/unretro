@@ -34,13 +34,18 @@ const MAX_ENGINE_MEMBERS: u16 = 64;
 
 const OUT_OF_BOUNDS: &str = "has data outside the archive";
 
+// Checked before `size` is charged for, so that a damaged one costs nothing.
+fn check_size(packed: usize, size: usize) -> Decoded<()> {
+    if size as u64 > (packed as u64) * OUTPUT_RATIO + 518 {
+        return Err("declares an impossible size");
+    }
+    Ok(())
+}
+
 // Decodes a DCL stream whose output must have `size` bytes.
 fn explode_exact(packed: &[u8], size: usize) -> Decoded<Vec<u8>> {
     if packed.is_empty() && size == 0 {
         return Ok(Vec::new());
-    }
-    if size as u64 > (packed.len() as u64) * OUTPUT_RATIO + 518 {
-        return Err("declares an impossible size");
     }
     let out = explode(packed, size)?;
     if out.len() != size {
@@ -255,16 +260,22 @@ impl<'a> FileRecord<'a> {
     }
 
     fn read_data(&self, volumes: &[Volume<'_>], listing: &mut Listing) -> Decoded<Vec<u8>> {
+        let stored = self.flags & FILE_STORED != 0;
+        if stored && self.size != self.packed {
+            return Err("is stored, but declares two sizes");
+        }
+        check_size(self.packed, self.size)?;
+        let present = volumes.iter().map(|volume| volume.data.len() as u64);
+        if self.packed as u64 > present.sum() {
+            return Err(OUT_OF_BOUNDS);
+        }
         // Charged ahead of decoding, since records can share their data.
         listing.charge(self.packed.saturating_add(self.size))?;
         let packed = self.collect(volumes)?;
-        if self.flags & FILE_STORED == 0 {
-            return explode_exact(&packed, self.size);
+        if stored {
+            return copy_of(&packed);
         }
-        if self.size != self.packed {
-            return Err("is stored, but declares two sizes");
-        }
-        copy_of(&packed)
+        explode_exact(&packed, self.size)
     }
 }
 
@@ -423,10 +434,13 @@ fn read_engine(data: &[u8], listing: &mut Listing) {
         };
         at = end;
         let path = clean_path(&decode_name(name));
-        let read = listing
-            .charge(packed.saturating_add(size))
-            .and_then(|()| slice(data, offset, packed).ok_or(OUT_OF_BOUNDS))
-            .and_then(|stream| explode_exact(stream, size));
+        let read = slice(data, offset, packed)
+            .ok_or(OUT_OF_BOUNDS)
+            .and_then(|stream| {
+                check_size(packed, size)?;
+                listing.charge(packed.saturating_add(size))?;
+                explode_exact(stream, size)
+            });
         match read {
             Ok(data) => listing.add(Member {
                 path,

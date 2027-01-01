@@ -212,3 +212,20 @@ fn only_later_volumes_are_deferred() {
     assert_eq!(volume_position("OTHER.3", &data, &has), None);
     assert_eq!(volume_position("SETUP.3", &data, &|_| false), None);
 }
+
+#[test]
+fn a_wrong_size_does_not_use_up_the_budget() {
+    let wrong = (crate::limits::BUDGET_FLOOR as u32 - 1).to_le_bytes();
+    for stored in [true, false] {
+        let mut data = library(b"", &[b"bad", b"good"], b"x");
+        let record = data.len() - (43 + 3) - (43 + 4);
+        data[record + 3..record + 7].copy_from_slice(&wrong);
+        if !stored {
+            data[record + 25..record + 27].copy_from_slice(&[0, 0]);
+        }
+        assert_eq!(paths(&data), ["p/good"]);
+        let skipped = open(&data).skipped_entries().unwrap();
+        let why = if stored { "two sizes" } else { "impossible" };
+        assert!(skipped.contains(why), "{skipped}");
+    }
+}
