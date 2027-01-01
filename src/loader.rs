@@ -1478,6 +1478,12 @@ where
     #[cfg(feature = "macintosh")]
     let split_sets =
         core::cell::RefCell::new(crate::compat::FastMap::<split::SetKey, bool>::default());
+    // By name, so that files which can be their first part are read once.
+    #[cfg(feature = "macintosh")]
+    let split_heads = core::cell::RefCell::new(crate::compat::FastMap::<
+        String,
+        Option<split::Header>,
+    >::default());
     #[cfg(feature = "macintosh")]
     let is_root_fork = is_root_container
         && matches!(
@@ -1610,7 +1616,16 @@ where
                     container.read_file(name).map(|part| take(&part)).is_some()
                 };
                 let exists = |name: &str| container.has_file(name);
-                if let Some((set, is_later)) = split::set_of(&rel, entry.data, &exists, &siblings)
+                let head_of = |name: &str| {
+                    let known = split_heads.borrow().get(name).copied();
+                    known.unwrap_or_else(|| {
+                        let part = container.read_file(name);
+                        let head = part.and_then(|part| split::head(&part));
+                        split_heads.borrow_mut().insert(name.into(), head);
+                        head
+                    })
+                };
+                if let Some((set, is_later)) = split::set_of(&rel, entry.data, &exists, &head_of)
                     .filter(|_| !container.is_opaque(entry))
                 {
                     let first = set.0.clone();

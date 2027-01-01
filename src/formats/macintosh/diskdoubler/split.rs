@@ -24,7 +24,7 @@ pub(super) fn is_part_header(data: &[u8]) -> bool {
     data.len() >= HEADER_LEN && data.starts_with(MAGIC) && data[90..94] == *MAGIC
 }
 
-type Header = [u8; HEADER_LEN];
+pub(crate) type Header = [u8; HEADER_LEN];
 
 fn header(data: &[u8]) -> Option<&Header> {
     data.first_chunk().filter(|head| is_part_header(&head[..]))
@@ -34,8 +34,8 @@ fn index(header: &Header) -> u16 {
     u16::from_be_bytes([header[42], header[43]])
 }
 
-// The header of a part, which may be wrapped, without unpacking all of it.
-fn head(data: &[u8]) -> Option<Header> {
+/// The header of a part, which may be wrapped, without unpacking all of it.
+pub(crate) fn head(data: &[u8]) -> Option<Header> {
     if data.starts_with(MAGIC) {
         return header(data).copied();
     }
@@ -151,7 +151,7 @@ pub(crate) fn set_of(
     path: &str,
     data: &[u8],
     exists: &dyn Fn(&str) -> bool,
-    siblings: &Siblings<'_>,
+    head_of: &dyn Fn(&str) -> Option<Header>,
 ) -> Option<(SetKey, bool)> {
     let own = head(data)?;
     let own_index = index(&own);
@@ -165,13 +165,8 @@ pub(crate) fn set_of(
             None => first,
             // Only the contents tell which one it is.
             Some(second) => {
-                let is_first = |name: &String| {
-                    let mut is_first = false;
-                    siblings(name, &mut |part| {
-                        is_first = head(part).is_some_and(|head| is_part_of(&head, &own, 0));
-                    });
-                    is_first
-                };
+                let is_first =
+                    |name: &String| head_of(name).is_some_and(|head| is_part_of(&head, &own, 0));
                 let mut others = core::iter::once(second).chain(names);
                 if is_first(&first) {
                     first
@@ -456,7 +451,7 @@ pub(crate) mod tests {
             assert_eq!(opened.get_file("x"), Some(&whole[..]));
             assert_eq!(problem(&path, part, &siblings), None);
             let ((first, _), is_later) =
-                set_of(&path, part, &|name| name == "d/x.1", &siblings).unwrap();
+                set_of(&path, part, &|name| name == "d/x.1", &|_| None).unwrap();
             assert_eq!((first.as_str(), is_later), ("d/x.1", index > 0));
         }
         let error = |part: &[u8], siblings: &Siblings<'_>| {
@@ -499,11 +494,11 @@ pub(crate) mod tests {
                     &|name, take| find(name).map(|i| take(&parts[i])).is_some();
                 let opened = open(part, "p".into(), 1, path, siblings).unwrap();
                 assert_eq!(opened.get_file("x"), Some(&whole[..]), "{path}");
-                let set = set_of(path, part, &|name| find(name).is_some(), siblings).unwrap();
+                let set = set_of(path, part, &|name| find(name).is_some(), &|_| None).unwrap();
                 assert_eq!(set.0.0, names[0]);
                 if index > 0 {
                     // All are reported as one set without its first part, too.
-                    keys.push(set_of(path, part, &|_| false, siblings).unwrap().0);
+                    keys.push(set_of(path, part, &|_| false, &|_| None).unwrap().0);
                 }
             }
             keys.dedup();
@@ -529,7 +524,12 @@ pub(crate) mod tests {
                     };
                     part.map(take).is_some()
                 };
-                let ((first, _), _) = set_of("x.10", &parts[9], &|_| true, &siblings).unwrap();
+                let head_of = |name: &str| {
+                    let mut found = None;
+                    siblings(name, &mut |part| found = head(part));
+                    found
+                };
+                let ((first, _), _) = set_of("x.10", &parts[9], &|_| true, &head_of).unwrap();
                 (first, problem("x.10", &parts[9], &siblings))
             };
             assert_eq!(problem_with(&parts), ("x.01".into(), None));
