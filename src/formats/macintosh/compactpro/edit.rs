@@ -307,6 +307,11 @@ fn encode_rle(p: &Payload<'_>, out: &mut dyn Write) -> Result<u32> {
         size: 0,
     };
     p.write_to(&mut sink)?;
+    // Other unpackers look at the byte after an 81 before they emit it.
+    if sink.previous == ESC1 {
+        sink.out.write_all(&[0])?;
+        sink.size += 1;
+    }
     u32::try_from(sink.size).map_err(|_| limit_error("CompactPro packed fork length"))
 }
 fn encode_fork(p: &Payload<'_>, compressed: bool, out: &mut dyn Write) -> Result<u32> {

@@ -546,6 +546,30 @@ mod tests {
         }
     }
 
+    // `unar` fails on a fork that ends in half an escape.
+    #[test]
+    fn a_last_escape_byte_is_followed_by_another() {
+        for (plain, coded) in [
+            (&b"a\x81"[..], &b"a\x81\0"[..]),
+            (b"\x81\x81", b"\x81\x81\0"),
+            (b"\x81\x82", b"\x81\x82\0"),
+            (b"\x81a", b"\x81a"),
+        ] {
+            let mut fork = Fork {
+                method: 8,
+                unpacked_len: plain.len() as u32,
+                ..Fork::default()
+            };
+            let variant = Variant {
+                run_length_only: true,
+                ..Variant::default()
+            };
+            let packed = pack(plain, &mut fork, variant, 84).unwrap();
+            assert_eq!(&packed[16..], coded);
+            assert_eq!(fork.unpack(&packed).unwrap(), plain);
+        }
+    }
+
     #[test]
     fn compressible_forks_shrink() {
         let text = b"It was a bright cold day in April. ".repeat(3000);
