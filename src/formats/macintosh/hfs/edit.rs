@@ -214,7 +214,7 @@ fn bare(bytes: &[u8], budget: &mut Budget, checksummed_udif: bool) -> Result<ima
     {
         return Err(unsupported());
     }
-    volume::Volume::open(bytes, range, budget).map(image::Forks::Volume)
+    volume::Volume::open(bytes, range, budget).map(|volume| image::Forks::Volume(Box::new(volume)))
 }
 
 #[cfg(test)]

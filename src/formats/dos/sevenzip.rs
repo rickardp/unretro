@@ -215,8 +215,8 @@ impl<'a> SevenZipContainer<'a> {
         let _ = in_pieces;
         Ok(Self {
             #[cfg(feature = "common")]
-            wrapped: Some(&listing)
-                .filter(|_| in_pieces)
+            wrapped: in_pieces
+                .then_some(&listing)
                 .and_then(|listing| wrapped::open(&data, listing, &prefix)),
             data,
             prefix,

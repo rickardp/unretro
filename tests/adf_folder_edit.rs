@@ -44,7 +44,7 @@ fn set_used(image: &mut [u8], bitmap: usize, block: usize) {
 
 /// An empty volume. Its bitmap follows the root block, or the root's cache.
 fn blank(dos: u8, blocks: usize) -> Vec<u8> {
-    let root = (blocks + 1) / 2;
+    let root = blocks.div_ceil(2);
     let mut image = vec![0; blocks * 512];
     image[..4].copy_from_slice(&[b'D', b'O', b'S', dos]);
     let cached = matches!(dos, 4 | 5);
@@ -120,7 +120,7 @@ struct Volume<'a> {
 }
 impl<'a> Volume<'a> {
     fn check(b: &'a [u8], blocks: usize) -> Self {
-        let root = (blocks + 1) / 2;
+        let root = blocks.div_ceil(2);
         let mut volume = Self {
             b,
             dos: b[3],

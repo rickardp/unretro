@@ -56,19 +56,19 @@ fn open_image(bytes: &[u8], budget: &mut Budget) -> Result<Image> {
 /// The editor of a decoded volume.
 pub(super) enum Forks {
     Fixed(FixedEditor),
-    Volume(Volume),
+    Volume(Box<Volume>),
 }
 impl Forks {
     fn boxed(self) -> Box<dyn ArchiveEditor> {
         match self {
             Self::Fixed(editor) => Box::new(editor),
-            Self::Volume(editor) => Box::new(editor),
+            Self::Volume(editor) => editor,
         }
     }
     fn editor(&self) -> &dyn ArchiveEditor {
         match self {
             Self::Fixed(editor) => editor,
-            Self::Volume(editor) => editor,
+            Self::Volume(editor) => &**editor,
         }
     }
     fn update(
