@@ -963,8 +963,10 @@ impl ArcEditor {
         let (date, dos_time) = match dated_load(member.risc_os) {
             Some(load) => {
                 let (load, execution) = risc_os_time(load, time)?;
-                header[29..33].copy_from_slice(&load.to_le_bytes());
-                header[33..37].copy_from_slice(&execution.to_le_bytes());
+                // Method 1 has no unpacked size before these.
+                let at = if member.method == 1 { 25 } else { 29 };
+                header[at..at + 4].copy_from_slice(&load.to_le_bytes());
+                header[at + 4..at + 8].copy_from_slice(&execution.to_le_bytes());
                 // The same clock, as far as it goes.
                 fields::dos(Timestamp::local(time.seconds)).unwrap_or_default()
             }

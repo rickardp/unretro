@@ -391,6 +391,34 @@ fn information_goes_with_its_member() {
     assert!(has(&bytes, b"Trimmed member.bin"));
 }
 
+// The header of method 81 is four bytes shorter.
+#[test]
+fn spark_dates_change_in_both_headers() {
+    let original = fixture(("arc", "small.spk"));
+    let time = Timestamp::utc(DAY);
+    for (name, fields) in [("Old", 25), ("Dir/Text", 29)] {
+        let mut tx = edit(&original, "small.spk");
+        tx.set_attributes(name, &FileAttributes::new().with_modified(time))
+            .unwrap();
+        let bytes = tx.commit_bytes().unwrap();
+        let after = list(&bytes, "small.spk");
+        assert_eq!(after.problems, 0);
+        assert_eq!(after.files[name].metadata.modified, Some(time), "{name}");
+
+        let stored = [name.rsplit('/').next().unwrap().as_bytes(), b"\0"].concat();
+        let start = position(&original, &stored) - 2;
+        // The DOS date, and the two addresses except for the file type.
+        let changed = [19..23, fields..fields + 1, fields + 4..fields + 8];
+        for (at, (old, new)) in original.iter().zip(&bytes).enumerate() {
+            let may_change = changed
+                .iter()
+                .any(|range| range.contains(&(at - start.min(at))));
+            assert!(old == new || (at >= start && may_change), "{name}: {at}");
+        }
+        assert_eq!(bytes.len(), original.len());
+    }
+}
+
 #[test]
 fn spark_folders_and_fields_are_kept() {
     let original = fixture(("arc", "small.spk"));
