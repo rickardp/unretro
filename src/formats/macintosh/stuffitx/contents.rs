@@ -89,17 +89,24 @@ impl Packed {
     }
 
     // The unpacked stream, if all that is stored about it agrees.
+    #[cfg(feature = "edit")]
     pub(super) fn unpack(
         &self,
         data: &[u8],
         limit: usize,
     ) -> core::result::Result<Vec<u8>, Problem> {
-        let (len, filter) = self.prepare(limit)?;
-        self.decode(data, len, filter)
+        self.unpack_counted(data, limit, &mut 0)
     }
 
-    // What `decode` needs, or why there is no use in trying.
-    fn prepare(&self, limit: usize) -> core::result::Result<(usize, Option<Filter>), Problem> {
+    // `made` becomes what to charge: after an error the bytes decoded up to
+    // there. It is never more than `limit`.
+    fn unpack_counted(
+        &self,
+        data: &[u8],
+        limit: usize,
+        made: &mut usize,
+    ) -> core::result::Result<Vec<u8>, Problem> {
+        *made = 0;
         if let Some(why) = &self.refused {
             return Err(why.clone());
         }
@@ -108,15 +115,7 @@ impl Packed {
             .ok()
             .filter(|&len| len <= limit)
             .ok_or("larger than the size limit")?;
-        Ok((len, self.filter.map(Filter::new).transpose()?))
-    }
-
-    fn decode(
-        &self,
-        data: &[u8],
-        len: usize,
-        filter: Option<Filter>,
-    ) -> core::result::Result<Vec<u8>, Problem> {
+        let filter = self.filter.map(Filter::new).transpose()?;
         let packed = self.stream.contents(data);
         if self.stored_checked && self.stream.checksum != Some(crc32(&packed)) {
             return Err("checksum mismatch".into());
@@ -127,7 +126,10 @@ impl Packed {
         let mut unpacked = if len == 0 {
             Vec::new()
         } else {
-            codecs::decode(self.method, &packed, input_limit).map_err(|error| match error {
+            let decoded = codecs::decode(self.method, &packed, input_limit, made);
+            // The input of a filter can be longer than its output.
+            *made = len.min(*made);
+            decoded.map_err(|error| match error {
                 CodecError::Corrupt(why) => Problem::from(format!("damaged data ({why})")),
                 CodecError::Unsupported(what) => format!("unsupported: {what}").into(),
                 CodecError::Limit => "longer than its stated length".into(),
@@ -139,6 +141,7 @@ impl Packed {
         if unpacked.len() != len {
             return Err("not of its stated length".into());
         }
+        *made = len;
         if self.checked && self.stream.checksum != Some(crc32(&unpacked)) {
             return Err("checksum mismatch".into());
         }
@@ -318,14 +321,17 @@ impl<'a> Contents<'a> {
             let Some(mut claimed) = claims.remove(&catalog.identifier) else {
                 continue;
             };
-            let data = match catalog.unpack(self.data, list.allowance().min(MAX_CATALOG)) {
+            let limit = list.allowance().min(MAX_CATALOG);
+            let mut made = 0;
+            let unpacked = catalog.unpack_counted(self.data, limit, &mut made);
+            list.charge(made)?;
+            let data = match unpacked {
                 Ok(data) => data,
                 Err(why) => {
                     list.note(|| format!("names and dates cannot be read: {why}"));
                     continue;
                 }
             };
-            list.charge(data.len())?;
             claimed.sort_unstable();
             let mut source = Records::new(&data);
             let mut number = 0;
@@ -418,22 +424,12 @@ impl<'a> Contents<'a> {
             if wanted.iter().all(|slot| slot.3.is_none()) {
                 continue;
             }
-            let prepared =
-                forks_fit(&stream, wanted).and_then(|()| stream.prepare(list.allowance()));
-            let unpacked = match prepared {
-                Ok((len, filter)) => {
-                    let unpacked = stream.decode(self.data, len, filter);
-                    if unpacked.is_err() {
-                        // The work is done all the same.
-                        list.charge(len)?;
-                    }
-                    unpacked
-                }
-                Err(why) => Err(why),
-            };
+            let mut made = 0;
+            let unpacked = forks_fit(&stream, wanted)
+                .and_then(|()| stream.unpack_counted(self.data, list.allowance(), &mut made));
+            list.charge(made)?;
             match unpacked {
                 Ok(data) => {
-                    list.charge(data.len())?;
                     let method = stream.method;
                     hand_out(data, wanted, list, |(at, part), data| {
                         files[at][part] = Content::Read(data, method);

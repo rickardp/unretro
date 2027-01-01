@@ -76,23 +76,27 @@ pub(crate) type Decoded = Result<Vec<u8>, CodecError>;
 // the method. Once `limit` bytes exist a missing or damaged end mark is no
 // error, as the checksum decides; one byte more is `CodecError::Limit`. So a
 // caller that knows the length passes it as the limit and compares the length
-// of the result.
-pub(crate) fn decode(method: Method, packed: &[u8], limit: usize) -> Decoded {
+// of the result. `made` becomes the number of bytes decoded, also if there is an
+// error.
+pub(crate) fn decode(method: Method, packed: &[u8], limit: usize, made: &mut usize) -> Decoded {
     let input = Input::new(packed);
     let mut out = Vec::new();
+    // Bytes of a sorted block that is not in `out` yet.
+    let mut pending = 0;
     let result = match method {
         Method::Stored => append(&mut out, packed, limit),
         Method::Brimstone => brimstone::decode(input, limit, &mut out).map(drop),
-        Method::Cyanide => cyanide::decode(input, limit, &mut out).map(drop),
+        Method::Cyanide => cyanide::decode(input, limit, &mut out, &mut pending).map(drop),
         Method::Darkhorse => darkhorse::decode(input, limit, &mut out).map(drop),
-        Method::Deflate => return deflate::decode(packed, limit),
-        Method::Blend => blend::decode(input, limit, &mut out),
+        Method::Deflate => deflate::decode(packed, limit, &mut out),
+        Method::Blend => blend::decode(input, limit, &mut out, &mut pending),
         Method::Scrambled => scrambled::decode(input, limit, &mut out),
-        Method::Iron => iron::decode(input, limit, &mut out),
+        Method::Iron => iron::decode(input, limit, &mut out, &mut pending),
         Method::Other(7) => Err(CodecError::Unsupported("JPEG recompression")),
         Method::Other(11) => Err(CodecError::Unsupported("PNG recompression")),
         Method::Other(_) => Err(CodecError::Unsupported("unknown compression method")),
     };
+    *made = out.len() + pending;
     match result {
         Err(CodecError::Corrupt(_)) if limit > 0 && out.len() == limit => Ok(out),
         Err(error) => Err(error),

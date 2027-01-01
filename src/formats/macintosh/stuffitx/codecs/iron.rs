@@ -312,6 +312,7 @@ pub(super) fn decode(
     mut input: Input<'_>,
     limit: usize,
     out: &mut Vec<u8>,
+    pending: &mut usize,
 ) -> Result<(), CodecError> {
     // Leaves the input behind the last bit read.
     fn advance(input: &mut Input<'_>, bits: &mut BitReader<'_>) -> Result<(), CodecError> {
@@ -351,10 +352,13 @@ pub(super) fn decode(
         }
         advance(&mut input, &mut bits)?;
         let mut coder = Coder::new(input)?;
-        read_block(&mut coder, &parameters, len, &mut sorted)?;
+        let block = read_block(&mut coder, &parameters, len, &mut sorted);
+        *pending = sorted.len();
+        block?;
         input = coder.input;
         let undo = if parameters.st4 { undo_st4 } else { undo_bwt };
         undo(&sorted, start as usize, out)?;
+        *pending = 0;
     }
 }
 

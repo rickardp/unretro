@@ -3,25 +3,24 @@
 use crate::compat::Vec;
 use crate::formats::common::inflate::inflate_wide;
 
-use super::{CodecError, Decoded};
+use super::CodecError;
 
 const WINDOW_BITS: u8 = 15;
 
-pub(super) fn decode(packed: &[u8], limit: usize) -> Decoded {
+pub(super) fn decode(packed: &[u8], limit: usize, out: &mut Vec<u8>) -> Result<(), CodecError> {
     let (&window_bits, stream) = packed
         .split_first()
         .ok_or(CodecError::Corrupt("deflate: no data"))?;
     if window_bits != WINDOW_BITS {
         return Err(CodecError::Unsupported("deflate with another window size"));
     }
-    let mut out = Vec::new();
-    let result = inflate_wide(stream, limit, &mut out);
+    let result = inflate_wide(stream, limit, out);
     if out.len() > limit {
         return Err(CodecError::Limit);
     }
     match result {
         Err(_) if out.len() < limit => Err(CodecError::Corrupt("deflate: damaged data")),
-        _ => Ok(out),
+        _ => Ok(()),
     }
 }
 
@@ -187,6 +186,11 @@ mod tests {
             .chunks(2)
             .map(|pair| u8::from_str_radix(core::str::from_utf8(pair).unwrap(), 16).unwrap())
             .collect()
+    }
+
+    fn decode(packed: &[u8], limit: usize) -> Result<Vec<u8>, CodecError> {
+        let mut out = Vec::new();
+        super::decode(packed, limit, &mut out).map(|()| out)
     }
 
     // codec-vectors.md, M1 to M3.

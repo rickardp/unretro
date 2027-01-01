@@ -35,6 +35,10 @@ fn vector(name: &str) -> Vector {
     vectors().into_iter().find(|v| v.name == name).unwrap()
 }
 
+fn decode(method: Method, packed: &[u8], limit: usize) -> Decoded {
+    super::decode(method, packed, limit, &mut 0)
+}
+
 fn is_corrupt(result: &Decoded) -> bool {
     matches!(result, Err(CodecError::Corrupt(_)))
 }
@@ -70,10 +74,15 @@ fn the_limit_holds() {
 fn every_byte_is_needed() {
     // The scrambled store has no end mark.
     for v in vectors().iter().filter(|v| v.method != Method::Scrambled) {
+        let mut made = 0;
         for len in 0..v.packed.len() {
-            let result = decode(v.method, &v.packed[..len], v.size + 1000);
+            let before = made;
+            let result = super::decode(v.method, &v.packed[..len], v.size + 1000, &mut made);
             assert!(is_corrupt(&result), "{} cut to {len}", v.name);
+            assert!((before..=v.size).contains(&made), "{} cut to {len}", v.name);
         }
+        // Nothing is taken from a stored block that is cut off.
+        assert!(made >= v.size / 2 || v.name == "m3.bin", "{}", v.name);
     }
 }
 

@@ -445,8 +445,9 @@ Requires the `macintosh` feature (`ContainerFormat::StuffItX`). The format is de
   store with images.
 - Symbolic links are listed as files that hold the path of their target.
 - Limits: the files of one archive may together unpack to at most 1024 times its length, at
-  least 16 MiB and at most 4 GiB. At most about a million files and folders are listed, and
-  sorted blocks (Cyanide, Iron) above 64 MiB are refused.
+  least 16 MiB and at most 4 GiB. Damaged streams and catalogs count with what was unpacked of
+  them, not with the length they state. At most about a million files and folders are listed,
+  and sorted blocks (Cyanide, Iron) above 64 MiB are refused.
 - The text-encoded variant (`StuffIt?`) is recognized but not supported.
 - StuffIt X archives [can be edited](#editing-stuffit-x-archives), also inside MacBinary, BinHex and
   AppleSingle files.

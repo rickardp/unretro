@@ -261,6 +261,7 @@ pub(super) fn decode<'a>(
     mut input: Input<'a>,
     limit: usize,
     out: &mut Vec<u8>,
+    pending: &mut usize,
 ) -> Result<Input<'a>, CodecError> {
     // A block size that nothing depends on.
     input.byte()?;
@@ -284,9 +285,12 @@ pub(super) fn decode<'a>(
             return Err(TOO_LARGE);
         }
         let mut coder = CarryCoder::new(input)?;
-        read_block(&mut coder, len, count, &mut sorted)?;
+        let block = read_block(&mut coder, len, count, &mut sorted);
+        *pending = sorted.len();
+        block?;
         input = coder.input;
         undo_bwt(&sorted, start, out)?;
+        *pending = 0;
     }
 }
 

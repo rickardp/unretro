@@ -404,6 +404,66 @@ fn a_wrong_length_does_not_hide_other_files() {
     }
 }
 
+// What a stream states to unpack to is not used up if it ends early.
+#[test]
+fn only_decoded_bytes_of_a_failed_stream_count() {
+    let len = crate::limits::BUDGET_FLOOR - 64;
+    let mut list = Writer::default();
+    list.entry(2, 2, 0, 0);
+    list.entry(2, 3, 0, 1);
+    list.catalog(1, &["a", "b"]);
+    list.fork(2, 0, 20, 0, len);
+    list.fork(3, 0, 21, 0, 2);
+    list.element(1, &[(1, 20), (5, len)], &[]);
+    list.stream(b"ok");
+    list.stream(b"");
+    list.data(21, b"ok");
+    list.element(0, &[], &[]);
+    let members = read(&list.archive());
+    assert_eq!(files(&members), pairs(&[("b", b"ok")]));
+    assert!(members.skipped_entries().unwrap().contains("'a'"));
+}
+
+// Each catalog takes what it decodes from the allowance of the next ones.
+#[test]
+#[cfg(feature = "edit")]
+fn failed_catalogs_count() {
+    use codecs::{Method, encode};
+
+    const LEN: usize = 100_000;
+    for (method, key) in [
+        (Method::Brimstone, 0),
+        (Method::Cyanide, 1),
+        (Method::Darkhorse, 2),
+        (Method::Deflate, 3),
+        (Method::Blend, 4),
+        (Method::Iron, 6),
+    ] {
+        let packed = encode(method, &[], &[0; LEN]).unwrap();
+        let left = |count: u64| {
+            let mut writer = Writer::default();
+            for at in 1..=count {
+                writer.element(2, &[(1, at), (6, at)], &[]);
+                // One byte more than there is.
+                writer.element(5, &[(1, at), (5, LEN as u64 + 1)], &[(1, key)]);
+                writer.stream(&packed);
+                writer.stream(b"");
+            }
+            writer.element(0, &[], &[]);
+            let mut members = MemberList::new("StuffIt X", 0, BUDGET_RATIO);
+            Contents::read(&writer.bytes, &mut BitReader::new(&writer.bytes))
+                .deliver(&mut members, None)
+                .unwrap();
+            members.allowance()
+        };
+        let used = left(1) - left(4);
+        assert!(
+            (3 * LEN..3 * LEN + 2000).contains(&used),
+            "{method:?} {used}"
+        );
+    }
+}
+
 #[test]
 fn unknown_names_and_folders() {
     let mut list = Writer::default();

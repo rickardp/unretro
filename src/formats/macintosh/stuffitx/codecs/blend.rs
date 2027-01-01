@@ -12,6 +12,7 @@ pub(super) fn decode(
     mut input: Input<'_>,
     limit: usize,
     out: &mut Vec<u8>,
+    pending: &mut usize,
 ) -> Result<(), CodecError> {
     loop {
         match input.byte()? {
@@ -36,7 +37,7 @@ pub(super) fn decode(
                 Ok(input)
             }),
             1 => darkhorse::decode(input, end, out),
-            2 => cyanide::decode(input, end, out),
+            2 => cyanide::decode(input, end, out, pending),
             3 => brimstone::decode(input, end, out),
             _ => return Err(CodecError::Corrupt("blend: bad mode")),
         };
