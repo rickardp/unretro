@@ -330,9 +330,11 @@ pub struct VisitReport {
     pub lost_entries: usize,
     // Bytes that `empty_directories` may still grow by; None once it was full.
     empty_directory_budget: Option<usize>,
-    // Entries the visitor got as files, and failures that can have kept others
-    // from it, reported or not.
+    // Entries with data the visitor got as files, and failures that can have
+    // kept others from it, reported or not.
     delivered: usize,
+    // The last file without data.
+    last_empty: String,
     losses: usize,
 }
 
@@ -382,12 +384,28 @@ impl VisitReport {
         }
     }
 
-    const fn record_visited_entry(&mut self, is_container: bool) {
+    fn record_visited_entry(&mut self, entry: &Entry<'_>, is_container: bool) {
         self.visited_entries += 1;
         if is_container {
             self.visited_containers += 1;
         } else {
             self.visited_leaves += 1;
+            if entry.data.is_empty() {
+                self.last_empty.clear();
+                self.last_empty.push_str(entry.path);
+            } else {
+                self.delivered += 1;
+            }
+        }
+    }
+
+    // The visitor may have dropped a raw fork, which is all there is of a file
+    // without other data.
+    fn record_handled_container(&mut self, path: &str) {
+        if path
+            .strip_suffix("/..namedfork/rsrc")
+            .is_none_or(|owner| owner == self.last_empty)
+        {
             self.delivered += 1;
         }
     }
@@ -742,7 +760,7 @@ impl Loader {
     }
 
     // For the CLI: with `EntryType::All`, a container that was not opened or
-    // gave nothing but errors is visited a second time, as the file it is.
+    // gave nothing but errors and empty files is visited a second time, as the file it is.
     // `Entry::is_unread_container` tells the visits apart.
     #[doc(hidden)]
     #[must_use]
@@ -1190,7 +1208,7 @@ impl Loader {
                         }
                     }
 
-                    report.record_visited_entry(false);
+                    report.record_visited_entry(e, false);
                     let mut entry = Entry::new(e.path, e.container_path, e.data);
                     entry.metadata = e.metadata;
                     entry.container_format = e.container_format;
@@ -1387,10 +1405,10 @@ where
             }
             let path = inner.prefix().to_string();
             if options.wrapped == WrappedArchives::Announced {
-                report.record_visited_entry(true);
                 let mut entry = Entry::new(&path, &prefix, &[])
                     .with_metadata(&metadata)
                     .with_container_format(inner.info().format);
+                report.record_visited_entry(&entry, true);
                 entry.omitted = Some(len.unwrap_or(0));
                 if visitor(&entry)? != VisitAction::Continue {
                     return Ok(());
@@ -1759,15 +1777,11 @@ where
 
         // Call visitor if appropriate, with container_format set for containers.
         let recurse = if should_visit {
-            report.record_visited_entry(is_container);
+            report.record_visited_entry(entry, is_container);
             match visitor(&visited) {
                 Ok(action) => {
-                    // The visitor may have dropped a raw fork.
-                    if action == VisitAction::Handled
-                        && is_container
-                        && !entry.path.ends_with("/..namedfork/rsrc")
-                    {
-                        report.delivered += 1;
+                    if action == VisitAction::Handled && is_container {
+                        report.record_handled_container(entry.path);
                     }
                     action == VisitAction::Continue
                 }
@@ -1980,7 +1994,7 @@ where
                 .empty_directories
                 .truncate(progress.empty_directories);
             visited.unread_container = true;
-            report.record_visited_entry(false);
+            report.record_visited_entry(&visited, false);
             if let Err(err) = visitor(&visited) {
                 visitor_error = Some(err);
                 return Err(visitor_error_sentinel());
@@ -2003,9 +2017,14 @@ where
                 let rsrc_entry = Entry::new(&rsrc_path, entry.container_path, &rsrc)
                     .with_container_format(ContainerFormat::ResourceFork);
                 let recurse = if matches!(entry_types, EntryType::Containers | EntryType::All) {
-                    report.record_visited_entry(true);
+                    report.record_visited_entry(&rsrc_entry, true);
                     match visitor(&rsrc_entry) {
-                        Ok(action) => action == VisitAction::Continue,
+                        Ok(action) => {
+                            if action == VisitAction::Handled {
+                                report.record_handled_container(&rsrc_path);
+                            }
+                            action == VisitAction::Continue
+                        }
                         Err(err) => {
                             visitor_error = Some(err);
                             return Err(visitor_error_sentinel());
@@ -2056,7 +2075,7 @@ where
                 {
                     let mut visited = rsrc_entry;
                     visited.unread_container = true;
-                    report.record_visited_entry(false);
+                    report.record_visited_entry(&visited, false);
                     if let Err(err) = visitor(&visited) {
                         visitor_error = Some(err);
                         return Err(visitor_error_sentinel());
@@ -2142,7 +2161,7 @@ where
             let mut entry = Entry::new(&part.path, &part.container_path, &data);
             entry.metadata = part.metadata.as_ref();
             entry.unread_container = true;
-            report.record_visited_entry(false);
+            report.record_visited_entry(&entry, false);
             visitor(&entry)?;
         }
     }
@@ -2199,7 +2218,8 @@ impl Progress {
         }
     }
 
-    // Whether entries were lost since then, and none reached the visitor.
+    // Whether entries were lost since then, and none with data reached the
+    // visitor.
     const fn is_only_loss(&self, report: &VisitReport) -> bool {
         report.delivered == self.delivered && report.losses > self.losses
     }

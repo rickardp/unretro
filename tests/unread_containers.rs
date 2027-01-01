@@ -262,6 +262,31 @@ fn every_file_of_an_unreadable_set_is_extracted() {
     }
 }
 
+/// Stored, with a checksum that does not match.
+fn damaged_member(archive: &mut [u8], data: &[u8]) {
+    let at = archive.windows(data.len()).position(|it| it == data);
+    archive[at.unwrap()] ^= 1;
+}
+
+#[test]
+fn empty_files_do_not_make_up_for_lost_ones() {
+    let mut inner = zip(&[("empty", b""), ("lost", b"to be damaged")]);
+    damaged_member(&mut inner, b"to be damaged");
+    let hollow = zip(&[("empty", b"")]);
+    let archive = zip(&[("x.zip", &inner), ("y.zip", &hollow)]);
+    let run = Extraction::of(&archive, &[]);
+    assert!(run.output.status.success(), "{}", run.errors());
+    let files = [
+        ("x.zip/empty", b"".as_slice()),
+        ("x.2.zip", &inner),
+        ("y.zip/empty", b""),
+    ];
+    assert_eq!(run.files(), expected(&files));
+    let (found, _) = leaves(Loader::from_bytes(archive, "a.zip"));
+    let paths: Vec<&str> = found.iter().map(|(path, ..)| &path[6..]).collect();
+    assert_eq!(paths, ["x.zip/empty", "x.zip", "y.zip/empty"]);
+}
+
 #[cfg(unix)]
 #[test]
 fn a_container_extracted_whole_keeps_its_mode() {

@@ -106,10 +106,10 @@ Loader::from_path("large.img")
 - `EntryType::Containers`: only detected containers.
 - `EntryType::All`: both containers and leaves.
 
-A nested container cannot be read if it does not open, or if it opens and everything in it
-is left out with a diagnostic: a damaged or encrypted archive, or an unsupported variant.
-Files of a multi-volume set that cannot be read are each visited like this, with one
-diagnostic for the set.
+A nested container cannot be read if it does not open, or if it opens and everything with
+data in it is left out with a diagnostic: a damaged or encrypted archive, or an unsupported
+variant. Empty files in it are visited besides. Files of a multi-volume set that cannot be
+read are each visited like this, with one diagnostic for the set.
 `EntryType::Leaves` visits it as the file it is, with `container_format` set, so that a
 visitor that collects leaves does not lose its data. Containers that open and are empty are
 not visited by it, nor are those below the maximum depth. `EntryType::All` has visited the
@@ -2230,9 +2230,10 @@ Files recognised as containers, including installers (`setup.exe`, `.msi`, `.pkg
 extracted as folders of their contents; the original file is not written. In Rust, return
 `VisitAction::Handled` to keep one whole.
 
-A nested container that cannot be opened, or of which nothing can be read (encrypted,
+A nested container that cannot be opened, or of which no data can be read (encrypted,
 damaged, an unsupported variant, below the maximum depth or beyond the size budget), is
-written as the original file, and the reason is a warning. If only some of its files cannot
+written as the original file, and the reason is a warning. Empty files in it are extracted
+as well, and a resource fork of an empty file counts as data. If only some of its files cannot
 be read, the others are extracted and the warning says what was left out. The first five
 warnings are shown with the number of the others; `--verbose` shows all.
 

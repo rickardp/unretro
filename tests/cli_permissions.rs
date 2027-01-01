@@ -382,3 +382,21 @@ fn only_a_container_extracted_whole_gets_its_fork() {
     assert!(output.status.success());
     assert_eq!(std::fs::read_dir(&out).unwrap().count(), 1);
 }
+
+#[test]
+fn a_file_with_only_a_fork_counts_as_read() {
+    let sidecar = apple_double(&resource_fork());
+    let mut inner = zip(&[
+        member("app", b"", 0o644),
+        member("._app", &sidecar, 0o644),
+        member("lost", b"to be damaged", 0o644),
+    ]);
+    let at = inner.windows(5).position(|it| it == b"to be").unwrap();
+    inner[at] ^= 1;
+    let archive = zip(&[member("x.zip", &inner, 0o644)]);
+    let dir = TempDir::new().unwrap();
+    std::fs::write(dir.path().join("a.zip"), archive).unwrap();
+    let output = extract(dir.path(), "a.zip", "--verbose");
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"out/x.zip/app\n");
+}

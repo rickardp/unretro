@@ -122,7 +122,7 @@ a multi-part set and the track files of a cue sheet, which `walk` shows as one c
 are all listed.
 
 `Loader` iteration yields files only. A nested container that could not be opened, or of
-which nothing could be read, is yielded as the file it is, besides the warning.
+which no data could be read, is yielded as the file it is, besides the warning.
 
 ## Loader Construction Rules
 
