@@ -919,6 +919,37 @@ fn a_tree_grows_by_less_than_a_clump_where_that_would_break_it_up() {
 }
 
 #[test]
+fn a_tree_grows_over_set_map_bits_behind_its_last_node() {
+    let volume = format(1600, 512, 12);
+    let map = (u16_at(&volume, 1024 + 28) + 12) * 512 + 248;
+    let names: Vec<_> = (0..250)
+        .map(|i| format!("a rather long name {i:03}"))
+        .collect();
+    for end in [4, 256] {
+        let mut image = volume.clone();
+        image[map + 1] |= 0x0f;
+        image[map + 2..map + end].fill(0xff);
+        for part in [&names[..60], &names[60..]] {
+            image = commit(&image, |tx| {
+                for name in part {
+                    tx.add(name, b"").unwrap();
+                }
+            });
+        }
+        // The audit wants no bits behind the last node.
+        let total = u32_at(&image, map - 248 + 36);
+        assert!(total > 32);
+        for i in total..2048 {
+            let bit = 0x80 >> (i % 8);
+            assert_eq!(image[map + i / 8] & bit != 0, i < end * 8);
+            image[map + i / 8] &= !bit;
+        }
+        let files = names.iter().map(|name| (name.clone(), Vec::new()));
+        check(&image, &files.collect());
+    }
+}
+
+#[test]
 fn bad_blocks_and_lost_blocks_stay_in_place() {
     // Blocks that nothing owns but the bitmap marks.
     let mut image = format(400, 512, 4);

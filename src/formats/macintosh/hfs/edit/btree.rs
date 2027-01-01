@@ -442,7 +442,7 @@ impl<'a> Tree<'a> {
         for leaf in &leaves {
             ids.push(match leaf.id {
                 Some(id) => id,
-                None => self.allocate(),
+                None => self.allocate()?,
             });
         }
         for (i, leaf) in leaves.into_iter().enumerate() {
@@ -654,7 +654,8 @@ impl<'a> Tree<'a> {
         let mut height = usize::from(!below.is_empty());
         for level in plan {
             height += 1;
-            let ids: Vec<_> = level.iter().map(|_| self.allocate()).collect();
+            let ids = level.iter().map(|_| self.allocate());
+            let ids = ids.collect::<Result<Vec<_>>>()?;
             let mut children = below.into_iter();
             for (i, mut rows) in level.into_iter().enumerate() {
                 for (row, child) in rows.iter_mut().zip(children.by_ref()) {
@@ -696,23 +697,24 @@ impl<'a> Tree<'a> {
     }
 
     // `apply` makes sure that a node is free.
-    fn allocate(&mut self) -> usize {
-        while self.used(self.next) {
-            self.next += 1;
-        }
-        self.mark(self.next, true);
-        self.next
+    fn allocate(&mut self) -> Result<usize> {
+        let id = (self.next..self.total)
+            .find(|&id| !self.used(id))
+            .ok_or_else(invalid)?;
+        self.mark(id, true);
+        self.next = id;
+        Ok(id)
     }
 
     // Take the nodes that the file got, and map nodes for them if needed.
     fn extend(&mut self, len: usize) -> Result<()> {
-        let mut id = self.total;
+        let old = self.total;
+        let mut id = old;
         let total = len / self.size;
         if total <= id {
             return Err(invalid());
         }
         self.bytes.to_mut().resize(total * self.size, 0);
-        self.free += total - id;
         self.total = total;
         // The blocks can hold old data.
         self.dirty.extend(id..total);
@@ -735,6 +737,11 @@ impl<'a> Tree<'a> {
                 .push(id * self.size + DESCRIPTOR..id * self.size + end);
             maps.push(id);
             id += 1;
+        }
+        // The map can have had bits set behind the last node. This also counts
+        // the new nodes as free.
+        for id in old..total {
+            self.mark(id, false);
         }
         for id in maps {
             self.mark(id, true);
