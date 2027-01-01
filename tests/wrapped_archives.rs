@@ -114,6 +114,46 @@ fn damage_rejects_a_large_file_in_every_mode() {
     }
 }
 
+// Files that look like the volumes of several sets are read a second time,
+// without going back and forth between the sets.
+#[cfg(all(feature = "dos", feature = "edit"))]
+#[test]
+fn many_small_volumes_in_a_large_archive_are_all_listed() {
+    let mut seed = 1_u32;
+    let filler: Vec<u8> = core::iter::repeat_with(|| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 24) as u8
+    })
+    .take(6 << 20)
+    .collect();
+    for (sets, volumes, interleaved) in [(2, 300, false), (200, 3, true)] {
+        let encoder = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::best());
+        let mut out = tar::Builder::new(encoder);
+        let mut add = |name: String, data: &[u8]| {
+            let mut header = tar::Header::new_ustar();
+            header.set_size(data.len() as u64);
+            header.set_mode(0o644);
+            out.append_data(&mut header, name, data).unwrap();
+        };
+        let (outer, inner) = if interleaved {
+            (volumes, sets)
+        } else {
+            (sets, volumes)
+        };
+        add("filler".into(), &filler);
+        for a in 0..outer {
+            for b in 0..inner {
+                let (set, volume) = if interleaved { (b, a) } else { (a, b) };
+                add(format!("v{set}.7z.{volume:03}"), b"small");
+            }
+            add(format!("filler{a}"), &filler);
+        }
+        let packed = out.into_inner().unwrap().finish().unwrap();
+        let (files, _, _) = visit(Loader::from_bytes(packed, "a.tar.bz2"), EntryType::Leaves);
+        assert_eq!(files.len(), sets * volumes + outer + 1);
+    }
+}
+
 // A 7z archive with one stored file.
 #[cfg(feature = "dos")]
 fn seven(name: &str, data: &[u8]) -> Vec<u8> {

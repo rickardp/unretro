@@ -1224,6 +1224,36 @@ struct DeferredVolume {
     position: usize,
 }
 
+// By position. Where that goes back in the container more often than reading
+// one set after the other, files that only differ in their extension stay
+// together: going back in a compressed archive decodes it again.
+#[cfg(feature = "dos")]
+fn in_reading_order(volumes: Vec<DeferredVolume>) -> Vec<DeferredVolume> {
+    fn stem(path: &str) -> &str {
+        let name = last_path_component(path);
+        name.rfind('.')
+            .map_or(path, |dot| &path[..path.len() - name.len() + dot])
+    }
+    let steps_back = |order: &[usize]| order.windows(2).filter(|pair| pair[0] > pair[1]).count();
+    // The lowest position, and which set came first.
+    let mut sets = crate::compat::FastMap::<&str, (usize, usize)>::default();
+    for (i, held) in volumes.iter().enumerate() {
+        let set = sets
+            .entry(stem(&held.relative))
+            .or_insert((held.position, i));
+        set.0 = set.0.min(held.position);
+    }
+    let mut order: Vec<usize> = (0..volumes.len()).collect();
+    order.sort_by_key(|&i| (volumes[i].position, &volumes[i].path));
+    let mut by_set = order.clone();
+    by_set.sort_by_key(|&i| sets[stem(&volumes[i].relative)]);
+    if steps_back(&by_set) < steps_back(&order) {
+        order = by_set;
+    }
+    let mut volumes: Vec<_> = volumes.into_iter().map(Some).collect();
+    order.iter().filter_map(|&i| volumes[i].take()).collect()
+}
+
 #[cfg(feature = "dos")]
 struct MultipartContainer {
     inner: Box<dyn Container>,
@@ -1936,12 +1966,8 @@ where
             visitor_failed |= result.is_err();
             result
         });
-        let mut deferred = core::mem::take(&mut *deferred_volumes.borrow_mut());
-        deferred.sort_by(|a, b| {
-            a.position
-                .cmp(&b.position)
-                .then_with(|| a.path.cmp(&b.path))
-        });
+        let deferred = core::mem::take(&mut *deferred_volumes.borrow_mut());
+        let deferred = in_reading_order(deferred);
         for held in deferred {
             if visitor_failed {
                 break;
