@@ -196,14 +196,23 @@ fn join(
     let mut left = total;
     for wanted in 0..count {
         let number = u32::from(wanted) + 1;
-        let mut result = Err(format!("part {number} of {count} is missing"));
-        let is_foreign = core::cell::Cell::new(false);
+        let mut result = None;
+        let is_found = core::cell::Cell::new(false);
         let mut check = |part: &[u8]| {
-            // The header first: a wrapped part of another set is not unpacked.
-            is_foreign.set(head(part).is_some_and(|head| head[4..42] != own[4..42]));
-            result = if is_foreign.get() {
-                Err(format!("part {number} of {count} belongs to another set"))
-            } else {
+            // The header first: what is not the part is not unpacked.
+            let head = head(part);
+            is_found.set(head.is_some_and(|head| is_part_of(&head, &own, wanted)));
+            if !is_found.get() {
+                result.get_or_insert_with(|| {
+                    let why = match head {
+                        Some(_) => "belongs to another set",
+                        None => "has no part header",
+                    };
+                    Err(format!("part {number} of {count} {why}"))
+                });
+                return;
+            }
+            result = Some(
                 body(part)
                     .ok_or_else(|| format!("part {number} of {count} is damaged"))
                     .and_then(|(_, part)| {
@@ -213,19 +222,19 @@ fn join(
                             .checked_sub(payload.len() as u64)
                             .ok_or("the parts are longer than the whole")?;
                         take(payload)
-                    })
-            };
+                    }),
+            );
         };
         if wanted == own_index {
             check(data);
         } else {
             for name in part_names(path, own_index, wanted) {
-                if siblings(&name, &mut check) && !is_foreign.get() {
+                if siblings(&name, &mut check) && is_found.get() {
                     break;
                 }
             }
         }
-        result?;
+        result.unwrap_or_else(|| Err(format!("part {number} of {count} is missing")))?;
     }
     if left > 0 {
         return Err("the parts are shorter than the whole".into());
@@ -332,13 +341,18 @@ impl Container for Unjoined {
     }
 }
 
+// Whether `head` is that of part `wanted` of the set that `own` is from.
+fn is_part_of(head: &Header, own: &Header, wanted: u16) -> bool {
+    head[4..42] == own[4..42] && index(head) == wanted
+}
+
 fn payload<'a>(
     part: &'a [u8],
     set: &Header,
     wanted: u16,
 ) -> core::result::Result<&'a [u8], &'static str> {
     let head = header(part).ok_or("has no part header")?;
-    if head[4..42] != set[4..42] || index(head) != wanted {
+    if !is_part_of(head, set, wanted) {
         return Err("belongs to another set");
     }
     let len = be32(head, 44).unwrap_or(0) as usize;
@@ -482,15 +496,30 @@ pub(crate) mod tests {
         let parts = split(&[7; 10], 0, &[1; 10]);
         let mut other = parts[0].clone();
         other[5] ^= 1;
-        let siblings = |name: &str, take: &mut dyn FnMut(&[u8])| {
-            let number = name.strip_prefix("x.").unwrap();
-            match number.len() {
-                1 => take(&other),
-                _ => take(&parts[number.parse::<usize>().unwrap() - 1]),
-            }
-            true
-        };
-        assert_eq!(problem("x.10", &parts[9], &siblings), None);
+        // Also what is no part, the start of one, and one with another number.
+        for other in [&other[..], b"a manual page", &parts[0][..60], &parts[8]] {
+            let problem_with = |padded: &[Vec<u8>]| {
+                let siblings = |name: &str, take: &mut dyn FnMut(&[u8])| {
+                    let number = name.strip_prefix("x.").unwrap();
+                    let part = match number.len() {
+                        1 => Some(other),
+                        _ => padded
+                            .get(number.parse::<usize>().unwrap() - 1)
+                            .map(|part| &part[..]),
+                    };
+                    part.map(take).is_some()
+                };
+                problem("x.10", &parts[9], &siblings)
+            };
+            assert_eq!(problem_with(&parts), None);
+            // The first problem is the one that is reported.
+            let why = problem_with(&[]).unwrap();
+            let expected = ["has no part header", "belongs to another set"];
+            assert_eq!(
+                why,
+                format!("part 1 of 10 {}", expected[usize::from(is_part(other))])
+            );
+        }
     }
 
     // Not even unpacked: a set can have thousands of parts.
