@@ -392,7 +392,7 @@ Rules for untrusted values:
   is yielded cut at L, with a warning.
 - Partitions may overlap or lie outside `LoCylinder` to `HiCylinder`.
   Each is yielded as described. Two partitions with the same range are
-  both yielded.
+  both yielded, the second one as a plain entry (section 17).
 
 ## 10. DosTypes
 
@@ -772,7 +772,12 @@ Not to be imitated.
    partition that overlaps an earlier one of the list is only opened if it
    holds a volume, and not if it holds another disk, a partition table or
    an archive (DECISION): *k* partitions around one nested disk, which
-   does the same, give *k*^*depth* paths.
+   does the same, give *k*^*depth* paths. A volume can hold the image of
+   another disk, so a partition with the same range as an earlier one is
+   not opened at all (DECISION). Overlapping partitions with different
+   ranges can still share such a volume; the caller's nesting budget, which
+   limits the bytes and entries of all nested containers together, bounds
+   that.
 8. Handlers and `DriveInit` contents are data. They are never run.
 
 ## 18. Open points

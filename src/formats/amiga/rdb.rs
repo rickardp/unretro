@@ -388,6 +388,8 @@ struct Item {
     contents: Contents,
     // A partition with bytes of an earlier one.
     overlaps: bool,
+    // A partition with exactly the bytes of an earlier one.
+    repeats: bool,
 }
 
 /// Whether `data` is the image of an Amiga hard disk with a Rigid Disk Block.
@@ -484,6 +486,9 @@ fn read_partitions(disk: &Disk<'_>, numeric: bool, problems: &mut Problems) -> V
             });
         }
         let range = start as usize..end.min(len) as usize;
+        let repeats = items.iter().any(
+            |item: &Item| matches!(&item.contents, Contents::Partition(earlier) if *earlier == range),
+        );
         let overlaps = items.iter().any(|item: &Item| {
             matches!(&item.contents, Contents::Partition(earlier)
                 if earlier.start < range.end && range.start < earlier.end)
@@ -492,6 +497,7 @@ fn read_partitions(disk: &Disk<'_>, numeric: bool, problems: &mut Problems) -> V
             name,
             contents: Contents::Partition(range),
             overlaps,
+            repeats,
         });
     }
     items
@@ -527,6 +533,7 @@ fn read_handlers(disk: &Disk<'_>, items: &mut Vec<Item>, problems: &mut Problems
             name,
             contents: Contents::Handler(contents),
             overlaps: false,
+            repeats: false,
         });
     }
 }
@@ -553,7 +560,7 @@ impl<D: AsRef<[u8]> + Send + Sync> Container for RdbContainer<D> {
 
     // A partition around the table would open as the same disk again, and with
     // several of them the paths multiply at every level. So they do if several
-    // share another disk, perhaps inside a PC partition or an archive.
+    // share another disk, perhaps inside a PC partition, an archive or a volume.
     fn is_opaque(&self, entry: &Entry<'_>) -> bool {
         let root = &self.data.as_ref()[self.root];
         let name = entry
@@ -565,7 +572,10 @@ impl<D: AsRef<[u8]> + Send + Sync> Container for RdbContainer<D> {
             .data
             .as_ptr_range()
             .contains(&core::ptr::from_ref(root))
-            || item.is_some_and(|at| self.items[at].overlaps) && opens_as_other_than_volume(entry)
+            || item.is_some_and(|at| {
+                let item = &self.items[at];
+                item.repeats || item.overlaps && opens_as_other_than_volume(entry)
+            })
     }
 
     fn info(&self) -> ContainerInfo {
@@ -839,9 +849,10 @@ mod tests {
             [61, 99],
             [100, volume],
             [volume, 4000],
+            [volume, 4000],
         ];
         for (index, range) in ranges.into_iter().enumerate() {
-            let next = if index == 5 { NULL } else { index as u32 + 2 };
+            let next = if index == 6 { NULL } else { index as u32 + 2 };
             disk.partition(index + 1, next, b"", range);
         }
         let table = Builder::new(1).0;
@@ -866,8 +877,9 @@ mod tests {
                 Ok(true)
             })
             .unwrap();
-        // The third has the block of its own disk, the last one a volume.
-        assert_eq!(opaque, [false, true, true, false, false, false]);
+        // The third has the block of its own disk, the last two a volume.
+        assert_eq!(opaque, [false, true, true, false, false, false, true]);
+        assert_eq!(opened.skipped_entries(), None);
     }
 
     #[test]
