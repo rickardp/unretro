@@ -101,7 +101,9 @@ pub enum EntryType {
     /// Visit only leaf entries (files that are not recognized containers).
     ///
     /// This is the default mode. The visitor is called only for entries
-    /// that cannot be further unpacked.
+    /// that cannot be further unpacked. A nested container that could not be
+    /// opened, or of which nothing could be read, is one of them: its data
+    /// would be lost otherwise. Its `container_format` is set.
     #[default]
     Leaves,
 
@@ -193,6 +195,7 @@ pub struct Entry<'a> {
     /// another file in the same container (e.g., SONG resources referencing MIDI).
     get_file_fn: Option<GetFileFn<'a>>,
     root_resource_fork: bool,
+    unread_container: bool,
     // The size of data that was left out.
     omitted: Option<usize>,
     #[cfg(all(feature = "std", feature = "dos"))]
@@ -202,7 +205,8 @@ pub struct Entry<'a> {
     ///
     /// This is set by the Loader when visiting with `EntryType::Containers` or
     /// `EntryType::All`. It allows the visitor to know what type of container
-    /// the entry is before deciding whether to descend into it.
+    /// the entry is before deciding whether to descend into it. With
+    /// `EntryType::Leaves` it is set for a container that could not be read.
     pub container_format: Option<ContainerFormat>,
 }
 
@@ -230,6 +234,7 @@ impl<'a> Entry<'a> {
             metadata: None,
             get_file_fn: None,
             root_resource_fork: false,
+            unread_container: false,
             omitted: None,
             #[cfg(all(feature = "std", feature = "dos"))]
             cue_directory: None,
@@ -248,6 +253,13 @@ impl<'a> Entry<'a> {
     #[must_use]
     pub const fn is_root_resource_fork(&self) -> bool {
         self.root_resource_fork
+    }
+
+    // Whether this is a container visited as a file as it could not be read.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn is_unread_container(&self) -> bool {
+        self.unread_container
     }
 
     /// Set the function for looking up sibling files in the container.

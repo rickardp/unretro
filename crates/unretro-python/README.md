@@ -121,7 +121,8 @@ for a file inside the archive. It does not open the containers it lists, so the 
 a multi-part set and the track files of a cue sheet, which `walk` shows as one container,
 are all listed.
 
-`Loader` iteration yields files only.
+`Loader` iteration yields files only. A nested container that could not be opened, or of
+which nothing could be read, is yielded as the file it is, besides the warning.
 
 ## Loader Construction Rules
 

@@ -185,6 +185,17 @@ class TestLoader:
             assert len(seen) == 1
             assert [entry.name for entry in entries] == ([] if filtered else ["good.txt"])
 
+    def test_loader_yields_a_nested_container_that_cannot_be_opened(self):
+        """Its data is not lost."""
+        broken = b"Rar!\x1a\x07\x01\x00" + b"U" * 60
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr("broken.rar", broken)
+        with pytest.warns(UserWarning, match="NestedContainerOpenFailed"):
+            loader = unretro.Loader(data=buffer.getvalue(), name="a.zip")
+            found = [(entry.path, entry.read()) for entry in loader]
+        assert found == [("a.zip/broken.rar", broken)]
+
     def test_loader_recoverable_warning_can_be_an_error(self):
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as zf:

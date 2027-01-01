@@ -204,6 +204,8 @@ struct LoaderOptions {
     ))]
     numeric_identifiers: bool,
     wrapped: WrappedArchives,
+    // Containers that could not be read are visited (again) as files.
+    unread_as_files: bool,
 }
 
 // How the visitor gets an archive that is the content of a compressed file.
@@ -325,6 +327,10 @@ pub struct VisitReport {
     pub late_sizes: Vec<(String, u64)>,
     // Bytes that `empty_directories` may still grow by; None once it was full.
     empty_directory_budget: Option<usize>,
+    // Entries the visitor got as files, and failures that can have kept others
+    // from it, reported or not.
+    delivered: usize,
+    losses: usize,
 }
 
 // Every path repeats that of its container, so a small archive can hold
@@ -361,6 +367,8 @@ impl VisitReport {
                     "the paths of empty folders exceed their size budget; \
                      no further empty folders are listed",
                 );
+                // No file is lost by this.
+                self.losses -= 1;
                 return;
             }
             let mut path = String::with_capacity(len);
@@ -377,6 +385,7 @@ impl VisitReport {
             self.visited_containers += 1;
         } else {
             self.visited_leaves += 1;
+            self.delivered += 1;
         }
     }
 
@@ -386,6 +395,7 @@ impl VisitReport {
         path: impl Into<String>,
         message: impl Into<String>,
     ) {
+        self.losses += 1;
         self.diagnostics.push(TraversalDiagnostic {
             code,
             path: path.into(),
@@ -547,6 +557,7 @@ pub struct Loader {
     numeric_identifiers: bool,
     mmap_strategy: MmapStrategy,
     wrapped: WrappedArchives,
+    revisit_unread: bool,
     empty_directory_limit: usize,
 }
 
@@ -623,6 +634,7 @@ impl Loader {
             numeric_identifiers: false,
             mmap_strategy: MmapStrategy::Auto,
             wrapped: WrappedArchives::Whole,
+            revisit_unread: false,
             empty_directory_limit: MAX_EMPTY_DIRECTORY_BYTES,
         }
     }
@@ -688,6 +700,7 @@ impl Loader {
             numeric_identifiers: false,
             mmap_strategy: MmapStrategy::Never, // N/A for bytes, but consistent
             wrapped: WrappedArchives::Whole,
+            revisit_unread: false,
             empty_directory_limit: MAX_EMPTY_DIRECTORY_BYTES,
         }
     }
@@ -725,7 +738,17 @@ impl Loader {
         self
     }
 
-    // For listings and the Python bindings: the same, but they are passed on
+    // For the CLI: with `EntryType::All`, a container that was not opened or
+    // gave nothing but errors is visited a second time, as the file it is.
+    // `Entry::is_unread_container` tells the visits apart.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn revisiting_unread_containers(mut self) -> Self {
+        self.revisit_unread = true;
+        self
+    }
+
+    // For listings and the Python bindings: wrapped archives are passed on, but
     // without their data. `Entry::size` still tells how much that is.
     #[doc(hidden)]
     #[must_use]
@@ -744,6 +767,7 @@ impl Loader {
             ))]
             numeric_identifiers: self.numeric_identifiers,
             wrapped: self.wrapped,
+            unread_as_files: false,
         }
     }
 
@@ -1099,6 +1123,11 @@ impl Loader {
         if entry_types == EntryType::Leaves {
             options.wrapped = WrappedArchives::Omitted;
         }
+        options.unread_as_files = match entry_types {
+            EntryType::Leaves => true,
+            EntryType::Containers => false,
+            EntryType::All => self.revisit_unread,
+        };
         let root_path = self.source_name();
         let mut report = VisitReport::new(root_path.clone());
         report.empty_directory_budget = Some(self.empty_directory_limit);
@@ -1430,6 +1459,12 @@ where
             container.info().format,
             ContainerFormat::ResourceFork | ContainerFormat::AppleDouble
         );
+    // Files that are not visited as another one reads them, and containers
+    // that could not be read, by their relative paths.
+    #[cfg(feature = "macintosh")]
+    let hidden_parts = core::cell::RefCell::new(Vec::<HiddenPart>::new());
+    #[cfg(feature = "macintosh")]
+    let unread = core::cell::RefCell::new(crate::compat::FastMap::<String, ()>::default());
     // `late` for an entry held back until the container had been visited.
     let mut visit_entry = |entry: &Entry<'_>, late: bool| -> Result<bool> {
         if let Some(budget) = nesting.as_deref_mut().filter(|_| !late) {
@@ -1524,6 +1559,12 @@ where
                 if compactpro::is_read_through_later_segment(&rel, entry.data, &|name| {
                     container.read_file(name).map(Cow::into_owned)
                 }) {
+                    if options.unread_as_files {
+                        let reader = Reader::SegmentAfter(entry.data[1]);
+                        hidden_parts
+                            .borrow_mut()
+                            .push(HiddenPart::new(entry, &rel, reader));
+                    }
                     return Ok(true);
                 }
                 // The parts of a split DiskDoubler file through the first one,
@@ -1531,6 +1572,7 @@ where
                 if let Some((set, is_later)) =
                     split::set_of(&rel, entry.data).filter(|_| !container.is_opaque(entry))
                 {
+                    let first = set.0.clone();
                     let known = split_sets.borrow().get(&set).copied();
                     let is_sound = known.unwrap_or_else(|| {
                         split_problem = split::problem(&rel, entry.data, &|name, take| {
@@ -1540,6 +1582,12 @@ where
                         split_problem.is_none()
                     });
                     if is_sound && is_later {
+                        if options.unread_as_files {
+                            let reader = Reader::File(first);
+                            hidden_parts
+                                .borrow_mut()
+                                .push(HiddenPart::new(entry, &rel, reader));
+                        }
                         return Ok(true);
                     }
                     is_unjoined = !is_sound;
@@ -1674,40 +1722,35 @@ where
             EntryType::All => true,
         };
 
+        // Prefer AppleDouble-derived metadata when we have it (type/creator
+        // from the sidecar); otherwise keep whatever the container yielded.
+        #[cfg(feature = "macintosh")]
+        let metadata = ad_metadata_override.as_ref().or(entry.metadata);
+        #[cfg(not(feature = "macintosh"))]
+        let metadata = entry.metadata;
+        let mut visited = Entry::new(entry.path, entry.container_path, entry.data);
+        visited.metadata = metadata;
+        visited.container_format = detected_format;
+        #[cfg(feature = "macintosh")]
+        {
+            visited.root_resource_fork = is_root_fork
+                && entry.path.strip_suffix(RESOURCE_FORK_SUFFIX) == Some(prefix.as_str());
+        }
+
         // Call visitor if appropriate, with container_format set for containers.
         let recurse = if should_visit {
             report.record_visited_entry(is_container);
-
-            let entry_with_format = detected_format.map_or_else(
-                || Entry::new(entry.path, entry.container_path, entry.data),
-                |format| {
-                    Entry::new(entry.path, entry.container_path, entry.data)
-                        .with_container_format(format)
-                },
-            );
-
-            // Prefer AppleDouble-derived metadata when we have it (type/creator
-            // from the sidecar); otherwise keep whatever the container yielded.
-            #[cfg(feature = "macintosh")]
-            let metadata_ref = ad_metadata_override.as_ref().or(entry.metadata);
-            #[cfg(not(feature = "macintosh"))]
-            let metadata_ref = entry.metadata;
-
-            #[allow(unused_mut)]
-            let mut entry_with_format = if let Some(metadata) = metadata_ref {
-                entry_with_format.with_metadata(metadata)
-            } else {
-                entry_with_format
-            };
-
-            #[cfg(feature = "macintosh")]
-            {
-                entry_with_format.root_resource_fork = is_root_fork
-                    && entry.path.strip_suffix(RESOURCE_FORK_SUFFIX) == Some(prefix.as_str());
-            }
-
-            match visitor(&entry_with_format) {
-                Ok(action) => action == VisitAction::Continue,
+            match visitor(&visited) {
+                Ok(action) => {
+                    // The visitor may have dropped a raw fork.
+                    if action == VisitAction::Handled
+                        && is_container
+                        && !entry.path.ends_with("/..namedfork/rsrc")
+                    {
+                        report.delivered += 1;
+                    }
+                    action == VisitAction::Continue
+                }
                 Err(err) => {
                     visitor_error = Some(err);
                     return Err(visitor_error_sentinel());
@@ -1728,6 +1771,10 @@ where
 
         // Recurse into containers AFTER calling visitor, based on return value.
         let mut own_nesting = None;
+        let progress = Progress::of(report);
+        if recurse && is_container && depth <= 1 && entry_types != EntryType::Leaves {
+            report.losses += 1;
+        }
         if recurse
             && is_container
             && depth > 1
@@ -1852,23 +1899,12 @@ where
                 budget.spend(reloads.borrow_mut().take_spent());
             }
             #[cfg(feature = "dos")]
-            if let Ok(opened) = &open_result {
-                for name in opened.consumed_siblings() {
-                    if let Some(relative) = extract_relative_path(name, &prefix) {
-                        let found = container.find_sibling(&relative);
-                        let relative = found.as_deref().unwrap_or(&relative);
-                        consumed_volumes
-                            .borrow_mut()
-                            .insert(container.sibling_key(relative), ());
-                    }
-                }
-            }
+            let consumed = open_result
+                .as_ref()
+                .map_or_else(|_| Vec::new(), |opened| opened.consumed_siblings().to_vec());
             #[cfg(feature = "dos")]
-            if open_result.is_ok() && matches!(detected_format, Some(ContainerFormat::CueBin)) {
-                if let Some(rel) = extract_relative_path(entry.path, &prefix) {
-                    cue_sheets.borrow_mut().sheet_opened(&rel);
-                }
-            }
+            let is_open_sheet =
+                open_result.is_ok() && detected_format == Some(ContainerFormat::CueBin);
             if let Err(err) = visit_nested(
                 open_result,
                 entry.path,
@@ -1883,6 +1919,47 @@ where
                 visitor_error = Some(err);
                 return Err(visitor_error_sentinel());
             }
+            // The other files of a set that gave nothing are visited too.
+            #[cfg(feature = "dos")]
+            if !(options.unread_as_files && progress.is_only_loss(report)) {
+                for name in &consumed {
+                    if let Some(relative) = extract_relative_path(name, &prefix) {
+                        let found = container.find_sibling(&relative);
+                        let relative = found.as_deref().unwrap_or(&relative);
+                        consumed_volumes
+                            .borrow_mut()
+                            .insert(container.sibling_key(relative), ());
+                    }
+                }
+                if is_open_sheet {
+                    if let Some(rel) = extract_relative_path(entry.path, &prefix) {
+                        cue_sheets.borrow_mut().sheet_opened(&rel);
+                    }
+                }
+            }
+        }
+        let is_unread = options.unread_as_files
+            && recurse
+            && is_container
+            && progress.is_only_loss(report)
+            && is_in_scope(entry.path, path_filter);
+        // A segment that is damaged or has no successor is no container.
+        #[cfg(feature = "macintosh")]
+        if is_unread || options.unread_as_files && !is_container && is_later_segment(entry.data) {
+            if let Some(rel) = extract_relative_path(entry.path, &prefix) {
+                unread.borrow_mut().insert(container.sibling_key(&rel), ());
+            }
+        }
+        if is_unread {
+            report
+                .empty_directories
+                .truncate(progress.empty_directories);
+            visited.unread_container = true;
+            report.record_visited_entry(false);
+            if let Err(err) = visitor(&visited) {
+                visitor_error = Some(err);
+                return Err(visitor_error_sentinel());
+            }
         }
 
         // If we had an AppleDouble sidecar with a resource fork AND we did not
@@ -1894,7 +1971,7 @@ where
             let rsrc_path = format!("{}{RESOURCE_FORK_SUFFIX}", entry.path);
             let filtered_out = matches!(path_filter, PathFilter::Prefix(filter)
                 if !path_matches_prefix(&rsrc_path, filter));
-            if !matches!(detected_format, Some(ContainerFormat::Hfs))
+            if (is_unread || !matches!(detected_format, Some(ContainerFormat::Hfs)))
                 && !filtered_out
                 && !has_native_resource_fork(container, entry.path, &prefix)
             {
@@ -1912,6 +1989,7 @@ where
                 } else {
                     true
                 };
+                let progress = Progress::of(report);
                 if recurse
                     && depth > 1
                     && admit_nested(
@@ -1946,6 +2024,19 @@ where
                         return Err(visitor_error_sentinel());
                     }
                 }
+                if options.unread_as_files
+                    && recurse
+                    && progress.is_only_loss(report)
+                    && is_in_scope(&rsrc_path, path_filter)
+                {
+                    let mut visited = rsrc_entry;
+                    visited.unread_container = true;
+                    report.record_visited_entry(false);
+                    if let Err(err) = visitor(&visited) {
+                        visitor_error = Some(err);
+                        return Err(visitor_error_sentinel());
+                    }
+                }
             }
         }
 
@@ -1955,7 +2046,7 @@ where
     #[cfg(not(feature = "dos"))]
     let visit_result = container.visit(&mut |entry: &Entry<'_>| visit_entry(entry, false));
     // Held back entries that the container no longer gives.
-    #[cfg(feature = "dos")]
+    #[cfg(any(feature = "dos", feature = "macintosh"))]
     let mut lost = Vec::new();
     #[cfg(feature = "dos")]
     let visit_result = {
@@ -2002,7 +2093,35 @@ where
         }
         visit_result
     };
-    #[cfg(feature = "dos")]
+    #[cfg(feature = "macintosh")]
+    if visitor_error.is_none() {
+        let unread = unread.into_inner();
+        for part in hidden_parts.into_inner() {
+            let is_unread = |name: &str| unread.contains_key(&container.sibling_key(name));
+            let is_lost = !unread.is_empty()
+                && match &part.reader {
+                    Reader::File(name) => is_unread(name),
+                    Reader::SegmentAfter(own) => (own + 1..u8::MAX).any(|number| {
+                        compactpro::segment_names(&part.relative, *own, number)
+                            .iter()
+                            .any(|name| is_unread(name))
+                    }),
+                };
+            if !is_lost {
+                continue;
+            }
+            let Some(data) = container.read_file(&part.relative) else {
+                lost.push(part.path);
+                continue;
+            };
+            let mut entry = Entry::new(&part.path, &part.container_path, &data);
+            entry.metadata = part.metadata.as_ref();
+            entry.unread_container = true;
+            report.record_visited_entry(false);
+            visitor(&entry)?;
+        }
+    }
+    #[cfg(any(feature = "dos", feature = "macintosh"))]
     for path in lost {
         report.push_diagnostic(
             TraversalDiagnosticCode::ContainerEntriesSkipped,
@@ -2038,6 +2157,72 @@ where
     Ok(())
 }
 
+// What had been visited before a nested container.
+struct Progress {
+    delivered: usize,
+    losses: usize,
+    empty_directories: usize,
+}
+
+impl Progress {
+    fn of(report: &VisitReport) -> Self {
+        Self {
+            delivered: report.delivered,
+            losses: report.losses,
+            empty_directories: report.empty_directories.len(),
+        }
+    }
+
+    // Whether entries were lost since then, and none reached the visitor.
+    const fn is_only_loss(&self, report: &VisitReport) -> bool {
+        report.delivered == self.delivered && report.losses > self.losses
+    }
+}
+
+// A filter for something inside a container does not ask for that container.
+fn is_in_scope(path: &str, path_filter: &PathFilter) -> bool {
+    match path_filter {
+        PathFilter::Prefix(filter) => is_at_or_below(path, "", filter),
+        PathFilter::None => true,
+    }
+}
+
+#[cfg(feature = "macintosh")]
+enum Reader {
+    File(String),
+    // The last Compact Pro segment, which has a higher number than this.
+    SegmentAfter(u8),
+}
+
+// Whether `data` can be a Compact Pro segment that earlier ones are read through.
+#[cfg(feature = "macintosh")]
+const fn is_later_segment(data: &[u8]) -> bool {
+    data.len() >= 8 && data[0] == 1 && data[1] > 1
+}
+
+// A file of a set that is read through another one.
+#[cfg(feature = "macintosh")]
+struct HiddenPart {
+    path: String,
+    container_path: String,
+    relative: String,
+    metadata: Option<Metadata>,
+    reader: Reader,
+}
+
+#[cfg(feature = "macintosh")]
+impl HiddenPart {
+    fn new(entry: &Entry<'_>, relative: &str, reader: Reader) -> Self {
+        Self {
+            path: entry.path.to_string(),
+            container_path: entry.container_path.to_string(),
+            relative: relative.to_string(),
+            metadata: entry.metadata.cloned(),
+            reader,
+        }
+    }
+}
+
 // Whether a nested container of `len` bytes may be opened; `yielded` when
 // the parent container yielded those bytes as an entry. Without a shared
 // budget the parent is a directory and the file starts one of its own.
@@ -2064,7 +2249,10 @@ fn admit_nested(
             );
             false
         }
-        NestingCharge::Refused => false,
+        NestingCharge::Refused => {
+            report.losses += 1;
+            false
+        }
     }
 }
 

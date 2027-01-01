@@ -180,7 +180,7 @@ mod macintosh {
             Some(ContainerFormat::PackIt)
         );
         let (entries, report) = list(Loader::from_bytes(macbinary("x", b"PIT ", data), "f"));
-        assert!(entries.is_empty());
+        assert_eq!(entries, [("f/x".to_string(), data.to_vec())]);
         assert_eq!(report.diagnostics.len(), 1, "{:?}", report.diagnostics);
         let (entries, report) = list(Loader::from_bytes(macbinary("x", b"TEXT", data), "f"));
         assert_eq!(entries, [("f/x".to_string(), data.to_vec())]);

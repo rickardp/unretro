@@ -56,6 +56,10 @@ fn entries(loader: Loader) -> (Vec<(String, usize, u64)>, Vec<String>) {
     let mut found = Vec::new();
     let report = loader
         .visit_with_report(EntryType::Leaves, |entry| {
+            // A file that could not be expanded.
+            if entry.container_format.is_some() {
+                return Ok(VisitAction::Continue);
+            }
             let method = entry
                 .metadata
                 .and_then(|metadata| metadata.compression_method.clone());

@@ -62,6 +62,7 @@ Primary path for Rust API calls:
 6. Entry is sent to user callback based on `EntryType` filtering.
 7. Callback returns `VisitAction` to continue recursion or mark handled.
 8. `visit_with_report()` accumulates diagnostics (`VisitReport`) for root and nested failures.
+9. A nested container that did not open, or gave only diagnostics, is visited as a file for `EntryType::Leaves` and the CLI, along with the other files of its set.
 
 Important internals:
 

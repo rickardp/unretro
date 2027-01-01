@@ -78,7 +78,7 @@ Depth is not the only bound on nesting. All entries that the containers of one i
 yield, at every level together, are counted against a budget of 64 times the input size
 (at least 8 GiB), and every nested container opened costs another 4 KiB. Once the budget
 is spent no further nested container is opened: such entries are still visited as
-container entries, their contents are not, and the report carries one
+container entries, or as leaves with `EntryType::Leaves`, their contents are not, and the report carries one
 `NestedContainerOpenFailed` diagnostic naming the first one refused. This stops inputs
 whose entries all point at the same bytes from multiplying at every level. Each file
 below a directory source has a budget of its own.
@@ -99,9 +99,17 @@ Loader::from_path("large.img")
 
 `EntryType` controls which entries trigger your callback:
 
-- `EntryType::Leaves`: only non-container entries.
+- `EntryType::Leaves`: only non-container entries, and nested containers that could not be
+  read.
 - `EntryType::Containers`: only detected containers.
 - `EntryType::All`: both containers and leaves.
+
+A nested container cannot be read if it does not open, or if it opens and everything in it
+is left out with a diagnostic: a damaged or encrypted archive, or an unsupported variant.
+`EntryType::Leaves` visits it as the file it is, with `container_format` set, so that a
+visitor that collects leaves does not lose its data. Containers that open and are empty are
+not visited by it, nor are those below the maximum depth. `EntryType::All` has visited the
+container already, before it was opened; the diagnostic of the report names it.
 
 `VisitAction` controls recursion:
 
@@ -2206,6 +2214,12 @@ were there before the extraction are replaced.
 Files recognised as containers, including installers (`setup.exe`, `.msi`, `.pkg`), are
 extracted as folders of their contents; the original file is not written. In Rust, return
 `VisitAction::Handled` to keep one whole.
+
+A nested container that cannot be opened, or of which nothing can be read (encrypted,
+damaged, an unsupported variant, below the maximum depth or beyond the size budget), is
+written as the original file, and the reason is a warning. If only some of its files cannot
+be read, the others are extracted and the warning says what was left out. The first five
+warnings are shown with the number of the others; `--verbose` shows all.
 
 Empty folders, those of nested archives included, are created after the files
 are written. `--strip-components` and the path checks apply to them as to files, and an

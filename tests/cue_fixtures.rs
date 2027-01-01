@@ -808,8 +808,9 @@ fn directory_and_direct_sheet_use_the_same_symlink_boundary() {
         let mut yielded = 0;
         let report = Loader::from_path(scratch.0.join(name))
             .with_max_depth(2)
-            .visit_with_report(EntryType::Leaves, |_| {
-                yielded += 1;
+            .visit_with_report(EntryType::Leaves, |entry| {
+                // The sheet itself is given when its tracks are not.
+                yielded += usize::from(entry.container_format.is_none());
                 Ok(VisitAction::Continue)
             })
             .unwrap();

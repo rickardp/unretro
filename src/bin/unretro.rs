@@ -334,7 +334,7 @@ fn main() -> ExitCode {
 
     match result_report {
         Ok(report) => {
-            if let Err(err) = handle_cli_report(&report) {
+            if let Err(err) = handle_cli_report(&report, verbose) {
                 eprintln!("Error: {}", err);
                 return ExitCode::from(1);
             }
@@ -396,6 +396,7 @@ fn extract_files(
     // containers, and must be written or skipped whole instead of descended.
     let extraction_result = Loader::from_virtual_path(path)
         .omitting_wrapped_archives()
+        .revisiting_unread_containers()
         .visit_with_report(EntryType::All, |entry| {
             // A fork-only file named as the archive has no owner to attach its
             // fork to, so the fork becomes the target and its resources are
@@ -411,12 +412,15 @@ fn extract_files(
                 return Ok(VisitAction::Continue);
             }
 
-            let is_container = entry.container_format.is_some();
+            // One that could not be read is written as the file it is.
+            let is_unread = entry.is_unread_container();
+            let is_container = entry.container_format.is_some() && !is_unread;
             let is_target = entry.path == full_virtual_path;
             let below_target = below_target_path(entry.path, &full_virtual_path).is_some();
             // --exec gets the individual resources instead.
             let is_fork_file = options.exec_command.is_none()
                 && (is_target || below_target)
+                && !is_unread
                 && is_fork_only_file(entry);
             // Ancestors of the target (and the target, if a container) are only
             // descended into.
@@ -584,7 +588,8 @@ fn extract_files(
                 }
             }
 
-            // Other containers are not written; their contents are.
+            // Other containers are not written; their contents are. One that
+            // turns out to be unreadable is visited again.
             if is_container && !is_fork_file {
                 return Ok(VisitAction::Continue);
             }
@@ -600,7 +605,7 @@ fn extract_files(
                 }
             };
 
-            let unique_path = names.for_data(&sanitized);
+            let unique_path = names.for_data(&sanitized, is_unread);
 
             // Build full output path
             let out_path = output_root_path.join(&unique_path);
@@ -732,12 +737,7 @@ fn extract_files(
             "Warning: extraction completed with {} non-fatal issue(s)",
             nonfatal_warnings.len()
         );
-        for warning in nonfatal_warnings.iter().take(5) {
-            eprintln!("  {warning}");
-        }
-        if nonfatal_warnings.len() > 5 {
-            eprintln!("  ... and {} more", nonfatal_warnings.len() - 5);
-        }
+        print_issues(&nonfatal_warnings, options.verbose);
     }
 
     Ok(report)
@@ -965,12 +965,15 @@ impl<'a> OutputNames<'a> {
                     .is_ok_and(|metadata| self.files.contains(&file_id(&metadata)))
     }
 
-    fn for_data(&mut self, name: &str) -> String {
+    // An unread container can have left a folder with its name.
+    fn for_data(&mut self, name: &str, is_unread: bool) -> String {
         if let Some((path, only_fork @ true)) = self.latest.get_mut(name) {
             *only_fork = false;
             return path.clone();
         }
-        let path = make_unique_path(name, |path| self.is_taken(path));
+        let path = make_unique_path(name, |path| {
+            self.is_taken(path) || is_unread && self.root.join(path).is_dir()
+        });
         self.latest.insert(name.to_owned(), (path.clone(), false));
         path
     }
@@ -1073,7 +1076,21 @@ fn forgive_unsupported_root_with_entries(report: &mut VisitReport) {
     }
 }
 
-fn handle_cli_report(report: &VisitReport) -> Result<(), String> {
+// The first few only, unless `verbose`; the number of the others is given.
+fn print_issues(issues: &[impl std::fmt::Display], verbose: bool) {
+    let shown = if verbose { issues.len() } else { 5 };
+    for issue in issues.iter().take(shown) {
+        eprintln!("  {issue}");
+    }
+    if issues.len() > shown {
+        eprintln!(
+            "  ... and {} more; --verbose shows all",
+            issues.len() - shown
+        );
+    }
+}
+
+fn handle_cli_report(report: &VisitReport, verbose: bool) -> Result<(), String> {
     if let Some(root_failure) = report
         .diagnostics
         .iter()
@@ -1093,15 +1110,7 @@ fn handle_cli_report(report: &VisitReport) -> Result<(), String> {
             "Warning: traversal completed with {} recoverable issue(s)",
             recoverable.len()
         );
-        for diagnostic in recoverable.iter().take(5) {
-            eprintln!(
-                "  [{:?}] {}: {}",
-                diagnostic.code, diagnostic.path, diagnostic.message
-            );
-        }
-        if recoverable.len() > 5 {
-            eprintln!("  ... and {} more", recoverable.len() - 5);
-        }
+        print_issues(&recoverable, verbose);
     }
 
     Ok(())
