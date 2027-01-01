@@ -344,11 +344,13 @@ impl Opening<'_> {
     // What there is of a stream, and whether that is all of it.
     fn read<'a>(&self, file: &Compound<'a>, number: usize) -> Option<(Cow<'a, [u8]>, bool)> {
         let size = file.stream_size(number).min(self.input_len);
-        if self.budget.borrow_mut().charge(size, "").is_err() {
+        if size as u64 > self.budget.borrow().remaining() {
             self.problem(LIMIT, &file.name_of(number).0);
             return None;
         }
         let stream = file.read_stream(number)?;
+        // The stated size may be wrong; what there is fits in it.
+        let _ = self.budget.borrow_mut().charge(stream.data.len(), "");
         Some((stream.data, stream.complete))
     }
 

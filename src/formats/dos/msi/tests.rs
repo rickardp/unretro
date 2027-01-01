@@ -1095,3 +1095,32 @@ fn depth_is_respected() {
     let opened = MsiContainer::from_bytes_with_siblings(&data, String::new(), 0, "", &|_| None);
     assert!(matches!(opened, Err(Error::MaxDepthExceeded)));
 }
+
+#[test]
+fn streams_cost_what_there_is_of_them() {
+    let mut db = sample("");
+    db.stream("big", vec![7; 5 << 20]);
+    for index in 0..5 {
+        db.stream(&format!("bad{index}"), vec![1; 4096 + index]);
+    }
+    db.stream("good", vec![2; 5000]);
+    let mut data = db.build();
+    // Damaged sizes, each the whole file as far as the budget can tell.
+    let directory = (u32::from_le_bytes(data[48..52].try_into().unwrap()) as usize + 1) * 512;
+    let mut changed = 0;
+    for entry in data[directory..].chunks_exact_mut(128) {
+        let size = u32::from_le_bytes(entry[120..124].try_into().unwrap());
+        if (4096..4101).contains(&size) && entry[66] == 2 {
+            entry[120..124].copy_from_slice(&[0xFF; 4]);
+            changed += 1;
+        }
+    }
+    assert_eq!(changed, 5);
+    let container = open(&data).unwrap();
+    let message = container.skipped_entries().unwrap();
+    assert!(
+        message.contains("cut short") && !message.contains(LIMIT),
+        "{message}"
+    );
+    assert!(container.plain.iter().any(|plain| plain.data == [2; 5000]));
+}
