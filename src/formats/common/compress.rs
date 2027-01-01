@@ -295,6 +295,10 @@ impl<'a> Pieces<'a> for StringPieces<'a> {
     fn mark(&self) -> Option<Strings> {
         self.strings.clone()
     }
+
+    fn input_read(&self) -> u64 {
+        self.strings.as_ref().map_or(0, Strings::input_read)
+    }
 }
 
 // NeXT Installer packages on floppies cut the stream over the disks, as

@@ -105,6 +105,7 @@ mod in_pieces {
             if is_legacy(data) {
                 Self::Legacy(Legacy {
                     data,
+                    len: data.len(),
                     stream: None,
                     piece: Vec::new(),
                 })
@@ -131,12 +132,28 @@ mod in_pieces {
                 Self::Legacy(_) => None,
             }
         }
+
+        fn origin(&self) -> Option<StreamMark> {
+            match self {
+                Self::Xz(streams) => streams.origin(),
+                Self::Legacy(_) => None,
+            }
+        }
+
+        fn input_read(&self) -> u64 {
+            match self {
+                Self::Xz(streams) => streams.input_read(),
+                Self::Legacy(legacy) => (legacy.len - legacy.data.len()) as u64,
+            }
+        }
     }
 
     // A `.lzma` file.
     pub(crate) struct Legacy<'a> {
         // What is not decoded yet, with the header at the start.
         data: &'a [u8],
+        // Of all of it.
+        len: usize,
         stream: Option<Box<LzmaStream>>,
         piece: Vec<u8>,
     }

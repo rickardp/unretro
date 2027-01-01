@@ -141,6 +141,9 @@ impl Codec for Gzip {
 const PIECE: usize = 256 * 1024;
 // How far back a match can reach.
 const WINDOW: usize = 32 * 1024;
+// Input that takes as long as making the tables of a block, which a few bytes
+// can describe.
+const TABLES_COST: u64 = 2048;
 
 struct Member<'a> {
     inflater: Inflater<'a>,
@@ -157,6 +160,8 @@ pub(crate) struct Members<'a> {
     member: Option<Member<'a>>,
     // The latest piece with the data before it.
     out: Vec<u8>,
+    // Made for members that have ended.
+    tables: u64,
 }
 
 pub(crate) struct MemberMark {
@@ -175,6 +180,7 @@ impl<'a> Pieces<'a> for Members<'a> {
             at: 0,
             member: None,
             out: Vec::new(),
+            tables: 0,
         }
     }
 
@@ -193,6 +199,7 @@ impl<'a> Pieces<'a> for Members<'a> {
             at: mark.at,
             member,
             out: mark.window.to_vec(),
+            tables: 0,
         })
     }
 
@@ -230,6 +237,7 @@ impl<'a> Pieces<'a> for Members<'a> {
                     member.size,
                 )?;
                 self.at = end + TRAILER_LEN;
+                self.tables += member.inflater.tables();
                 self.member = None;
             }
         }
@@ -246,6 +254,13 @@ impl<'a> Pieces<'a> for Members<'a> {
                 .map(|member| (member.inflater.mark(), member.crc, member.size)),
             window: self.out[window..].into(),
         })
+    }
+
+    fn input_read(&self) -> u64 {
+        let (used, tables) = self.member.as_ref().map_or((0, 0), |member| {
+            (member.inflater.consumed(), member.inflater.tables())
+        });
+        (self.at + used) as u64 + (self.tables + tables) * TABLES_COST
     }
 }
 

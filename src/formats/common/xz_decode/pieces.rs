@@ -4,7 +4,7 @@ use super::super::bcj::Bcj;
 use super::super::crc32::crc32_update;
 use super::super::delta::Delta;
 use super::super::lzma::Lzma2;
-use super::super::pieces::Pieces;
+use super::super::pieces::{FREE_INPUT, Pieces};
 use super::{
     BlockHeader, Check, FOOTER_MAGIC, Filter, Reader, Record, SHA256_BLOCK, SHA256_INITIAL,
     STREAM_FOOTER_SIZE, STREAM_HEADER_SIZE, block_data, block_header, crc64_update, end_block_data,
@@ -136,10 +136,10 @@ struct Block<'a> {
     produced: u64,
 }
 
-// The start of a block.
+// The start of a block or of the file.
 pub(crate) struct StreamMark {
-    // Of the stream.
-    flags: [u8; 2],
+    // Of the stream, unless that is yet to begin.
+    flags: Option<[u8; 2]>,
     pos: usize,
     verified: bool,
 }
@@ -332,11 +332,14 @@ impl<'a> Pieces<'a> for Streams<'a> {
 
     fn resume(data: &'a [u8], mark: &StreamMark) -> Result<Self> {
         let mut streams = Self::at_start(data, mark.verified);
+        let Some(flags) = mark.flags else {
+            return Ok(streams);
+        };
         streams.reader.rest = data.get(mark.pos..).ok_or_else(truncated)?;
         streams.first = false;
         streams.stream = Some(Stream {
-            flags: mark.flags,
-            check: stream_flags(&mark.flags)?,
+            flags,
+            check: stream_flags(&flags)?,
             records: None,
         });
         Ok(streams)
@@ -398,9 +401,25 @@ impl<'a> Pieces<'a> for Streams<'a> {
             .as_ref()
             .filter(|_| self.block.is_none() && self.given.is_none())?;
         Some(StreamMark {
-            flags: stream.flags,
+            flags: Some(stream.flags),
             pos: self.len - self.reader.rest.len(),
             verified: self.verified,
         })
+    }
+
+    // `start` reads all indexes.
+    fn origin(&self) -> Option<StreamMark> {
+        Some(StreamMark {
+            flags: None,
+            pos: 0,
+            verified: self.verified,
+        })
+    }
+
+    fn input_read(&self) -> u64 {
+        let in_block = self.block.as_ref().map_or(0, |it| it.chunks.consumed());
+        let read = (self.len - self.reader.rest.len() + in_block) as u64;
+        let held = self.given.map_or(0, |from| self.window.len() - from) as u64;
+        read.saturating_sub(held * FREE_INPUT)
     }
 }

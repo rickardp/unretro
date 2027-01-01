@@ -693,7 +693,6 @@ struct Blocks {
     last: bool,
     variant: Variant,
     // Dynamic blocks so far.
-    #[cfg(feature = "dos")]
     tables: u64,
 }
 
@@ -707,7 +706,6 @@ impl Blocks {
             place: Place::BetweenBlocks,
             last: false,
             variant,
-            #[cfg(feature = "dos")]
             tables: 0,
         }
     }
@@ -742,10 +740,7 @@ impl Blocks {
                         }
                         2 => {
                             let lengths = reader.bit_position();
-                            #[cfg(feature = "dos")]
-                            {
-                                self.tables += 1;
-                            }
+                            self.tables += 1;
                             self.dynamic
                                 .read_dynamic(reader, &mut self.codelen, self.variant)?;
                             Place::Dynamic(lengths)
@@ -843,6 +838,10 @@ impl<'a> Inflater<'a> {
 
     pub(crate) const fn consumed(&self) -> usize {
         self.reader.consumed()
+    }
+
+    pub(crate) const fn tables(&self) -> u64 {
+        self.blocks.tables
     }
 
     // Appends to `out` until it has at least `pause_at` bytes. It has to keep

@@ -80,7 +80,8 @@ Important internals:
   file, lists the archive and notes places to restart from; `Content` then decodes from the
   nearest one. The archive's `Listing` holds offsets only, so it outlives the first pass. A
   format needs a `Codec` and its `Pieces`. Archives of up to 16 MiB are held whole instead,
-  as the first pass decoded them.
+  as the first pass decoded them. Lookups out of order have a budget, charged with the content
+  decoded and with input that yields little of it (`Pieces::input_read`).
 - `formats/common/pieces/forward.rs` visits an archive in the first pass instead, for codecs that
   verify what they return as they go (`Codec::verifies_along`). `visit_forward` in `tar.rs` and
   `cpio.rs` steps through the records and hands out each file from the cursor. Questions

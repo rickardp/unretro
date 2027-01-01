@@ -2059,6 +2059,10 @@ with `EntryType::Leaves`, in the CLI and in Python's `walk`.
   parts of split archives, hard links to earlier files and AppleDouble (`._name`) files. An
   AppleDouble file that comes after its file, with no other one before that, is not applied
   to it but delivered as a file of its own. Archives made by macOS store it first.
+- Finding a file out of order, such as an AppleDouble file for the one being visited, decodes
+  again from the nearest restart point. All such lookups together may decode 8 times the size
+  of the archive (at least 64 MiB). Compressed data that yields less than half its size
+  counts as well, so that padding is not free. Lookups beyond find nothing, which is reported.
 - Listings show the size of the archive, but `Entry::size` of an announced archive is 0 if
   the file does not state it (bzip2, `.Z`, some `.lzma` files).
 - The archive may have 4 GiB or 64 times the size of the compressed file, whichever is more.

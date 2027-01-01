@@ -30,6 +30,12 @@ const OUTPUT_RATIO: u64 = 64;
 const LOOKUP_RATIO: u64 = 8;
 const LOOKUP_FLOOR: u64 = 64 * 1024 * 1024;
 
+// Bytes of input that may be read for a byte of content before they count as
+// well. What cannot be compressed takes little more than one.
+pub(crate) const FREE_INPUT: u64 = 2;
+// Such as headers in front of the content.
+const FREE_START: u64 = 4096;
+
 pub(crate) trait Codec: 'static {
     // Where decoding can be taken up again.
     type Mark: Send + Sync;
@@ -70,7 +76,14 @@ pub(crate) trait Pieces<'a>: Sized + Send {
         None
     }
 
-    // Work so far that does not show in the pieces, in bytes of them.
+    // Input read so far, in bytes from wherever. Less `FREE_INPUT` times the
+    // content that is decoded but not returned yet.
+    fn input_read(&self) -> u64 {
+        0
+    }
+
+    // Work so far that shows neither in that nor in the pieces, in bytes of
+    // the latter.
     fn hidden_work(&self) -> u64 {
         0
     }
@@ -88,6 +101,10 @@ pub(crate) struct Index<M> {
 
 struct Cursor<P> {
     pieces: P,
+    // Where that began, in the content and in the input.
+    begun: (usize, u64),
+    // What decoding has cost beyond the content.
+    hidden: u64,
     held: Vec<u8>,
     // Where the held bytes begin.
     start: usize,
@@ -98,8 +115,13 @@ struct Cursor<P> {
 }
 
 impl<P> Cursor<P> {
-    const fn new(pieces: P, start: usize, limit: usize) -> Self {
+    fn new<'a>(pieces: P, start: usize, limit: usize) -> Self
+    where
+        P: Pieces<'a>,
+    {
         Self {
+            begun: (start, pieces.input_read()),
+            hidden: 0,
             pieces,
             held: Vec::new(),
             start,
@@ -126,6 +148,18 @@ impl<P> Cursor<P> {
             held,
             ..Self::new(P::resume(data, mark)?, 0, HELD)
         })
+    }
+
+    // Never less than before.
+    fn hidden_work<'a>(&mut self) -> u64
+    where
+        P: Pieces<'a>,
+    {
+        let read = self.pieces.input_read().saturating_sub(self.begun.1);
+        let content = (self.end() - self.begun.0) as u64;
+        let unseen = (read / FREE_INPUT).saturating_sub(content + FREE_START);
+        self.hidden = self.hidden.max(unseen + self.pieces.hidden_work());
+        self.hidden
     }
 
     // False at the end.
@@ -353,11 +387,7 @@ impl<'a, C: Codec> Content<'a, C> {
             },
         };
         // What a new cursor has cost is due as well.
-        let mut hidden = if is_new {
-            0
-        } else {
-            cursor.pieces.hidden_work()
-        };
+        let mut hidden = if is_new { 0 } else { cursor.hidden_work() };
         let mut out = Vec::new();
         out.try_reserve_exact(range.len())
             .map_err(|_| failed("cannot allocate output buffer"))?;
@@ -366,7 +396,7 @@ impl<'a, C: Codec> Content<'a, C> {
             if range.start < range.end {
                 let end = cursor.end();
                 let more = cursor.advance();
-                let work = cursor.pieces.hidden_work();
+                let work = cursor.hidden_work();
                 spend((cursor.end() - end) as u64 + (work - hidden))?;
                 hidden = work;
                 if !more? {

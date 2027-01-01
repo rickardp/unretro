@@ -48,10 +48,11 @@ fn number(input: &mut &[u8], n: usize) -> Result<u64> {
 pub fn is_zstd_file(mut data: &[u8]) -> bool {
     data.starts_with(&MAGIC.to_le_bytes())
         || (matches!(data, [0x50..=0x5f, 0x2a, 0x4d, 0x18, ..])
-            && matches!(skip(&mut data), Ok(true)))
+            && matches!(skip(&mut data, &mut 0), Ok(true)))
 }
 
-fn skip(input: &mut &[u8]) -> Result<bool> {
+// Adds what it need not read to `unread`.
+fn skip(input: &mut &[u8], unread: &mut u64) -> Result<bool> {
     while !input.is_empty() {
         let magic = number(input, 4)? as u32;
         if magic == MAGIC {
@@ -62,6 +63,7 @@ fn skip(input: &mut &[u8]) -> Result<bool> {
         }
         let n = number(input, 4)? as usize;
         take(input, n)?;
+        *unread += n as u64;
     }
     Ok(false)
 }
@@ -114,6 +116,8 @@ impl Frame {
 #[cfg(feature = "common")]
 pub(crate) struct Blocks<'a> {
     input: &'a [u8],
+    // Of the input when it began.
+    len: usize,
     frames: Frames,
 }
 
@@ -123,6 +127,7 @@ impl<'a> Pieces<'a> for Blocks<'a> {
     fn start(data: &'a [u8]) -> Self {
         Self {
             input: data,
+            len: data.len(),
             frames: Frames::default(),
         }
     }
@@ -137,6 +142,9 @@ impl<'a> Pieces<'a> for Blocks<'a> {
     fn next(&mut self) -> Result<Option<&[u8]>> {
         self.frames.next(&mut self.input)
     }
+    fn input_read(&self) -> u64 {
+        (self.len - self.input.len()) as u64 - self.frames.unread
+    }
 }
 
 #[derive(Default)]
@@ -144,13 +152,15 @@ struct Frames {
     frame: Option<Frame>,
     history: Vec<u8>,
     seen: bool,
+    // In skippable frames.
+    unread: u64,
 }
 
 impl Frames {
     // Decodes a block from the start of `input`.
     fn next(&mut self, input: &mut &[u8]) -> Result<Option<&[u8]>> {
         if self.frame.is_none() {
-            if !skip(input)? {
+            if !skip(input, &mut self.unread)? {
                 return if self.seen { Ok(None) } else { Err(invalid()) };
             }
             self.seen = true;

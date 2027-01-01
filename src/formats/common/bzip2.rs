@@ -887,6 +887,10 @@ impl<'a> super::pieces::Pieces<'a> for Blocks<'a> {
             stream: self.stream,
         })
     }
+
+    fn input_read(&self) -> u64 {
+        self.reader.consumed() as u64
+    }
 }
 
 // Input that holds any whole block, with what comes before it.

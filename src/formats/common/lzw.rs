@@ -160,6 +160,11 @@ impl Strings {
         }
     }
 
+    #[cfg(feature = "common")]
+    pub(crate) const fn input_read(&self) -> u64 {
+        self.codes.pos / 8
+    }
+
     // Appends the string of the next code; false at the end.
     pub(crate) fn step(&mut self, data: &[u8], out: &mut Vec<u8>) -> Result<bool, &'static str> {
         let Some(Step { code, entry }) = self.codes.next(data)? else {

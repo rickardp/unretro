@@ -2,8 +2,9 @@ use super::*;
 use crate::compat::{ToString, format, vec};
 #[cfg(feature = "edit")]
 use crate::formats::common::bzip2_container::Bzip2;
+use crate::formats::common::compress::Lzw;
 #[cfg(feature = "edit")]
-use crate::formats::common::compress::{Lzw, StringPieces, Strings};
+use crate::formats::common::compress::{StringPieces, Strings};
 use crate::formats::common::gzip::{Gzip, MemberMark, Members};
 #[cfg(all(feature = "edit", feature = "xz"))]
 use crate::formats::common::xz::Xz;
@@ -473,6 +474,109 @@ fn lookups_are_bounded() {
     // What is held for the visit costs nothing.
     assert!(content.read(last.clone()).is_ok());
     assert!(content.lookup(last).is_ok());
+}
+
+// A DEFLATE block with tables but without content, and an empty stored one.
+const TABLES: &[u8] = b"\x04\xc0\x81\x08\x00\x00\x00\x00\x20\x7f\xeb\x07\x00\x00\xff\xff";
+
+// Looks up the end of `whole` and returns what that has cost beyond it.
+fn hidden_work<C: Codec>(packed: &[u8], whole: &[u8]) -> u64 {
+    let (index, _) = scan::<C>(packed);
+    assert!(index.marks.iter().all(|mark| mark.0 == 0));
+    let content = Content::<C>::new(packed, index);
+    let left = || content.looked_up.with(|(_, left)| *left);
+    let before = left();
+    let last = whole.len() - 10..whole.len();
+    assert!(*content.lookup(last.clone()).unwrap() == whole[last]);
+    before - left() - whole.len() as u64
+}
+
+// `between` decodes to nothing.
+fn check_hidden<C: Codec>(parts: [&[u8]; 2], between: &[u8], whole: &[u8], least: usize) {
+    assert_eq!(hidden_work::<C>(&parts.concat(), whole), 0);
+    let packed = [parts[0], &between.repeat(50_000), parts[1]].concat();
+    let hidden = hidden_work::<C>(&packed, whole);
+    let (all, least) = (hidden as usize + whole.len() + 4096, least * 50_000);
+    assert!((least..2 * least + whole.len()).contains(&all), "{all}");
+}
+
+#[test]
+fn lookups_pay_for_input_without_content() {
+    use crate::formats::common::zstd::Zstd;
+    let archive = tar_of(&[("a".to_string(), noise(90_000, 4))]);
+    let (first, second) = archive.split_at(40_000);
+    for level in [0, 9] {
+        let parts = [gzip(first, level), gzip(second, level)];
+        let parts = [&parts[0][..], &parts[1]];
+        check_hidden::<Gzip>(parts, &gzip(b"", 6), &archive, 10);
+
+        // Empty blocks in the first member.
+        let [head, body] = [&parts[0][..10], &parts[0][10..]];
+        let parts = [head, &[body, parts[1]].concat()];
+        check_hidden::<Gzip>(parts, b"\0\0\0\xff\xff", &archive, 2);
+        // One with tables and one without.
+        check_hidden::<Gzip>(parts, TABLES, &archive, 1030);
+    }
+
+    let frame = |data: &[u8]| {
+        let header = ((data.len() << 3) | 1).to_le_bytes();
+        [b"\x28\xb5\x2f\xfd\x00\x50", &header[..3], data].concat()
+    };
+    let parts = [frame(first), frame(second)];
+    check_hidden::<Zstd>([&parts[0], &parts[1]], &frame(b""), &archive, 4);
+    let (head, body) = parts[0].split_at(6);
+    let body = [body, &parts[1]].concat();
+    check_hidden::<Zstd>([head, &body], &[0; 3], &archive, 1);
+    // Only skipped.
+    let skipped = [&b"\x50\x2a\x4d\x18\0\0\x10\0"[..], &[7; 1 << 20]].concat();
+    let packed = [&skipped[..], &parts[0], &skipped, &parts[1]].concat();
+    assert_eq!(hidden_work::<Zstd>(&packed, &archive), 0);
+
+    // A group of codes of 9 bits with `CLEAR` at the end.
+    let group = |bytes: &[u8]| {
+        let codes = bytes.iter().map(|&byte| u128::from(byte)).chain([256]);
+        let bits = codes
+            .enumerate()
+            .fold(0, |bits, (i, code)| bits | (code << (9 * i)));
+        bits.to_le_bytes()[..9].to_vec()
+    };
+    let whole = [&archive[..], &[0; 7][..(7 - archive.len() % 7) % 7]].concat();
+    let groups: Vec<u8> = whole.chunks(7).flat_map(group).collect();
+    let (first, second) = groups.split_at(9 * 5000);
+    let first = [b"\x1f\x9d\x90", first].concat();
+    check_hidden::<Lzw>([&first, second], &group(&[]), &whole, 4);
+}
+
+#[cfg(feature = "edit")]
+#[test]
+fn lookups_pay_for_streams_without_content() {
+    let archive = tar_of(&[("a".to_string(), noise(90_000, 4))]);
+    let (first, second) = archive.split_at(40_000);
+    let pack = |data: &[u8]| {
+        let mut out = ::bzip2::write::BzEncoder::new(Vec::new(), ::bzip2::Compression::new(9));
+        out.write_all(data).unwrap();
+        out.finish().unwrap()
+    };
+    let parts = [pack(first), pack(second)];
+    check_hidden::<Bzip2>([&parts[0], &parts[1]], &pack(b""), &archive, 7);
+
+    #[cfg(feature = "xz")]
+    {
+        let empty =
+            b"\xfd7zXZ\0\0\x04\xe6\xd6\xb4F\0\0\0\0\x1c\xdfD!\x1f\xb6\xf3}\x01\0\0\0\0\x04YZ";
+        for at in 0..3 {
+            let parts = [xz(first).remove(at), xz(second).remove(at)];
+            check_hidden::<Xz>([&parts[0], &parts[1]], empty, &archive, 16);
+        }
+        for packed in lzma(&archive) {
+            let (index, _) = scan::<Xz>(&packed);
+            let content = Content::<Xz>::new(&packed, index);
+            let before = content.looked_up.with(|(_, left)| *left);
+            content.lookup(archive.len() - 9..archive.len()).unwrap();
+            let after = content.looked_up.with(|(_, left)| *left);
+            assert_eq!(before - after, archive.len() as u64);
+        }
+    }
 }
 
 #[test]
