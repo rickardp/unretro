@@ -323,7 +323,11 @@ pub(super) fn file_limits(record: &[u8], compressed: bool) -> Limits {
     Limits {
         kept,
         opaque,
-        unread: if is_link { kept } else { opaque.filter(|_| compressed) },
+        unread: if is_link {
+            kept
+        } else {
+            opaque.filter(|_| compressed)
+        },
     }
 }
 

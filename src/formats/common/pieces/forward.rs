@@ -32,6 +32,7 @@ pub(super) struct Begun<M> {
 struct Known<'a, C: Codec> {
     archive: Box<dyn Container + 'a>,
     content: Content<'a, C>,
+    #[cfg(feature = "macintosh")]
     listing: Listing,
 }
 
@@ -150,6 +151,7 @@ impl<'a, C: Codec> Forward<'a, C> {
         Some(Known {
             archive: listing.open(Content::<C>::new(self.data, index.clone())),
             content: Content::new(self.data, index),
+            #[cfg(feature = "macintosh")]
             listing,
         })
     }
