@@ -346,6 +346,14 @@ fn detection_wants_a_plausible_name() {
     assert!(named("n\u{e4}me".as_bytes()));
     assert!(!named(b"new\nline"));
     assert!(!named(b""));
+    assert!(named(b"dir/Icon\r"));
+    for variant in [Variant::Odc, Variant::Newc] {
+        let file = File {
+            name: b"new\nline",
+            ..PLAIN
+        };
+        assert!(is_cpio_archive(&archive(variant, &[file])));
+    }
 }
 
 // An input that can be read only in places, as decoded data can be.

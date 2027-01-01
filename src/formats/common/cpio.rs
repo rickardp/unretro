@@ -263,11 +263,16 @@ fn head_at<I: Input + ?Sized>(input: &I, pos: usize) -> Result<Head<'_>> {
 
 impl<'a> Head<'a> {
     // Whether it looks like the first one of an archive. The binary magic is
-    // only two bytes.
+    // only two bytes, so names with control characters count against it, but
+    // for the one that macOS uses, `Icon\r`.
     fn is_plausible(&self) -> bool {
+        let is_binary = matches!(self.header.variant, Variant::BinaryLe | Variant::BinaryBe);
         self.name.split_last().is_some_and(|(&end, name)| {
             let name = until_nul(name);
-            end == 0 && !name.is_empty() && !name.iter().any(|&b| b < 0x20 || b == 0x7f)
+            let odd = name.strip_suffix(b"\r").unwrap_or(name);
+            end == 0
+                && !name.is_empty()
+                && !(is_binary && odd.iter().any(|&b| b < 0x20 || b == 0x7f))
         }) && matches!(self.header.mode >> 12, 0..=2 | 4 | 6 | 8..=10 | 12)
     }
 
