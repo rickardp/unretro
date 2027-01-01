@@ -1045,6 +1045,8 @@ struct OutputNames<'a> {
     latest: HashMap<String, (String, bool)>,
     // Containers written whole: the name in the archive and the path.
     movable: HashMap<FileKey, (String, String)>,
+    // By name, the number to start looking for a free one at.
+    numbers: HashMap<String, u32>,
 }
 
 // The path in lower case where `file_id` cannot tell files apart.
@@ -1067,6 +1069,7 @@ impl<'a> OutputNames<'a> {
             files: HashSet::new(),
             latest: HashMap::new(),
             movable: HashMap::new(),
+            numbers: HashMap::new(),
         }
     }
 
@@ -1085,15 +1088,25 @@ impl<'a> OutputNames<'a> {
                     .is_ok_and(|metadata| self.files.contains(&file_id(&metadata)))
     }
 
+    // `or_folder`: a folder takes the name as well.
+    fn free_path(&mut self, name: &str, or_folder: bool) -> String {
+        let first = self.numbers.get(name).copied().unwrap_or(2);
+        let (path, number) = make_unique_path(name, first, |path| {
+            self.is_taken(path) || or_folder && self.root.join(path).is_dir()
+        });
+        if number > first {
+            self.numbers.insert(name.to_owned(), number);
+        }
+        path
+    }
+
     // An unread container can have left a folder with its name.
     fn for_data(&mut self, name: &str, is_unread: bool) -> String {
         if let Some((path, only_fork @ true)) = self.latest.get_mut(name) {
             *only_fork = false;
             return path.clone();
         }
-        let path = make_unique_path(name, |path| {
-            self.is_taken(path) || is_unread && self.root.join(path).is_dir()
-        });
+        let path = self.free_path(name, is_unread);
         self.latest.insert(name.to_owned(), (path.clone(), false));
         path
     }
@@ -1102,7 +1115,7 @@ impl<'a> OutputNames<'a> {
         if let Some((path, _)) = self.latest.get(name) {
             return path.clone();
         }
-        let path = make_unique_path(name, |path| self.is_taken(path));
+        let path = self.free_path(name, false);
         self.latest.insert(name.to_owned(), (path.clone(), true));
         path
     }
@@ -1152,9 +1165,7 @@ impl<'a> OutputNames<'a> {
             let metadata = std::fs::metadata(self.root.join(path)).ok()?;
             self.movable.remove_entry(&file_key(path, &metadata))
         })?;
-        let to = make_unique_path(&name, |path| {
-            self.is_taken(path) || self.root.join(path).is_dir()
-        });
+        let to = self.free_path(&name, true);
         if directory.rename(Path::new(&from), Path::new(&to)).is_err() {
             self.movable.insert(key, (name, from));
             return None;
@@ -1172,9 +1183,10 @@ impl<'a> OutputNames<'a> {
     }
 }
 
-fn make_unique_path(path: &str, is_taken: impl Fn(&str) -> bool) -> String {
+// Also returns the number that the path got, or `first` if none.
+fn make_unique_path(path: &str, first: u32, is_taken: impl Fn(&str) -> bool) -> (String, u32) {
     if !is_taken(path) {
-        return path.to_string();
+        return (path.to_string(), first);
     }
 
     // Find the extension point (if any)
@@ -1194,19 +1206,19 @@ fn make_unique_path(path: &str, is_taken: impl Fn(&str) -> bool) -> String {
     };
 
     // Try .2, .3, etc. until we find a free name
-    for suffix in 2..10000 {
+    for suffix in first..10000 {
         let candidate = match ext {
             Some(e) => format!("{}.{}{}", base, suffix, e),
             None => format!("{}.{}", base, suffix),
         };
 
         if !is_taken(&candidate) {
-            return candidate;
+            return (candidate, suffix);
         }
     }
 
     // Fallback (should never happen in practice)
-    format!("{}.{}", path, rand_suffix())
+    (format!("{}.{}", path, rand_suffix()), 10000)
 }
 
 fn rand_suffix() -> u32 {
@@ -1728,6 +1740,22 @@ mod tests {
     use super::{
         below_target_path, json_string, normalize_output_relative_path, shell_escape_single_quoted,
     };
+
+    #[test]
+    fn the_search_for_a_free_name_goes_on_where_it_ended() {
+        let mut names = super::OutputNames::new("no such folder".as_ref());
+        for number in 1..1000u32 {
+            let path = names.free_path("d/x.rar", false);
+            let expected = match number {
+                1 => "d/x.rar".to_string(),
+                _ => format!("d/x.{number}.rar"),
+            };
+            assert_eq!(path, expected);
+            assert!(names.numbers.get("d/x.rar").is_none_or(|&n| n == number));
+            names.paths.insert(super::OutputNames::key(&path));
+        }
+        assert_eq!(names.numbers["d/x.rar"], 999);
+    }
 
     #[test]
     fn only_errors_of_one_path_let_extraction_go_on() {
