@@ -220,6 +220,34 @@ fn data_shared_by_links_outlives_any_of_them() {
     }
 }
 
+// The ID of the name that takes over the data must lead to it alone.
+#[test]
+fn a_first_name_stays_if_its_heir_shares_an_id() {
+    let data = "<data><offset>0</offset><length>1</length><size>1</size></data>";
+    let other = "<data><offset>1</offset><length>1</length><size>1</size></data>";
+    let archive = |last: u32| {
+        let files = format!(
+            "<file id=\"1\"><name>a</name><type link=\"original\">hardlink</type>{data}</file>\
+             <file id=\"2\"><name>b</name><type link=\"1\">hardlink</type></file>\
+             <file id=\"3\"><name>c</name><type link=\"1\">hardlink</type></file>\
+             <file id=\"{last}\"><name>x</name><type link=\"original\">hardlink</type>{other}</file>\
+             <file id=\"5\"><name>y</name><type link=\"{last}\">hardlink</type></file>"
+        );
+        build(&toc(&files), b"12")
+    };
+    let mut tx = edit(&archive(4));
+    tx.delete("a").unwrap();
+    assert_eq!(read(&tx.commit_bytes().unwrap()).len(), 4);
+
+    let repeated = archive(2);
+    let mut expected = read(&repeated);
+    let mut tx = edit(&repeated);
+    assert_eq!(kind(tx.delete("a")), EditErrorKind::UnsupportedMember);
+    tx.delete("b").unwrap();
+    expected.remove("b");
+    assert_eq!(read(&tx.commit_bytes().unwrap()), expected);
+}
+
 #[test]
 fn heap_data_that_several_files_use_is_kept() {
     let file = |id: u32, name: &str, offset: u32, len: u32| {

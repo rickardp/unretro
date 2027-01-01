@@ -49,6 +49,9 @@ pub(crate) struct XarEditor {
     sources: Vec<Option<usize>>,
     // Files with another name in this archive.
     linked: BTreeSet<usize>,
+    // First names whose data cannot pass to another name: that one shares its
+    // ID with an unrelated file.
+    bound: BTreeSet<usize>,
     // The digests of new data.
     style: String,
     budget: Budget,
@@ -166,11 +169,19 @@ impl XarEditor {
         let (folders, files) =
             (0..toc.files.len()).partition(|&i| toc.files[i].kind == Kind::Directory);
         let sources = sources(&toc.files);
+        let mut ids = BTreeMap::<&str, usize>::new();
+        for file in &toc.files {
+            *ids.entry(&file.id).or_default() += 1;
+        }
         let mut linked = BTreeSet::new();
+        let mut bound = BTreeSet::new();
         for (i, source) in sources.iter().enumerate() {
             if *source != Some(i) {
                 linked.insert(i);
                 linked.extend(source);
+                if ids[toc.files[i].id.as_str()] > 1 {
+                    bound.extend(source);
+                }
             }
         }
         Ok(Self {
@@ -182,6 +193,7 @@ impl XarEditor {
             names,
             sources,
             linked,
+            bound,
             style,
             budget: budget.child(),
         })
@@ -668,6 +680,10 @@ impl ArchiveEditor for XarEditor {
     fn can_delete(&self, index: usize) -> Result<()> {
         // Any file can go, but only a regular one has a fork.
         match self.slot(index) {
+            Slot::Data(file) if self.bound.contains(&file) => Err(refuse(
+                &self.names[file].data,
+                "another name of the file shares its ID with an unrelated file",
+            )),
             Slot::Data(_) => Ok(()),
             _ => self.can_replace(index),
         }
