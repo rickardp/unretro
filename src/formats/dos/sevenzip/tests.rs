@@ -816,3 +816,25 @@ fn branch_filters_take_pieces_of_any_size() {
         }
     }
 }
+
+#[test]
+fn digests_are_listed_once() {
+    let data = b"abc";
+    let digest = crc32(data).to_le_bytes();
+    // The folder has the digest, so a list of the others takes two bytes.
+    let with = |lists: usize| {
+        let header = join(&[
+            &[0x01, 0x04, 0x06, 0, 1, 0x09, 3, 0, 0x07, 0x0B, 1, 0, 1],
+            COPY,
+            &[0x0C, 3, 0x0A, 1],
+            &digest,
+            &[0, 0x08],
+            &[0x0A, 1].repeat(lists),
+            &[0, 0, 0],
+        ]);
+        archive(data, &header)
+    };
+    assert!(open(&with(0)).is_ok());
+    assert!(open(&with(1)).is_ok());
+    assert!(failure(&with(2)).contains("repeats a part"));
+}

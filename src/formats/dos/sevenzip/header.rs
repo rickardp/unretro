@@ -388,6 +388,7 @@ impl Streams {
 
     fn read_parts(&mut self, reader: &mut Reader<'_>, memory: &mut Memory) -> Parsed<()> {
         let mut parts: Option<Vec<(u64, Option<u32>)>> = None;
+        let mut has_digests = false;
         loop {
             let id = reader.number()?;
             // Sizes that follow are optional if there is nothing to say.
@@ -404,7 +405,9 @@ impl Streams {
                         folder.parts = usize::try_from(reader.number()?).map_err(|_| TOO_MANY)?;
                     }
                 }
-                DIGESTS => {
+                // Going through all folders again would take only two bytes.
+                DIGESTS if !has_digests => {
+                    has_digests = true;
                     let parts = parts.as_mut().ok_or(TRUNCATED)?;
                     // Digests that the folders have are not repeated.
                     let is_known = |folder: &Folder| folder.parts == 1 && folder.digest.is_some();
@@ -420,7 +423,7 @@ impl Streams {
                         }
                     }
                 }
-                SUBSTREAM_COUNTS | SIZES => return Err("repeats a part"),
+                SUBSTREAM_COUNTS | SIZES | DIGESTS => return Err("repeats a part"),
                 _ => reader.skip()?,
             }
         }
