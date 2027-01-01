@@ -576,10 +576,12 @@ fn extract_files(
                     }
 
                     // Try to write resource fork
-                    let created = output_directory
-                        .as_ref()
-                        .unwrap()
-                        .create(Path::new(&sanitized_base), false);
+                    let created = names.create(
+                        output_directory.as_ref().unwrap(),
+                        &mut read_only,
+                        &sanitized_base,
+                        false,
+                    );
                     let base_file = match created {
                         Ok(file) => file,
                         Err(e) if is_path_error(&e, &out_base_path) => {
@@ -650,10 +652,12 @@ fn extract_files(
                 return Ok(VisitAction::Continue);
             }
 
-            let created = output_directory
-                .as_ref()
-                .unwrap()
-                .create(Path::new(&unique_path), true);
+            let created = names.create(
+                output_directory.as_ref().unwrap(),
+                &mut read_only,
+                &unique_path,
+                true,
+            );
             let mut output_file = match created {
                 Ok(file) => file,
                 Err(e) if is_path_error(&e, &out_path) => {
@@ -664,6 +668,9 @@ fn extract_files(
                 Err(e) => return Err(at_path(&out_path, &e).into()),
             };
             names.written(unique_path.clone(), &output_file)?;
+            if is_unread {
+                names.may_move(&sanitized, &unique_path, &output_file)?;
+            }
             output_file.write_all(entry.data)?;
 
             // Preserve Finder attributes (type/creator codes)
@@ -765,7 +772,13 @@ fn extract_files(
                 }
             };
             let out_path = output_root_path.join(&sanitized);
-            let created = match output_directory.create_dir(Path::new(&sanitized)) {
+            let mut created = output_directory.create_dir(Path::new(&sanitized));
+            if !matches!(created, Ok(true))
+                && names.make_way(output_directory, &sanitized).is_some()
+            {
+                created = output_directory.create_dir(Path::new(&sanitized));
+            }
+            let created = match created {
                 Err(e) if is_path_error(&e, &out_path) => {
                     *unwritten += 1;
                     nonfatal_warnings.push(format!("empty folder '{sanitized}' not created: {e}"));
@@ -862,6 +875,12 @@ impl ReadOnlyFiles {
             self.0.insert(id, (path.to_owned(), mode.to_owned()));
         }
         Ok(())
+    }
+
+    fn moved(&mut self, id: (u64, u64), to: String) {
+        if let Some((path, _)) = self.0.get_mut(&id) {
+            *path = to;
+        }
     }
 
     // Reopened by path, as holding every file open could exhaust descriptors.
@@ -1015,6 +1034,7 @@ fn shell_escape_single_quoted(value: &str) -> String {
 /// Names of the files of this extraction. No file is written over another one
 /// of it, also where the file system takes two names for the same, as most on
 /// macOS and Windows do if they differ in case. Older files are replaced.
+/// A container written whole gives its name up to a folder that needs it.
 struct OutputNames<'a> {
     root: &'a Path,
     // In lower case if `file_id` cannot tell files apart.
@@ -1023,6 +1043,20 @@ struct OutputNames<'a> {
     // By the name in the archive, where its latest file went, and whether only
     // the resource fork of that has been seen.
     latest: HashMap<String, (String, bool)>,
+    // Containers written whole: the name in the archive and the path.
+    movable: HashMap<FileKey, (String, String)>,
+}
+
+// The path in lower case where `file_id` cannot tell files apart.
+type FileKey = ((u64, u64), String);
+
+fn file_key(path: &str, metadata: &std::fs::Metadata) -> FileKey {
+    let path = if cfg!(unix) {
+        String::new()
+    } else {
+        path.to_lowercase()
+    };
+    (file_id(metadata), path)
 }
 
 impl<'a> OutputNames<'a> {
@@ -1032,6 +1066,7 @@ impl<'a> OutputNames<'a> {
             paths: HashSet::new(),
             files: HashSet::new(),
             latest: HashMap::new(),
+            movable: HashMap::new(),
         }
     }
 
@@ -1076,6 +1111,64 @@ impl<'a> OutputNames<'a> {
         self.files.insert(file_id(&file.metadata()?));
         self.paths.insert(Self::key(&path));
         Ok(())
+    }
+
+    fn may_move(&mut self, name: &str, path: &str, file: &std::fs::File) -> std::io::Result<()> {
+        let key = file_key(path, &file.metadata()?);
+        self.movable.insert(key, (name.to_owned(), path.to_owned()));
+        Ok(())
+    }
+
+    fn create(
+        &mut self,
+        directory: &fs_access::ConfinedDir,
+        read_only: &mut ReadOnlyFiles,
+        path: &str,
+        truncate: bool,
+    ) -> std::io::Result<std::fs::File> {
+        let created = directory.create(Path::new(path), truncate);
+        let Some((parent, _)) = path.rsplit_once('/').filter(|_| created.is_err()) else {
+            return created;
+        };
+        let Some((id, moved_to)) = self.make_way(directory, parent) else {
+            return created;
+        };
+        read_only.moved(id, moved_to);
+        directory.create(Path::new(path), truncate)
+    }
+
+    // Renames a container written whole that is in the way of this folder.
+    fn make_way(
+        &mut self,
+        directory: &fs_access::ConfinedDir,
+        folder: &str,
+    ) -> Option<((u64, u64), String)> {
+        if self.movable.is_empty() {
+            return None;
+        }
+        let ends = folder.match_indices('/').map(|(at, _)| at);
+        let (key, (name, from)) = ends.chain([folder.len()]).find_map(|end| {
+            let path = &folder[..end];
+            let metadata = std::fs::metadata(self.root.join(path)).ok()?;
+            self.movable.remove_entry(&file_key(path, &metadata))
+        })?;
+        let to = make_unique_path(&name, |path| {
+            self.is_taken(path) || self.root.join(path).is_dir()
+        });
+        if directory.rename(Path::new(&from), Path::new(&to)).is_err() {
+            self.movable.insert(key, (name, from));
+            return None;
+        }
+        self.paths.remove(&Self::key(&from));
+        self.paths.insert(Self::key(&to));
+        if let Some((path, _)) = self.latest.get_mut(&name).filter(|(path, _)| *path == from) {
+            path.clone_from(&to);
+        }
+        let id = key.0;
+        let metadata = std::fs::metadata(self.root.join(&to)).ok()?;
+        self.movable
+            .insert(file_key(&to, &metadata), (name, to.clone()));
+        Some((id, to))
     }
 }
 

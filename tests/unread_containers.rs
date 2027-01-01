@@ -287,6 +287,48 @@ fn empty_files_do_not_make_up_for_lost_ones() {
     assert_eq!(paths, ["x.zip/empty", "x.zip", "y.zip/empty"]);
 }
 
+#[test]
+fn a_container_extracted_whole_makes_way_for_a_folder() {
+    let damaged = [b"Rar!\x1a\x07\x01\x00".as_slice(), &[0x55; 60]].concat();
+    let good = zip(&[("text", b"good")]);
+    let archive = zip(&[
+        ("1/a.rar", &damaged),
+        ("2/a.rar", &good),
+        ("2/a.rar/more/file", b"file"),
+        ("3/a.rar", &damaged),
+        ("4/b", &damaged),
+        ("5/b/c", &damaged),
+        ("6/b/c/file", b"file"),
+        ("7/d", &damaged),
+        ("7/d/", b""),
+    ]);
+    let run = Extraction::of(&archive, &["--strip-components=1"]);
+    assert!(run.output.status.success(), "{}", run.errors());
+    assert_eq!(
+        run.files(),
+        expected(&[
+            ("a.rar/text", b"good"),
+            ("a.rar/more/file", b"file"),
+            ("a.2.rar", &damaged),
+            ("a.3.rar", &damaged),
+            ("b.2", &damaged),
+            ("b/c.2", &damaged),
+            ("b/c/file", b"file"),
+            ("d.2", &damaged),
+        ])
+    );
+    assert!(run.dir.path().join("out/d").is_dir());
+
+    // One folder or two, as the file system has it.
+    let archive = zip(&[("X.rar", &damaged), ("x.rar", &good)]);
+    let run = Extraction::of(&archive, &[]);
+    assert!(run.output.status.success(), "{}", run.errors());
+    let files = run.files();
+    assert_eq!(files["x.rar/text"], b"good");
+    assert_eq!(files.len(), 2);
+    assert!(files.values().any(|data| *data == damaged));
+}
+
 #[cfg(unix)]
 #[test]
 fn a_container_extracted_whole_keeps_its_mode() {

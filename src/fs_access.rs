@@ -81,6 +81,13 @@ impl ConfinedDir {
         Ok(file)
     }
 
+    /// Replaces a file that has the new name.
+    pub(crate) fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        Self::relative(from)?;
+        Self::relative(to)?;
+        self.0.rename(from, &self.0, to)
+    }
+
     /// Returns `false` if something other than a directory has the name of
     /// `path` or of one of its parents.
     pub(crate) fn create_dir(&self, path: &Path) -> io::Result<bool> {

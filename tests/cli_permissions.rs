@@ -384,6 +384,25 @@ fn only_a_container_extracted_whole_gets_its_fork() {
 }
 
 #[test]
+fn a_container_that_makes_way_keeps_its_mode() {
+    let broken = [b"Rar!\x1a\x07\x01\x00".as_slice(), &[0x55; 60]].concat();
+    for (name, archive) in archives(&[
+        member("x.rar", &broken, 0o444),
+        member("x.rar/file", b"file", 0o644),
+    ]) {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join(name), archive).unwrap();
+        let output = extract(dir.path(), name, "--preserve-permissions");
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stderr.starts_with(b"Warning: traversal"));
+        let moved = dir.path().join("out/x.2.rar");
+        assert_eq!(mode(&moved), 0o444);
+        assert_eq!(contents(&moved), broken);
+        assert_eq!(contents(&dir.path().join("out/x.rar/file")), b"file");
+    }
+}
+
+#[test]
 fn a_file_with_only_a_fork_counts_as_read() {
     let sidecar = apple_double(&resource_fork());
     let mut inner = zip(&[

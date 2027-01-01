@@ -2233,7 +2233,8 @@ extracted as folders of their contents; the original file is not written. In Rus
 A nested container that cannot be opened, or of which no data can be read (encrypted,
 damaged, an unsupported variant, below the maximum depth or beyond the size budget), is
 written as the original file, and the reason is a warning. Empty files in it are extracted
-as well, and a resource fork of an empty file counts as data. If only some of its files cannot
+as well, and a resource fork of an empty file counts as data. Where a folder needs the name
+of the original file, that is numbered (`inner.2.rar`). If only some of its files cannot
 be read, the others are extracted and the warning says what was left out. The first five
 warnings are shown with the number of the others; `--verbose` shows all.
 
