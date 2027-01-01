@@ -6,7 +6,7 @@ use crate::error::Result;
 use crate::formats::common::crc32::crc32;
 use crate::formats::members::{Member, MemberList};
 
-use super::bits::BitReader;
+use super::bits::{BitReader, align};
 use super::catalog::{Record, Records, generated_name};
 use super::codecs::{self, CodecError, Method};
 use super::elements::{Element, Item, Stream, algorithm, attribute, kind};
@@ -43,6 +43,7 @@ struct Fork {
 }
 
 pub(super) struct Packed {
+    #[cfg(feature = "edit")]
     pub identifier: u64,
     pub len: Option<u64>,
     pub method: Method,
@@ -77,6 +78,7 @@ impl Packed {
             })
         });
         Self {
+            #[cfg(feature = "edit")]
             identifier: element.attribute(attribute::IDENTIFIER).unwrap_or(0),
             len: element.attribute(attribute::LENGTH),
             method: Method::from_key(element.algorithm(algorithm::COMPRESSION)),
@@ -159,13 +161,31 @@ enum Content {
     Failed(usize),
 }
 
+// Where the element of a stream starts. It is read again when it is needed, as
+// an element takes a few bytes in the archive and a `Packed` over a hundred.
+struct Place {
+    identifier: u64,
+    start: usize,
+}
+
+impl Place {
+    // The stream and what its position refers to.
+    fn open<'a>(&self, data: &'a [u8]) -> Option<(Packed, &'a [u8])> {
+        let data = data.get(self.start..)?;
+        match Item::read(data, &mut BitReader::new(data))? {
+            Item::Stream(element, stream) => Some((Packed::new(&element, stream), data)),
+            _ => None,
+        }
+    }
+}
+
 pub(super) struct Contents<'a> {
-    // What the positions of the streams refer to.
+    // What the places of the streams refer to.
     data: &'a [u8],
     entries: Vec<Entry>,
     forks: Vec<Fork>,
-    streams: Vec<Packed>,
-    catalogs: Vec<Packed>,
+    streams: Vec<Place>,
+    catalogs: Vec<Place>,
     // Elements of a kind that is not known.
     unknown: usize,
     incomplete: Option<&'static str>,
@@ -184,6 +204,8 @@ impl<'a> Contents<'a> {
             incomplete: None,
         };
         for _ in 0..MAX_ELEMENTS {
+            align(bits);
+            let start = usize::try_from(bits.bit_pos() / 8).unwrap_or(usize::MAX);
             let Some(item) = Item::read(data, bits) else {
                 contents.incomplete = Some("the archive is cut off or damaged");
                 return contents;
@@ -206,12 +228,18 @@ impl<'a> Contents<'a> {
                     index: element.attribute(attribute::INDEX).unwrap_or(0),
                     len: element.attribute(attribute::LENGTH).unwrap_or(0),
                 }),
-                Item::Stream(element, stream) => match element.kind {
-                    kind::DATA => contents.streams.push(Packed::new(&element, stream)),
-                    kind::CATALOG => contents.catalogs.push(Packed::new(&element, stream)),
-                    kind::INDEX | kind::LOCATOR | kind::LINK => {}
-                    _ => contents.unknown += 1,
-                },
+                Item::Stream(element, _) => {
+                    let place = Place {
+                        identifier: element.attribute(attribute::IDENTIFIER).unwrap_or(0),
+                        start,
+                    };
+                    match element.kind {
+                        kind::DATA => contents.streams.push(place),
+                        kind::CATALOG => contents.catalogs.push(place),
+                        kind::INDEX | kind::LOCATOR | kind::LINK => {}
+                        _ => contents.unknown += 1,
+                    }
+                }
             }
         }
         contents.incomplete = Some("the archive has too many elements");
@@ -321,9 +349,12 @@ impl<'a> Contents<'a> {
             let Some(mut claimed) = claims.remove(&catalog.identifier) else {
                 continue;
             };
+            let Some((catalog, data)) = catalog.open(self.data) else {
+                continue;
+            };
             let limit = list.allowance().min(MAX_CATALOG);
             let mut made = 0;
-            let unpacked = catalog.unpack_counted(self.data, limit, &mut made);
+            let unpacked = catalog.unpack_counted(data, limit, &mut made);
             list.charge(made)?;
             let data = match unpacked {
                 Ok(data) => data,
@@ -414,19 +445,22 @@ impl<'a> Contents<'a> {
         // Of streams with the same identifier the first one counts.
         let mut seen: FastMap<u64, ()> = FastMap::default();
         for stream in core::mem::take(&mut self.streams) {
-            if seen.insert(stream.identifier, ()).is_some() {
-                continue;
-            }
             let first = slots.partition_point(|slot| slot.0 < stream.identifier);
             let wanted = &slots[first..];
             let count = wanted.partition_point(|slot| slot.0 == stream.identifier);
             let wanted = &wanted[..count];
+            if count == 0 || seen.insert(stream.identifier, ()).is_some() {
+                continue;
+            }
             if wanted.iter().all(|slot| slot.3.is_none()) {
                 continue;
             }
+            let Some((stream, data)) = stream.open(self.data) else {
+                continue;
+            };
             let mut made = 0;
             let unpacked = forks_fit(&stream, wanted)
-                .and_then(|()| stream.unpack_counted(self.data, list.allowance(), &mut made));
+                .and_then(|()| stream.unpack_counted(data, list.allowance(), &mut made));
             list.charge(made)?;
             match unpacked {
                 Ok(data) => {
@@ -496,4 +530,30 @@ fn hand_out(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::Writer;
+    use super::*;
+
+    #[test]
+    fn unused_streams_take_little_memory() {
+        const COUNT: usize = 1000;
+        let mut writer = Writer::default();
+        for kind in [kind::DATA, kind::CATALOG] {
+            for _ in 0..COUNT {
+                writer.element(kind, &[], &[]);
+                writer.stream(b"");
+                writer.stream(b"");
+            }
+        }
+        writer.element(kind::END, &[], &[]);
+        let contents = Contents::read(&writer.bytes, &mut BitReader::new(&writer.bytes));
+        assert_eq!(contents.incomplete, None);
+        for list in [&contents.streams, &contents.catalogs] {
+            assert_eq!(list.len(), COUNT);
+            assert!(size_of_val(&list[..]) <= 8 * writer.bytes.len() / 2);
+        }
+    }
 }
