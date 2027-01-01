@@ -741,21 +741,52 @@ mod in_one_pass {
         assert!(seen == whole);
     }
 
+    fn record(ino: usize, links: usize, path: &str, data: &[u8]) -> Vec<u8> {
+        let mut out = b"070701".to_vec();
+        let (size, name) = (data.len(), path.len() + 1);
+        for field in [ino, 0o100_644, 0, 0, links, 0, size, 0, 0, 0, 0, name, 0] {
+            out.extend(format!("{field:08x}").bytes());
+        }
+        out.extend(format!("{path}\0").bytes());
+        out.resize(out.len().next_multiple_of(4), 0);
+        out.extend(data);
+        out.resize(out.len().next_multiple_of(4), 0);
+        out
+    }
+
+    // More of them than lookups can pay for one by one.
+    #[test]
+    fn many_links_after_a_large_file_get_its_data() {
+        let large = vec![7; 9_000_000];
+        // So much that the data is gone.
+        let other = noise(200_000, 1);
+        let mut archive = record(1, 30, "large", &large);
+        for i in 0..28 {
+            archive.extend(record(
+                2,
+                1,
+                &format!("other{i}"),
+                &other[..i % 2 * 200_000],
+            ));
+            archive.extend(record(1, 30, &format!("link{i}"), b""));
+        }
+        // Until here the data is kept, but not along with this.
+        archive.extend(record(3, 1, "next", &large));
+        archive.extend(record(1, 30, "last", b""));
+        archive.extend(record(0, 1, "TRAILER!!!", b""));
+        let packed = lzw(&archive).remove(1);
+        let file = Wrapped::<Lzw, _>::open_holding(&packed[..], "a.cpio", true, 0).unwrap();
+        let (seen, skipped) = visit(&*file.archive().unwrap().1);
+        assert_eq!(skipped, None);
+        let links = seen
+            .iter()
+            .filter(|(path, data)| !path.contains("other") && *data == large);
+        assert_eq!((links.count(), seen.len()), (31, 59));
+    }
+
     // The names of a file come with its data, wherever that is.
     #[test]
     fn hard_links_get_their_data() {
-        fn record(ino: usize, links: usize, path: &str, data: &[u8]) -> Vec<u8> {
-            let mut out = b"070701".to_vec();
-            let (size, name) = (data.len(), path.len() + 1);
-            for field in [ino, 0o100_644, 0, 0, links, 0, size, 0, 0, 0, 0, name, 0] {
-                out.extend(format!("{field:08x}").bytes());
-            }
-            out.extend(format!("{path}\0").bytes());
-            out.resize(out.len().next_multiple_of(4), 0);
-            out.extend(data);
-            out.resize(out.len().next_multiple_of(4), 0);
-            out
-        }
         let (early, late) = (noise(900, 1), noise(2_000_000, 2));
         let much = noise(9_000_000, 3);
         let archive = [

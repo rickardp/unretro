@@ -3,7 +3,7 @@
 
 use core::ops::Range;
 
-use super::{Codec, Content, Cursor, Index, Kind, Listing, Scan, failed, read_listing};
+use super::{Codec, Content, Cursor, HELD, Index, Kind, Listing, Scan, failed, read_listing};
 use crate::compat::{Arc, Box, Cow, String, Vec};
 use crate::error::Result;
 use crate::formats::common::input::{Input, Locked};
@@ -18,8 +18,9 @@ pub(crate) trait Passing: Input {
     // Hands out bytes that have been reached. False if they are gone.
     fn give(&self, range: Range<usize>, take: &mut dyn FnMut(&[u8]) -> Result<()>) -> Result<bool>;
 
-    // Bytes that are gone.
-    fn again(&self, range: Range<usize>) -> Result<Vec<u8>>;
+    // Bytes that are gone. They are kept for a while, as others with the same
+    // range may follow.
+    fn again(&self, range: Range<usize>) -> Result<Arc<Vec<u8>>>;
 }
 
 // What has been decoded to tell and look over an archive.
@@ -63,6 +64,26 @@ pub(super) struct Forward<'a, C: Codec> {
 struct Pass<'s, 'a, C: Codec> {
     scan: Scan<'a, C>,
     owner: &'s Forward<'a, C>,
+    repeated: Locked<Option<Repeated>>,
+}
+
+// Data that was decoded again.
+struct Repeated {
+    range: Range<usize>,
+    data: Arc<Vec<u8>>,
+    // Freed before the scan gets beyond this, so that the next large file is
+    // not held as well.
+    until: usize,
+}
+
+impl<C: Codec> Pass<'_, '_, C> {
+    fn reading(&self, end: usize) {
+        self.repeated.with(|repeated| {
+            if repeated.as_ref().is_some_and(|it| it.until < end) {
+                *repeated = None;
+            }
+        });
+    }
 }
 
 impl<C: Codec> Input for Pass<'_, '_, C> {
@@ -71,14 +92,17 @@ impl<C: Codec> Input for Pass<'_, '_, C> {
     }
 
     fn reaches(&self, end: usize) -> Result<bool> {
+        self.reading(end);
         self.scan.reaches(end)
     }
 
     fn read_up_to(&self, range: Range<usize>) -> Result<Cow<'_, [u8]>> {
+        self.reading(range.end);
         self.scan.read_up_to(range)
     }
 
     fn read(&self, range: Range<usize>) -> Result<Cow<'_, [u8]>> {
+        self.reading(range.end);
         self.scan.read(range)
     }
 }
@@ -101,12 +125,28 @@ impl<C: Codec> Passing for Pass<'_, '_, C> {
         })
     }
 
-    fn again(&self, range: Range<usize>) -> Result<Vec<u8>> {
+    fn again(&self, range: Range<usize>) -> Result<Arc<Vec<u8>>> {
+        let kept = self.repeated.with(|repeated| {
+            // Anything else is freed before more is decoded.
+            *repeated = repeated.take().filter(|it| it.range == range);
+            repeated.as_ref().map(|it| it.data.clone())
+        });
+        if let Some(data) = kept {
+            return Ok(data);
+        }
         let known = self
             .owner
             .known()
             .ok_or_else(|| failed("the content cannot be read again"))?;
-        known.content.lookup(range).map(Cow::into_owned)
+        let data = Arc::new(known.content.lookup(range.clone())?.into_owned());
+        self.repeated.with(|repeated| {
+            *repeated = Some(Repeated {
+                range,
+                data: data.clone(),
+                until: self.scan.len().saturating_add(HELD),
+            });
+        });
+        Ok(data)
     }
 }
 
@@ -184,6 +224,7 @@ impl<C: Codec> Container for Forward<'_, C> {
         let pass = Pass {
             scan: self.begin()?,
             owner: self,
+            repeated: Locked::new(None),
         };
         let mut stopped = false;
         let mut take = |entry: &Entry<'_>, place: usize| {

@@ -2060,7 +2060,8 @@ with `EntryType::Leaves`, in the CLI and in Python's `walk`.
   AppleDouble file that comes after its file, with no other one before that, is not applied
   to it but delivered as a file of its own. Archives made by macOS store it first.
 - Finding a file out of order, such as an AppleDouble file for the one being visited, decodes
-  again from the nearest restart point. All such lookups together may decode 8 times the size
+  again from the nearest restart point. So does finding the data for hard links in a cpio
+  archive that come after it, once for links that are within 4 MiB of each other. All such lookups together may decode 8 times the size
   of the archive (at least 64 MiB). Compressed data that yields less than half its size
   counts as well, so that padding is not free. Lookups beyond find nothing, which is reported.
 - Listings show the size of the archive, but `Entry::size` of an announced archive is 0 if
