@@ -278,12 +278,19 @@ struct Slot {
     used: bool,
     prefix: u16,
     byte: u8,
+    // A later slot of the chain, or 0.
     link: u16,
+    // Distance to a later slot, with only used ones between; 0 if unused.
+    skip: u16,
 }
 
+// Chains and runs of used slots get shortcuts when they are walked, as many
+// strings can have the same key.
 struct HashTable {
     hash: Hash,
     slots: Vec<Slot>,
+    #[cfg(test)]
+    steps: usize,
 }
 
 impl HashTable {
@@ -291,11 +298,42 @@ impl HashTable {
         let mut table = Self {
             hash,
             slots: vec![Slot::default(); SLOTS],
+            #[cfg(test)]
+            steps: 0,
         };
         for byte in 0..=255 {
             table.add(NO_PREFIX, byte);
         }
         table
+    }
+
+    fn chain_end(&mut self, mut at: usize) -> usize {
+        while self.slots[at].link != 0 {
+            #[cfg(test)]
+            {
+                self.steps += 1;
+            }
+            let next = usize::from(self.slots[at].link);
+            if self.slots[next].link != 0 {
+                self.slots[at].link = self.slots[next].link;
+            }
+            at = next;
+        }
+        at
+    }
+
+    // The first unused slot from `at` on.
+    fn unused(&mut self, mut at: usize) -> usize {
+        while self.slots[at].skip != 0 {
+            #[cfg(test)]
+            {
+                self.steps += 1;
+            }
+            let next = (at + usize::from(self.slots[at].skip)) % SLOTS;
+            self.slots[at].skip += self.slots[next].skip;
+            at = next;
+        }
+        at
     }
 
     // Returns the slot. There must be an unused one.
@@ -310,14 +348,9 @@ impl HashTable {
         };
         let mut at = hash as usize % SLOTS;
         if self.slots[at].used {
-            while self.slots[at].link != 0 {
-                at = usize::from(self.slots[at].link);
-            }
-            let last = at;
-            at = (at + 101) % SLOTS;
-            while self.slots[at].used {
-                at = (at + 1) % SLOTS;
-            }
+            let last = self.chain_end(at);
+            at = self.unused((last + 101) % SLOTS);
+            // Slot 0 does not extend a chain: the next string replaces it.
             self.slots[last].link = at as u16;
         }
         self.slots[at] = Slot {
@@ -325,6 +358,7 @@ impl HashTable {
             prefix,
             byte,
             link: 0,
+            skip: 1,
         };
         at
     }
@@ -815,6 +849,49 @@ mod tests {
             let big: Vec<u8> = slots.iter().flat_map(|slot| slot.to_be_bytes()).collect();
             let crcs = [&bytes, &big].map(|bytes| crate::formats::common::crc16::arc(bytes));
             assert!(crcs.contains(&crc), "{crcs:04X?}");
+        }
+    }
+
+    // Section 3.3 to the letter.
+    fn place(slots: &mut [Option<u16>], hash: Hash, prefix: u16, byte: u8) -> usize {
+        let key = usize::from(prefix.wrapping_add(u16::from(byte)));
+        let mut at = match hash {
+            Hash::A => ((key | 0x800) * (key | 0x800)) >> 6,
+            Hash::B => key * 15_073,
+        } % SLOTS;
+        if slots[at].is_some() {
+            while let Some(next @ 1..) = slots[at] {
+                at = usize::from(next);
+            }
+            let last = at;
+            at = (at + 101) % SLOTS;
+            while slots[at].is_some() {
+                at = (at + 1) % SLOTS;
+            }
+            slots[last] = Some(at as u16);
+        }
+        slots[at] = Some(0);
+        at
+    }
+
+    #[test]
+    fn strings_with_few_keys_are_placed_as_described_and_fast() {
+        for hash in [Hash::A, Hash::B] {
+            for keys in [1, 2, 50, 700, 4096] {
+                let mut table = HashTable::new(hash);
+                let mut slots = vec![None; SLOTS];
+                for byte in 0..=255 {
+                    place(&mut slots, hash, NO_PREFIX, byte);
+                }
+                let mut seed = 1u32;
+                for _ in 0..FREE_SLOTS {
+                    seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                    let prefix = ((seed >> 16) % keys) as u16;
+                    let expected = place(&mut slots, hash, prefix, 7);
+                    assert_eq!(table.add(prefix, 7), expected, "{keys}");
+                }
+                assert!(table.steps < 8 * SLOTS, "{keys}: {}", table.steps);
+            }
         }
     }
 
