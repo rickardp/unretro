@@ -459,6 +459,34 @@ fn pack(method: u8, plain: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
+// Readers limit all output together. Stated sizes can be wrong, so the files that
+// stay are unpacked if these are too much. `new` is what the rest takes.
+fn check_expansion(bytes: &[u8], untouched: &[&Record], new: usize, len: usize) -> Result<()> {
+    let over = || limit_error("archive reader output budget");
+    let allowed = OutputBudget::for_input(len, OUTPUT_RATIO).remaining();
+    let mut left = usize::try_from(allowed)
+        .unwrap_or(usize::MAX)
+        .checked_sub(new)
+        .ok_or_else(over)?;
+    let stated = untouched
+        .iter()
+        .fold(0usize, |sum, record| sum.saturating_add(record.unpacked));
+    if stated <= left {
+        return Ok(());
+    }
+    for record in untouched {
+        let item = read_item(bytes, record.span.start).ok_or_else(|| damaged("an entry"))?;
+        let limit = record.unpacked.min(left);
+        left -= match decode(&item, &bytes[record.data.clone()], limit) {
+            Ok(data) => data.len(),
+            Err(TOO_LONG) if limit < record.unpacked => return Err(over()),
+            // What readers charge for a damaged one.
+            Err(_) => limit.min(left / 16),
+        };
+    }
+    Ok(())
+}
+
 struct Checksum(u16);
 
 impl Write for Checksum {
@@ -660,6 +688,7 @@ impl ArchiveEditor for ZooEditor {
         let mut parts: Vec<Part<'_>> = Vec::new();
         let mut at = first;
         let mut work = 0usize;
+        let mut untouched = Vec::new();
         let mut member = 0;
         for record in &self.records {
             let index = member;
@@ -687,8 +716,8 @@ impl ArchiveEditor for ZooEditor {
                     (contents, len)
                 }
                 None => {
-                    if record.path.is_some() {
-                        work = work.saturating_add(record.unpacked);
+                    if record.path.is_some() && record.method <= LZH {
+                        untouched.push(record);
                     }
                     let place = record.data.start..record.span.end;
                     (Contents::Kept(place), record.data.len())
@@ -723,16 +752,18 @@ impl ArchiveEditor for ZooEditor {
             });
             at = next;
         }
+        let counts = self.keeps_generations && self.is_full;
+        let mut versions: HashMap<String, u16> = HashMap::new();
+        if counts && !additions.is_empty() {
+            for record in &self.records {
+                let last = versions.entry(self.key(&record.plain)).or_default();
+                *last = record.version.max(*last);
+            }
+        }
         for (path, data) in additions {
-            let version = if self.keeps_generations && self.is_full {
-                let key = self.key(path);
-                let same = |record: &&Record| self.key(&record.plain) == key;
-                let last = self
-                    .records
-                    .iter()
-                    .filter(same)
-                    .map(|record| record.version);
-                last.max().unwrap_or(0).saturating_add(1)
+            let version = if counts {
+                let last = versions.get(&self.key(path)).copied();
+                last.unwrap_or(0).saturating_add(1)
             } else {
                 0
             };
@@ -787,11 +818,7 @@ impl ArchiveEditor for ZooEditor {
                 .iter()
                 .map(|(path, _)| 2 * path.len() + 256)
                 .sum::<usize>();
-        if work.saturating_add(names) as u64
-            > OutputBudget::for_input(len, OUTPUT_RATIO).remaining()
-        {
-            return Err(limit_error("archive reader output budget"));
-        }
+        check_expansion(bytes, &untouched, work.saturating_add(names), len)?;
 
         out.write_all(&start)?;
         for mut part in parts {

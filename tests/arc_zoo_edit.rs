@@ -969,6 +969,27 @@ fn an_older_generation_shows_once_the_current_one_is_deleted() {
     assert_eq!(bytes[at + 63..at + 66], [0xC0, 2, 0]);
 }
 
+// One wrong field must not block edits of the other files.
+#[test]
+fn a_zoo_size_that_is_too_large_does_not_block_edits() {
+    for damaged in [false, true] {
+        let mut original = fixture(("zoo", "type1.zoo"));
+        // The last byte of the unpacked size of `LZW.BIN`, and its data.
+        original[137 + 23] = 0x7F;
+        if damaged {
+            original[194] ^= 0xFF;
+        }
+        let before = list(&original, "type1.zoo");
+        assert_eq!(before.problems, usize::from(damaged));
+        let mut tx = edit(&original, "type1.zoo");
+        tx.replace("STORED.TXT", *b"new").unwrap();
+        let mut after = list(&tx.commit_bytes().unwrap(), "type1.zoo");
+        assert_eq!(after.files.remove("STORED.TXT").unwrap().data, b"new");
+        assert_eq!(after.problems, before.problems);
+        assert_eq!(after.files.get("LZW.BIN"), before.files.get("LZW.BIN"));
+    }
+}
+
 // ---- Attributes ----
 
 fn at(time: Timestamp) -> FileAttributes {
