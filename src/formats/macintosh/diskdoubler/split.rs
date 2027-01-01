@@ -154,7 +154,9 @@ pub(crate) fn set_of(
 ) -> Option<(SetKey, bool)> {
     let own = head(data)?;
     let own_index = index(&own);
-    let first = if own_index == 0 {
+    // A part beyond the last belongs to no set.
+    let is_extra = own_index >= be16(&own, 40).unwrap_or(0);
+    let first = if own_index == 0 || is_extra {
         path.into()
     } else {
         part_names(path, own_index, 0)
@@ -167,7 +169,7 @@ pub(crate) fn set_of(
     };
     let mut common = [0; 38];
     common.copy_from_slice(&own[4..42]);
-    Some(((first, common), own_index > 0))
+    Some(((first, common), own_index > 0 && !is_extra))
 }
 
 /// Why the set that `data`, found at `path`, belongs to cannot be joined.

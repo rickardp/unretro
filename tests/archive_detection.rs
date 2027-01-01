@@ -277,6 +277,28 @@ mod macintosh {
         assert!(report.diagnostics[0].message.contains("part 1 of 11"));
     }
 
+    #[test]
+    fn a_part_beyond_the_last_is_listed_and_reported() {
+        let parts = split(b"two parts", &[4, 5]);
+        let mut extra = parts[1].clone();
+        extra[43] = 2;
+        let folder = tempfile::tempdir().unwrap();
+        for (number, part) in (1..).zip([&parts[0], &parts[1], &extra]) {
+            std::fs::write(folder.path().join(format!("Big.{number}")), part).unwrap();
+        }
+        let root = folder.path().to_str().unwrap().replace('\\', "/");
+        let (entries, report) = list(Loader::from_path(folder.path()));
+        assert_eq!(
+            entries,
+            [
+                (format!("{root}/Big.1/Big"), b"two parts".to_vec()),
+                (format!("{root}/Big.3"), extra),
+            ]
+        );
+        assert_eq!(report.diagnostics.len(), 1, "{:?}", report.diagnostics);
+        assert!(report.diagnostics[0].message.contains("part 3 of only 2"));
+    }
+
     #[cfg(feature = "common")]
     #[test]
     fn a_split_file_is_joined_from_an_archive() {
