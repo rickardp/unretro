@@ -292,6 +292,9 @@ fn mac(name: &[u8]) -> String {
 
 // An empty volume.
 fn format(count: usize, block: usize, tree_blocks: usize) -> Vec<u8> {
+    format_nodes(count, block, tree_blocks, 512)
+}
+fn format_nodes(count: usize, block: usize, tree_blocks: usize, node: usize) -> Vec<u8> {
     let start = 3 + count.div_ceil(4096);
     let mut b = vec![0xaa; (start * 512 + count * block).next_multiple_of(512) + 1024];
     b[..start * 512].fill(0);
@@ -319,21 +322,21 @@ fn format(count: usize, block: usize, tree_blocks: usize) -> Vec<u8> {
         tree.fill(0);
         tree[8] = 1;
         put16(tree, 10, 3);
-        put16(tree, 32, 512);
+        put16(tree, 32, node);
         put16(tree, 34, max_key);
-        put32(tree, 36, size / 512);
-        put32(tree, 40, size / 512 - 1);
-        for (slot, at) in [(510, 14), (508, 120), (506, 248), (504, 504)] {
-            put16(tree, slot, at);
+        put32(tree, 36, size / node);
+        put32(tree, 40, size / node - 1);
+        for (slot, at) in [(2, 14), (4, 120), (6, 248), (8, node - 8)] {
+            put16(tree, node - slot, at);
         }
         tree[248] = 0x80;
         if i == 1 {
             put16(tree, 14, 1);
-            for (at, n) in [(16, 1), (20, 2), (24, 1), (28, 1), (40, size / 512 - 2)] {
+            for (at, n) in [(16, 1), (20, 2), (24, 1), (28, 1), (40, size / node - 2)] {
                 put32(tree, at, n);
             }
             tree[248] = 0xc0;
-            let leaf = &mut tree[512..1024];
+            let leaf = &mut tree[node..2 * node];
             leaf[8] = 255;
             leaf[9] = 1;
             put16(leaf, 10, 2);
@@ -344,8 +347,8 @@ fn format(count: usize, block: usize, tree_blocks: usize) -> Vec<u8> {
             leaf[104] = 3;
             put32(leaf, 104 + 10, 1);
             leaf[104 + 14..104 + 19].copy_from_slice(b"\x04Test");
-            for (slot, at) in [(510, 14), (508, 96), (506, 150)] {
-                put16(leaf, slot, at);
+            for (slot, at) in [(2, 14), (4, 96), (6, 150)] {
+                put16(leaf, node - slot, at);
             }
         }
     }
@@ -916,6 +919,40 @@ fn a_tree_grows_by_less_than_a_clump_where_that_would_break_it_up() {
     assert_eq!(read_all(&out, "a.img")["pieces"], data);
     assert_eq!(u32_at(&out, 1024 + 130), 4 * 512);
     assert_eq!(u16_at(&out, 1024 + 34), 198 - 100 - 2);
+}
+
+#[test]
+fn a_tree_grows_where_nodes_do_not_end_with_a_block() {
+    // Nodes of 2048 bytes in blocks of 1536, with room in runs of two blocks.
+    let mut image = format_nodes(18, 1536, 4, 2048);
+    let end = image.len() - 1024;
+    let free = [9, 10, 12, 13, 15];
+    for i in (0..18).filter(|i| !free.contains(i)) {
+        image[1536 + i / 8] |= 0x80 >> (i % 8);
+    }
+    for at in [1024, end] {
+        put16(&mut image, at + 34, free.len());
+        put32(&mut image, at + 74, 1536);
+        put32(&mut image, at + 78, 1536);
+    }
+    let add = |count| {
+        let mut tx = edit(&image);
+        for i in 0..count {
+            tx.add(&format!("file {i:02}"), b"").unwrap();
+        }
+        tx.commit_bytes()
+    };
+    let mut grown = BTreeSet::new();
+    for count in 1..40 {
+        let Ok(out) = add(count) else { continue };
+        grown.insert(4 - u16_at(&out, 1024 + 34).saturating_sub(1));
+        let tx = edit(&out);
+        for i in 0..count {
+            assert_eq!(tx.read(&format!("file {i:02}")).unwrap(), b"");
+        }
+    }
+    assert_eq!(grown, BTreeSet::from([0, 2, 4]));
+    no_space(add(200), "full");
 }
 
 #[test]

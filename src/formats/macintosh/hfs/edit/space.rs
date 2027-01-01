@@ -99,6 +99,9 @@ impl Space {
         self.runs.values().map(|len| len / unit * unit).sum()
     }
     fn check_free(&self, len: u32, unit: u32) -> Result<()> {
+        if len % unit != 0 {
+            return Err(super::invalid());
+        }
         if len > self.free {
             return Err(full("the volume is full"));
         }
@@ -108,7 +111,7 @@ impl Space {
         Ok(())
     }
     /// Take blocks from the smallest run that holds them all, or else from the
-    /// largest ones, in multiples of `unit`.
+    /// largest ones, in multiples of `unit`, as `len` must be.
     pub fn take(&mut self, mut len: u32, unit: u32) -> Result<Vec<Extent>> {
         self.check_free(len, unit)?;
         let mut extents = Vec::new();
@@ -131,7 +134,6 @@ impl Space {
         wanted: u32,
         unit: u32,
     ) -> Result<()> {
-        self.check_free(least, unit)?;
         let whole = |size: u32| size / unit * unit;
         let end = extents.last().map_or(0, |last| last.0 + last.1);
         let behind = self.runs.get(&end).copied().unwrap_or(0);
@@ -142,6 +144,7 @@ impl Space {
             wanted <= whole(largest)
         };
         let mut len = if fits { wanted } else { least };
+        self.check_free(len, unit)?;
         if let Some(last) = extents.last_mut().filter(|_| behind >= unit) {
             let part = len.min(whole(behind));
             last.1 += self.claim((end, behind), part).1;
@@ -276,5 +279,25 @@ impl<'a> Patches<'a> {
         }
         out.write_all(bytes.get(at..).ok_or_else(super::invalid)?)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parts_of_a_unit_are_refused() {
+        // Free runs of two and three blocks.
+        let mut space = Space::new(&[0b1100_1000], 8);
+        assert_eq!(space.free, 5);
+        assert!(space.take(3, 2).is_err());
+        let mut extents = vec![(0, 2)];
+        for [least, wanted] in [[3, 4], [1, 1]] {
+            assert!(space.extend(&mut extents, least, wanted, 2).is_err());
+        }
+        assert_eq!((&extents[..], space.free), (&[(0, 2)][..], 5));
+        space.extend(&mut extents, 4, 4, 2).unwrap();
+        assert_eq!((&extents[..], space.free), (&[(0, 4), (5, 2)][..], 1));
     }
 }

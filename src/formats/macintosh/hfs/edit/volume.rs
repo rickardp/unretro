@@ -1091,7 +1091,10 @@ impl<'a> Commit<'a, '_> {
             // Each node stays in one piece.
             let unit = node.div_ceil(geometry.block) as u32;
             let blocks_for = |len: usize| u32::try_from(len.div_ceil(geometry.block));
-            let least = blocks_for(nodes * node).map_err(|_| full("the volume is full"))?;
+            let least = blocks_for(nodes * node)
+                .ok()
+                .and_then(|len| len.checked_next_multiple_of(unit))
+                .ok_or_else(|| full("the volume is full"))?;
             let clump = blocks_for(clump)
                 .unwrap_or(1)
                 .clamp(1, geometry.count as u32)
