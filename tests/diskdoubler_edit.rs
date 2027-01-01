@@ -584,6 +584,7 @@ fn files_of_archives_are_replaced_added_and_deleted() {
         assert_eq!(read(&out, &inside), long);
         assert_eq!(read(&out, &format!("{inside}{RSRC}")), resource);
         assert_eq!(read(&out, "New/Below/It"), b"text");
+        assert_eq!(new.item("Empty").methods(), [0, 0]);
         assert_eq!(new.item("New/Nothing").kind, Kind::Folder);
         let mut again = edit(&out);
         assert_eq!(again.read("new/below/it").unwrap(), b"text");

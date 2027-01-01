@@ -898,6 +898,11 @@ fn compress<'a>(source: Source<'a>, attributes: &FileAttributes) -> Result<Compr
         forks.push(result);
     }
 
+    // `unar` runs the method of a file without any data, and fails.
+    if old.is_none() && header[4..8] == [0; 4] && header[12..16] == [0; 4] {
+        header[20..22].fill(0);
+    }
+
     let codes = FileAttributes {
         finder_flags: None,
         ..attributes.clone()
