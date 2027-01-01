@@ -134,12 +134,20 @@ pub(crate) const NESTING_RATIO: u64 = 64;
 // bounded in number as well.
 pub(crate) const NESTING_OPEN_CHARGE: u64 = 4096;
 
+// Entries and opened containers are counted as well, as tiny ones use few
+// bytes. Unless they alias each other, each takes about a byte of the input or
+// more, however well that is compressed.
+const NESTING_STEPS_FLOOR: u64 = 1 << 18;
+const NESTING_STEPS_PER_BYTE: u64 = 4;
+const NESTING_OPEN_STEPS: u64 = 4;
+
 // Cumulative cap on the bytes that the containers of one input yield, at all
 // nesting levels together. Per-container budgets do not compose: a container
 // whose entries alias its own bytes k times costs k^depth once every entry is
 // opened again, and each level claims its own minimum allowance.
 pub(crate) struct NestingBudget {
     remaining: u64,
+    steps: u64,
     refused: bool,
 }
 
@@ -152,6 +160,9 @@ impl NestingBudget {
             } else {
                 scaled
             },
+            steps: (input_len as u64)
+                .saturating_mul(NESTING_STEPS_PER_BYTE)
+                .saturating_add(NESTING_STEPS_FLOOR),
             refused: false,
         }
     }
@@ -162,12 +173,21 @@ impl NestingBudget {
         self.remaining = self.remaining.saturating_sub(bytes as u64);
     }
 
+    pub(crate) const fn spend_entry(&mut self, bytes: usize) {
+        self.spend(bytes);
+        self.steps = self.steps.saturating_sub(1);
+    }
+
     // Whether another nested container may be opened. `unspent` is its size
     // when no container yielded it. A refusal is final.
     pub(crate) fn open(&mut self, unspent: usize) -> NestingCharge {
         let cost = NESTING_OPEN_CHARGE.saturating_add(unspent as u64);
-        if let Some(left) = self.remaining.checked_sub(cost) {
+        if let (Some(left), Some(steps)) = (
+            self.remaining.checked_sub(cost),
+            self.steps.checked_sub(NESTING_OPEN_STEPS),
+        ) {
             self.remaining = left;
+            self.steps = steps;
             return NestingCharge::Accepted;
         }
         self.remaining = 0;
@@ -291,6 +311,23 @@ mod tests {
         budget.spend(usize::MAX);
         budget.spend(1);
         assert_eq!(budget.open(0), NestingCharge::FirstRefused);
+    }
+
+    #[test]
+    fn nesting_budget_counts_entries_and_containers() {
+        let mut budget = NestingBudget::for_input(10);
+        let opened = (0..).take_while(|_| {
+            budget.spend_entry(0);
+            budget.open(0) == NestingCharge::Accepted
+        });
+        let steps = NESTING_STEPS_FLOOR + 10 * NESTING_STEPS_PER_BYTE;
+        assert_eq!(opened.count() as u64, steps / (1 + NESTING_OPEN_STEPS));
+        // An archive of as many as its size allows is not affected.
+        let mut budget = NestingBudget::for_input(1 << 20);
+        for _ in 0..1 << 19 {
+            budget.spend_entry(0);
+            assert_eq!(budget.open(0), NestingCharge::Accepted);
+        }
     }
 
     #[test]

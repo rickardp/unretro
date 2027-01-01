@@ -1468,7 +1468,7 @@ where
     // `late` for an entry held back until the container had been visited.
     let mut visit_entry = |entry: &Entry<'_>, late: bool| -> Result<bool> {
         if let Some(budget) = nesting.as_deref_mut().filter(|_| !late) {
-            budget.spend(entry.data.len());
+            budget.spend_entry(entry.data.len());
         }
         #[cfg(feature = "dos")]
         if !late {
@@ -2244,7 +2244,7 @@ fn admit_nested(
             report.push_diagnostic(
                 TraversalDiagnosticCode::NestedContainerOpenFailed,
                 path,
-                "the entries of this input exceed its size budget; \
+                "the entries of this input exceed its budget; \
                  this and all further nested containers are not opened",
             );
             false

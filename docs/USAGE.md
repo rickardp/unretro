@@ -76,10 +76,12 @@ Loader::from_path("nested.sit.hqx")
 
 Depth is not the only bound on nesting. All entries that the containers of one input
 yield, at every level together, are counted against a budget of 64 times the input size
-(at least 8 GiB), and every nested container opened costs another 4 KiB. Once the budget
-is spent no further nested container is opened: such entries are still visited as
-container entries, or as leaves with `EntryType::Leaves`, their contents are not, and the report carries one
-`NestedContainerOpenFailed` diagnostic naming the first one refused. This stops inputs
+(at least 8 GiB), and every nested container opened costs another 4 KiB. Their number is
+limited as well, to 262,144 plus 4 per byte of the input, where opening a nested container
+counts as 4 entries. Once the budget is spent no further nested container is opened: such
+entries are still visited as container entries, or as leaves with `EntryType::Leaves`, their
+contents are not, and the report carries one `NestedContainerOpenFailed` diagnostic naming
+the first one refused. This stops inputs
 whose entries all point at the same bytes from multiplying at every level. Each file
 below a directory source has a budget of its own.
 

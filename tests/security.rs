@@ -608,7 +608,7 @@ fn budget_diagnostics(report: &unretro::VisitReport) -> usize {
         .iter()
         .filter(|d| {
             d.code == unretro::TraversalDiagnosticCode::NestedContainerOpenFailed
-                && d.message.contains("size budget")
+                && d.message.contains("budget")
         })
         .count()
 }
@@ -635,7 +635,7 @@ fn test_v11_aliased_nested_volumes_stop_at_the_budget() {
         .unwrap();
     assert!(report.visited_leaves > 0);
     assert!(
-        report.visited_leaves < 4_000_000,
+        report.visited_leaves < 1_000_000,
         "{}",
         report.visited_leaves
     );
@@ -653,7 +653,7 @@ fn test_v11_self_similar_volume_stops_at_the_budget() {
     assert_eq!(report.visited_leaves, 0);
     assert!(report.visited_containers > 14);
     assert!(
-        report.visited_containers < 1_000_000,
+        report.visited_containers < 350_000,
         "{}",
         report.visited_containers
     );
