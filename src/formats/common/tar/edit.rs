@@ -886,7 +886,8 @@ fn set_path(header: &mut [u8; BLOCK], path: impl AsRef<[u8]>) -> bool {
     let name = if path.len() <= NAME.1 {
         path
     } else {
-        let Some(at) = (0..path.len())
+        // With an empty prefix, a slash at the start would be lost.
+        let Some(at) = (1..path.len())
             .rev()
             .filter(|&i| path[i] == b'/')
             // The name field must not stay empty for a folder.
@@ -1107,6 +1108,43 @@ mod tests {
         assert_eq!(entry.header().size().unwrap(), 512);
         assert!(entries.next().is_none());
     }
+    #[test]
+    fn long_absolute_names_stay_absolute() {
+        let long = format!("/{}", "n".repeat(100));
+        for name in [
+            long.clone(),
+            format!("{}/", &long[..100]),
+            format!("/d{long}"),
+        ] {
+            let mut out = Vec::new();
+            write_new(&name, b"", &mut out).unwrap();
+            let mut archive = Archive::new(out.as_slice());
+            let entry = archive.entries().unwrap().next().unwrap().unwrap();
+            assert_eq!(*entry.path_bytes(), *name.as_bytes());
+        }
+
+        // A name that takes over the data of a deleted one.
+        let mut pax = Vec::new();
+        append_pax(&mut pax, b"path", long.as_bytes());
+        let size: [u8; 12] = format!("{:011o}\0", pax.len())
+            .into_bytes()
+            .try_into()
+            .unwrap();
+        let bytes = [
+            raw("owner", b'0', b"00000000004\0", "", b"DATA"),
+            raw("pax", b'x', &size, "", &pax),
+            raw("link", b'1', b"00000000000\0", "owner", b""),
+            vec![0; 1024],
+        ]
+        .concat();
+        let mut tx = edit(&bytes);
+        tx.delete("owner").unwrap();
+        let out = tx.commit_bytes().unwrap();
+        let mut archive = Archive::new(out.as_slice());
+        let entry = archive.entries().unwrap().next().unwrap().unwrap();
+        assert_eq!(*entry.path_bytes(), *long.as_bytes());
+    }
+
     #[test]
     fn deleting_a_link_owner_keeps_names_that_are_not_utf8() {
         let latin = |len: usize| [&vec![b'd'; len][..], b"/caf\xe9"].concat();
