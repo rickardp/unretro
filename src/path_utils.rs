@@ -43,21 +43,7 @@
 use alloc::borrow::Cow;
 #[cfg(all(feature = "no_std", not(feature = "std")))]
 use alloc::string::String;
-#[cfg(all(
-    feature = "no_std",
-    not(feature = "std"),
-    any(
-        feature = "common",
-        feature = "xz",
-        feature = "amiga",
-        feature = "game",
-        feature = "dos",
-        feature = "macintosh",
-        feature = "next",
-        feature = "beos",
-        feature = "lisa"
-    )
-))]
+#[cfg(all(feature = "no_std", not(feature = "std")))]
 use alloc::vec::Vec;
 
 #[cfg(not(all(feature = "no_std", not(feature = "std"))))]
@@ -121,17 +107,6 @@ pub(crate) fn sanitize_path_component_cow(component: &str) -> Cow<'_, str> {
 /// Parent directory components (`..`) are replaced with `_` to prevent path
 /// traversal attacks. Leading empty components (from absolute paths like `/foo`)
 /// are also stripped.
-#[cfg(any(
-    feature = "common",
-    feature = "xz",
-    feature = "macintosh",
-    feature = "amiga",
-    feature = "game",
-    feature = "dos",
-    feature = "next",
-    feature = "beos",
-    feature = "lisa"
-))]
 #[allow(dead_code)]
 pub fn sanitize_archive_path(path: &str) -> Cow<'_, str> {
     // Fast path: if no component needs changes, borrow the original

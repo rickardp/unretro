@@ -192,6 +192,11 @@ pub(crate) fn fold_path(path: &str) -> String {
     parts.join("/").to_lowercase()
 }
 
+// Entries are looked up by the paths they are given out with.
+fn fold_given_path(path: &str) -> String {
+    fold_path(&crate::sanitize_archive_path(path))
+}
+
 // Finds entries by exact path, or in another case or with other `.` segments
 // where only one spelling exists. Of repeated paths the last counts.
 #[allow(dead_code)] // Without a backend feature nothing uses it.
@@ -211,7 +216,7 @@ impl PathIndex {
         let mut exact = FastMap::<String, usize>::default();
         let mut repeated = FastMap::<usize, ()>::default();
         for (i, &path) in paths.iter().enumerate() {
-            let slot = folded.entry(fold_path(path)).or_insert(Some(i));
+            let slot = folded.entry(fold_given_path(path)).or_insert(Some(i));
             match *slot {
                 Some(old) if old == i => {}
                 Some(old) if paths[old] == path => {
@@ -234,9 +239,9 @@ impl PathIndex {
         if !exact.is_empty() {
             for (i, &path) in paths.iter().enumerate() {
                 let owner = macintosh::apple_double::data_fork_path(path);
-                if owner.is_some_and(|owner| folded.get(&fold_path(&owner)) == Some(&None)) {
+                if owner.is_some_and(|owner| folded.get(&fold_given_path(&owner)) == Some(&None)) {
                     exact.insert(path.into(), i);
-                    folded.insert(fold_path(path), None);
+                    folded.insert(fold_given_path(path), None);
                 }
             }
         }
@@ -249,7 +254,7 @@ impl PathIndex {
 
     pub(crate) fn find(&self, path: &str) -> Option<usize> {
         self.folded
-            .get(&fold_path(path))?
+            .get(&fold_given_path(path))?
             .or_else(|| self.exact.get(path).copied())
     }
 
@@ -263,7 +268,7 @@ impl PathIndex {
     // Equal for the paths that find the same entry.
     #[cfg(any(feature = "macintosh", feature = "dos"))]
     pub(crate) fn key(&self, path: &str) -> String {
-        let folded = fold_path(path);
+        let folded = fold_given_path(path);
         match self.folded.get(&folded) {
             Some(None) => path.into(),
             _ => folded,
@@ -274,6 +279,15 @@ impl PathIndex {
 #[cfg(test)]
 mod path_index_tests {
     use super::PathIndex;
+
+    #[test]
+    fn sanitized_names_find_their_entries() {
+        let index = PathIndex::new(["Icon\r", "a:b/c", "x:y", "x_y"].into_iter());
+        assert_eq!(index.find("Icon_"), Some(0));
+        assert_eq!(index.find("Icon\r"), Some(0));
+        assert_eq!(index.find("a_b/C"), Some(1));
+        assert_eq!((index.find("x:y"), index.find("x_y")), (Some(2), Some(3)));
+    }
 
     #[test]
     fn exact_names_win_and_unclear_ones_find_nothing() {

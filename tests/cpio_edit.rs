@@ -383,6 +383,29 @@ fn limits_apply_to_members_and_names() {
     assert_eq!(kind(tx.add("b", b"")), EditErrorKind::ResourceLimit);
 }
 
+// The file with the icon of a Mac folder.
+#[cfg(feature = "macintosh")]
+#[test]
+fn icon_files_get_their_finder_info() {
+    let mut double = b"\0\x05\x16\x07\0\x02\0\0".to_vec();
+    double.extend([0; 16]);
+    double.extend([0, 1, 0, 0, 0, 9, 0, 0, 0, 38, 0, 0, 0, 32]);
+    double.extend(b"iconMACS\x40\0");
+    double.resize(70, 0);
+    // The name also has to do for the first file.
+    let archive = [file("._Icon\r", &double), file("Icon\r", b""), end()].concat();
+    let mut found = Vec::new();
+    Loader::from_bytes(archive, "a.cpio")
+        .visit(EntryType::All, |e| {
+            let metadata = e.metadata.unwrap();
+            found.push((e.path.to_owned(), metadata.type_code, metadata.finder_flags));
+            Ok(VisitAction::Continue)
+        })
+        .unwrap();
+    let expected = ("a.cpio/Icon_".to_owned(), Some(*b"icon"), Some(0x4000));
+    assert_eq!(found, [expected]);
+}
+
 #[test]
 fn compressed_archives_are_edited_in_place() {
     let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());

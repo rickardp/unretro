@@ -76,17 +76,6 @@ pub mod attributes;
 
 // Path sanitization utilities
 mod path_utils;
-#[cfg(any(
-    feature = "common",
-    feature = "xz",
-    feature = "macintosh",
-    feature = "amiga",
-    feature = "game",
-    feature = "dos",
-    feature = "next",
-    feature = "beos",
-    feature = "lisa"
-))]
 // Not every backend that may use it does, so some feature sets leave it idle.
 #[allow(unused_imports)]
 pub(crate) use path_utils::sanitize_archive_path;
