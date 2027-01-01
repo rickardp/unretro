@@ -58,11 +58,13 @@ const fn format(order: fn(&[u8], &[u8]) -> Ordering, fold: fn(&str) -> String) -
         catalog: Keys {
             wide: true,
             padded: false,
+            max: 516,
             order,
         },
         extents: Keys {
             wide: true,
             padded: true,
+            max: 10,
             order: |a, b| {
                 let fork = |key: &[u8]| (key.get(4..8).map(<[u8]>::to_vec), key.get(2).copied());
                 let order = fork(a).cmp(&fork(b));
@@ -232,6 +234,7 @@ type Attribute = (Vec<u8>, Vec<(u32, u32)>);
 pub(super) const ATTRIBUTE_KEYS: Keys = Keys {
     wide: true,
     padded: false,
+    max: 266,
     order: |a, b| {
         let owner = |key: &[u8]| key.get(4..8).map(<[u8]>::to_vec);
         let name = |key: &[u8]| key.get(14..).map(<[u8]>::to_vec);

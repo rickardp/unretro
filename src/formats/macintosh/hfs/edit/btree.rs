@@ -27,6 +27,8 @@ pub(super) struct Keys {
     pub wide: bool,
     /// Index nodes pad each key to the maximum length.
     pub padded: bool,
+    /// The length of the longest key that these trees hold.
+    pub max: usize,
     /// Compares two keys, given with their length.
     pub order: fn(&[u8], &[u8]) -> Ordering,
 }
@@ -270,6 +272,10 @@ impl<'a> Tree<'a> {
     /// Whether the whole tree is as `apply` expects it: keys in order, an index
     /// that finds every leaf, and a map without unknown nodes.
     pub fn check(&self, keys: Keys) -> Result<()> {
+        // Keys in the index are padded or cut to the length in the header.
+        if keys.padded && word(&self.bytes, MAX_KEY) < keys.max {
+            return Err(invalid());
+        }
         let mut last: Option<Range<usize>> = None;
         self.walk(|row| {
             let (key, _) = keys.split(&self.bytes[row.clone()])?;
@@ -758,6 +764,7 @@ mod tests {
         let keys = Keys {
             wide: true,
             padded: false,
+            max: 4,
             order: Ord::cmp,
         };
         let changes = (0..5000_u32).map(|i| {

@@ -18,11 +18,13 @@ pub(super) static HFS: Format = Format {
     catalog: Keys {
         wide: false,
         padded: true,
+        max: 37,
         order: catalog_order,
     },
     extents: Keys {
         wide: false,
         padded: true,
+        max: 7,
         order: |a, b| {
             let fork = |key: &[u8]| (key.get(2..6).map(<[u8]>::to_vec), key.get(1).copied());
             let order = fork(a).cmp(&fork(b));

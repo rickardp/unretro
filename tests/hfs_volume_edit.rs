@@ -813,7 +813,7 @@ fn an_inconsistent_volume_only_takes_edits_of_the_same_size() {
     let map = u16_at(raw.mdb, 14) * 512;
     let last = image.len() - 1024;
     type Damage<'a> = &'a dyn Fn(&mut Vec<u8>);
-    let damages: [(&str, Damage<'_>); 11] = [
+    let damages: [(&str, Damage<'_>); 12] = [
         ("free block count", &|b| b[1024 + 35] ^= 1),
         ("free block count", &|b| b[map + 199] ^= 0x40),
         ("counts its files", &|b| b[1024 + 87] ^= 1),
@@ -836,6 +836,8 @@ fn an_inconsistent_volume_only_takes_edits_of_the_same_size() {
             b[at + 1] = b'z';
         }),
         ("catalog is damaged", &|b| b[catalog + 43] ^= 1),
+        // Keys of the index would be cut to this length.
+        ("catalog is damaged", &|b| b[catalog + 35] = 7),
         // More free nodes than nodes.
         ("catalog is damaged", &|b| {
             put32(b, catalog + 40, 0xffff_ffff)
