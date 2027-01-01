@@ -270,6 +270,17 @@ mod macintosh {
         let (entries, _) = list(Loader::from_path(path(10)));
         assert_eq!(entries, [(format!("{root}/Big.10/Big"), whole.to_vec())]);
 
+        // Another file with the unpadded name does not get in the way.
+        let other = folder.path().join("Big.1");
+        std::fs::write(&other, "a manual page").unwrap();
+        let (entries, report) = list(Loader::from_path(folder.path()));
+        let joined = (format!("{root}/Big.01/Big"), whole.to_vec());
+        let plain = (format!("{root}/Big.1"), b"a manual page".to_vec());
+        assert_eq!(entries.len(), 2, "{entries:?}");
+        assert!(entries.contains(&joined) && entries.contains(&plain));
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        std::fs::remove_file(other).unwrap();
+
         std::fs::remove_file(path(1)).unwrap();
         let (entries, report) = list(Loader::from_path(folder.path()));
         assert_eq!(entries.len(), 10);

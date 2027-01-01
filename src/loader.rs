@@ -1606,16 +1606,17 @@ where
                 }
                 // The parts of a split DiskDoubler file through the first one,
                 // if all are there and sound.
-                if let Some((set, is_later)) =
-                    split::set_of(&rel, entry.data, &|name| container.has_file(name))
-                        .filter(|_| !container.is_opaque(entry))
+                let siblings = |name: &str, take: &mut dyn FnMut(&[u8])| {
+                    container.read_file(name).map(|part| take(&part)).is_some()
+                };
+                let exists = |name: &str| container.has_file(name);
+                if let Some((set, is_later)) = split::set_of(&rel, entry.data, &exists, &siblings)
+                    .filter(|_| !container.is_opaque(entry))
                 {
                     let first = set.0.clone();
                     let known = split_sets.borrow().get(&set).copied();
                     let is_sound = known.unwrap_or_else(|| {
-                        split_problem = split::problem(&rel, entry.data, &|name, take| {
-                            container.read_file(name).map(|part| take(&part)).is_some()
-                        });
+                        split_problem = split::problem(&rel, entry.data, &siblings);
                         split_sets.borrow_mut().insert(set, split_problem.is_none());
                         split_problem.is_none()
                     });

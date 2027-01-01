@@ -151,6 +151,7 @@ pub(crate) fn set_of(
     path: &str,
     data: &[u8],
     exists: &dyn Fn(&str) -> bool,
+    siblings: &Siblings<'_>,
 ) -> Option<(SetKey, bool)> {
     let own = head(data)?;
     let own_index = index(&own);
@@ -159,13 +160,31 @@ pub(crate) fn set_of(
     let first = if own_index == 0 || is_extra {
         path.into()
     } else {
-        part_names(path, own_index, 0)
-            .find(|name| exists(name))
-            .unwrap_or_else(|| match number_in(path, u32::from(own_index) + 1) {
-                // The same for all parts, however their numbers are padded.
-                Some(found) => format!("{}{}", &path[..found.start], &path[found.end..]),
-                None => path.into(),
-            })
+        let mut names = part_names(path, own_index, 0).filter(|name| exists(name));
+        let found = names.next().map(|first| match names.next() {
+            None => first,
+            // Only the contents tell which one it is.
+            Some(second) => {
+                let is_first = |name: &String| {
+                    let mut is_first = false;
+                    siblings(name, &mut |part| {
+                        is_first = head(part).is_some_and(|head| is_part_of(&head, &own, 0));
+                    });
+                    is_first
+                };
+                let mut others = core::iter::once(second).chain(names);
+                if is_first(&first) {
+                    first
+                } else {
+                    others.find(is_first).unwrap_or(first)
+                }
+            }
+        });
+        found.unwrap_or_else(|| match number_in(path, u32::from(own_index) + 1) {
+            // The same for all parts, however their numbers are padded.
+            Some(found) => format!("{}{}", &path[..found.start], &path[found.end..]),
+            None => path.into(),
+        })
     };
     let mut common = [0; 38];
     common.copy_from_slice(&own[4..42]);
@@ -436,7 +455,8 @@ pub(crate) mod tests {
             let opened = open(part, "p".into(), 1, &path, &siblings).unwrap();
             assert_eq!(opened.get_file("x"), Some(&whole[..]));
             assert_eq!(problem(&path, part, &siblings), None);
-            let ((first, _), is_later) = set_of(&path, part, &|name| name == "d/x.1").unwrap();
+            let ((first, _), is_later) =
+                set_of(&path, part, &|name| name == "d/x.1", &siblings).unwrap();
             assert_eq!((first.as_str(), is_later), ("d/x.1", index > 0));
         }
         let error = |part: &[u8], siblings: &Siblings<'_>| {
@@ -479,11 +499,11 @@ pub(crate) mod tests {
                     &|name, take| find(name).map(|i| take(&parts[i])).is_some();
                 let opened = open(part, "p".into(), 1, path, siblings).unwrap();
                 assert_eq!(opened.get_file("x"), Some(&whole[..]), "{path}");
-                let set = set_of(path, part, &|name| find(name).is_some()).unwrap();
+                let set = set_of(path, part, &|name| find(name).is_some(), siblings).unwrap();
                 assert_eq!(set.0.0, names[0]);
                 if index > 0 {
                     // All are reported as one set without its first part, too.
-                    keys.push(set_of(path, part, &|_| false).unwrap().0);
+                    keys.push(set_of(path, part, &|_| false, siblings).unwrap().0);
                 }
             }
             keys.dedup();
@@ -509,11 +529,12 @@ pub(crate) mod tests {
                     };
                     part.map(take).is_some()
                 };
-                problem("x.10", &parts[9], &siblings)
+                let ((first, _), _) = set_of("x.10", &parts[9], &|_| true, &siblings).unwrap();
+                (first, problem("x.10", &parts[9], &siblings))
             };
-            assert_eq!(problem_with(&parts), None);
+            assert_eq!(problem_with(&parts), ("x.01".into(), None));
             // The first problem is the one that is reported.
-            let why = problem_with(&[]).unwrap();
+            let why = problem_with(&[]).1.unwrap();
             let expected = ["has no part header", "belongs to another set"];
             assert_eq!(
                 why,
